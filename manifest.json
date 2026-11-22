@@ -25,6 +25,7 @@
         "https://www.youtube.com/*",
         "https://m.youtube.com/*",
         "https://youtube.com/*",
+        "https://*.googlevideo.com/*",
         "https://sponsor.ajay.app/*",
         "https://ipapi.co/*",
         "https://freeipapi.com/*",

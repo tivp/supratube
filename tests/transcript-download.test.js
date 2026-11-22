@@ -9,8 +9,10 @@ import {
     chooseTranscriptDownloadTrack,
     buildGetTranscriptParamsCandidates,
     extractVideoTranscript,
+    extractAiVideoTranscript,
     createTranscriptDownloadController,
     TD_IA_ITEM_ATTR,
+    TD_IA_DOWNLOAD_ATTR,
     TD_HEROICON_SVG_URL,
     TD_HEROICON_FALLBACK_URL
 } from '../modules/transcript-download.js';
@@ -541,13 +543,16 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
 
     const injectedShorts = shortsDd.querySelectorAll('[data-supratube-td-item="1"]');
     const injectedShortsIa = shortsDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`);
+    const injectedShortsIaDl = shortsDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
     assert.equal(injectedShorts.length, 1);
     assert.equal(injectedShortsIa.length, 1);
+    assert.equal(injectedShortsIaDl.length, 1);
     assert.ok(injectedShorts[0].classList.contains('supratube-td-shorts'));
     assert.ok(injectedShorts[0].classList.contains('supratube-td-dark'));
     assert.equal(injectedShorts[0].querySelector('svg'), null);
     assert.ok(injectedShortsIa[0].querySelector('svg'));
     assert.match(injectedShortsIa[0].textContent, /Subtítulos IA/);
+    assert.match(injectedShortsIaDl[0].textContent, /Descargar transcripción IA/);
     assert.equal(injectedShortsIa[0].getAttribute('data-active'), '0');
     const imgIcon = injectedShorts[0].querySelector('img.supratube-td-icon-img');
     assert.ok(imgIcon);
@@ -557,9 +562,11 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     assert.equal(imgIcon.src, TD_HEROICON_FALLBACK_URL);
     assert.equal(subDd.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
     assert.equal(subDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
-    // Inserted immediately after Subtítulos (Descripción[0], Modo ambiente[1], Subtítulos[2], Descargar[3], Subtítulos IA[4]).
+    assert.equal(subDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
+    // Inserted immediately after Subtítulos (Descripción[0], Modo ambiente[1], Subtítulos[2], Descargar[3], Subtítulos IA[4], Descargar IA[5]).
     assert.equal(list.children[3].getAttribute('data-supratube-td-item'), '1');
     assert.equal(list.children[4].getAttribute(TD_IA_ITEM_ATTR), '1');
+    assert.equal(list.children[5].getAttribute(TD_IA_DOWNLOAD_ATTR), '1');
     // Expanded tight inline sizing so item is not clipped or wrapped narrowly.
     assert.ok(parseFloat(sheet.style.maxHeight) > 455.762);
     assert.ok(parseFloat(sheet.style.maxWidth) >= 240);
@@ -586,6 +593,7 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     ctrl.scan();
     assert.equal(shortsDd.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
     assert.equal(shortsDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
+    assert.equal(shortsDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
 
     // Watch context: only inject for ytd-watch-metadata positionTarget, not sidebar compact video card!
     const { doc: wDoc, win: wWin } = createMenuFakeDom({ pathname: '/watch', search: '?v=4Pg9rUF1RQ0', videoTitle: 'Watch Pro' });
@@ -639,10 +647,13 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     wCtrl.scan();
     const watchInjected = watchDd.querySelector('[data-supratube-td-item="1"]');
     const watchInjectedIa = watchDd.querySelector(`[${TD_IA_ITEM_ATTR}="1"]`);
+    const watchInjectedIaDl = watchDd.querySelector(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
     assert.ok(watchInjected);
     assert.ok(watchInjectedIa);
+    assert.ok(watchInjectedIaDl);
     assert.equal(listbox.children[0], watchInjected);
     assert.equal(listbox.children[1], watchInjectedIa);
+    assert.equal(listbox.children[2], watchInjectedIaDl);
     assert.ok(parseFloat(watchPopup.style.maxWidth) >= 240);
     assert.ok(parseFloat(watchPopup.style.maxHeight) > 52);
 
@@ -657,6 +668,7 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     wCtrl.destroy();
     assert.equal(wDoc.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
     assert.equal(wDoc.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
+    assert.equal(wDoc.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
 });
 
 test('Shorts Subtítulos IA survives capture-phase bindManualCaptionListeners, prefers #shorts-player over #movie_player, and ignores unrelated Shorts menu items', async () => {
@@ -871,4 +883,188 @@ test('Shorts Subtítulos IA survives capture-phase bindManualCaptionListeners, p
     await new Promise(r => setTimeout(r, 200));
     tdCtrl.destroy();
     clearFallbackCaptions(doc, win);
+});
+
+test('controller Descargar transcripción IA button and extractAiVideoTranscript run 5-min parallel threads or export cached AI SRT', async () => {
+    // Part A: Menu button clicks aiExtractorFn -> reports progress -> downloads & copies AI .txt
+    const { doc, win } = createMenuFakeDom({ pathname: '/watch', search: '?v=aiDlBtn0001', videoTitle: 'MrBeast Epico' });
+    const watchMeta = doc.createElement('ytd-watch-metadata');
+    const watchBtn = doc.createElement('button');
+    watchMeta.appendChild(watchBtn);
+    doc.body.appendChild(watchMeta);
+
+    const popup = doc.createElement('ytd-menu-popup-renderer');
+    popup.style.maxWidth = '150px';
+    popup.style.maxHeight = '52px';
+    const listbox = doc.createElement('tp-yt-paper-listbox');
+    listbox.id = 'items';
+    const rep = doc.createElement('ytd-menu-service-item-renderer');
+    rep.textContent = 'Denunciar';
+    listbox.appendChild(rep);
+    popup.appendChild(listbox);
+
+    const dd = doc.createElement('tp-yt-iron-dropdown');
+    dd.positionTarget = watchBtn;
+    dd.appendChild(popup);
+    doc.body.appendChild(dd);
+
+    const downloads = [];
+    let copied = '';
+    const aiExtractorCalls = [];
+    const ctrl = createTranscriptDownloadController({
+        doc,
+        win,
+        getUserLang: () => 'es',
+        downloadFile: (text, filename) => downloads.push({ text, filename }),
+        copyText: async txt => { copied = txt; return true; },
+        aiExtractorFn: async ({ videoId, userLang, onProgress }) => {
+            aiExtractorCalls.push({ videoId, userLang });
+            onProgress?.({ phase: 'transcribing', pct: 55, workerCount: 3 });
+            return {
+                videoId,
+                filename: '2026-11-22 MrBeast Epico (IA).txt',
+                text: 'MrBeast Epico\nhttps://youtu.be/aiDlBtn0001\n\n0:00\nHola desde hilo 1.'
+            };
+        }
+    });
+    ctrl.setEnabled(true);
+    ctrl.scan();
+
+    const dlIaBtn = dd.querySelector(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
+    assert.ok(dlIaBtn);
+    assert.match(dlIaBtn.textContent, /Descargar transcripción IA/);
+
+    dlIaBtn.click();
+    await new Promise(r => setTimeout(r, 80));
+    assert.deepEqual(aiExtractorCalls, [{ videoId: 'aiDlBtn0001', userLang: 'es' }]);
+    assert.equal(downloads.length, 1);
+    assert.equal(downloads[0].filename, '2026-11-22 MrBeast Epico (IA).txt');
+    assert.match(copied, /Hola desde hilo 1\./);
+    assert.match(doc.getElementById('supratube-td-toast')?.textContent || '', /Transcripción IA descargada/);
+    await new Promise(r => setTimeout(r, 480));
+    ctrl.destroy();
+
+    // Part B: extractAiVideoTranscript cache hit returns immediately without starting workers
+    const { doc: docCache, win: winCache } = createMenuFakeDom({ pathname: '/watch', search: '?v=aiCacheVid1', videoTitle: 'Video Cacheado' });
+    winCache.ytInitialPlayerResponse = {
+        videoDetails: { videoId: 'aiCacheVid1', title: 'Video Cacheado Real', lengthSeconds: '120' },
+        microformat: { playerMicroformatRenderer: { publishDate: '2026-11-20' } }
+    };
+    winCache.__supratubeFallbackCtrl = {
+        sameLangVideos: new Set(),
+        manualAudioByVid: new Set(),
+        autoAudioAppliedByVid: new Map(),
+        autoAudioConfirmedByVid: new Set(),
+        autoAudioAttemptsByVid: new Map(),
+        cache: new Map(),
+        aiSrtByVid: new Map([
+            ['aiCacheVid1:es:sherpa:auto', {
+                doneRanges: [{ start: 0, end: 115 }],
+                cues: [
+                    { start: 0, end: 4, text: 'Primera línea cacheada.' },
+                    { start: 4, end: 8, text: 'Segunda línea cacheada.' }
+                ]
+            }]
+        ])
+    };
+    const cacheRes = await extractAiVideoTranscript({ videoId: 'aiCacheVid1', userLang: 'es', doc: docCache, win: winCache });
+    assert.equal(cacheRes.fromCache, true);
+    assert.equal(cacheRes.workerCount, 0);
+    assert.equal(cacheRes.filename, '2026-11-20 Video Cacheado Real (IA).txt');
+    assert.match(cacheRes.text, /Primera línea cacheada\. Segunda línea cacheada\./);
+
+    // Part C: extractAiVideoTranscript batch parallel 5-min workers on a 12-minute (720s) uncached video
+    const { doc: docBatch, win: winBatch } = createMenuFakeDom({ pathname: '/watch', search: '?v=aiLong12Min', videoTitle: 'Reto 12 Minutos' });
+    docBatch.documentElement.dataset.supratubeWhisperBridge = '1';
+    const watchPlayer = docBatch.createElement('div');
+    watchPlayer.id = 'movie_player';
+    watchPlayer.getDuration = () => 720;
+    watchPlayer.getVideoData = () => ({ video_id: 'aiLong12Min' });
+    watchPlayer.getPlayerResponse = () => ({
+        videoDetails: { videoId: 'aiLong12Min', title: 'Reto 12 Minutos', lengthSeconds: '720' },
+        microformat: { playerMicroformatRenderer: { publishDate: '2026-11-22' } }
+    });
+    const vidEl = docBatch.createElement('video');
+    vidEl.duration = 720;
+    watchPlayer.appendChild(vidEl);
+    docBatch.body.appendChild(watchPlayer);
+
+    const mseSegs = [
+        { seq: 1, videoId: 'aiLong12Min', startSec: 0, endSec: 5, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) },
+        { seq: 2, videoId: 'aiLong12Min', startSec: 300, endSec: 305, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([3]) },
+        { seq: 3, videoId: 'aiLong12Min', startSec: 600, endSec: 605, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([4]) }
+    ];
+    winBatch.__supratubeAudioTap = { installed: true, getSegments: vid => (vid === 'aiLong12Min' ? mseSegs : []) };
+    winBatch.AudioContext = class {
+        async decodeAudioData() {
+            return { numberOfChannels: 1, sampleRate: 16000, length: 16000 * 5, getChannelData: () => new Float32Array(16000 * 5) };
+        }
+        close() {}
+    };
+
+    const batchListeners = new Map();
+    const batchCmds = [];
+    const seenWorkerIndices = [];
+    winBatch.CustomEvent = class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } };
+    winBatch.addEventListener = (t, fn) => {
+        if (!batchListeners.has(t)) batchListeners.set(t, new Set());
+        batchListeners.get(t).add(fn);
+    };
+    winBatch.removeEventListener = (t, fn) => batchListeners.get(t)?.delete(fn);
+    winBatch.dispatchEvent = ev => {
+        const d = ev?.detail;
+        if (ev?.type === 'supratube-whisper-cmd') {
+            batchCmds.push(d);
+            if (d.action === 'start') {
+                setTimeout(() => {
+                    winBatch.dispatchEvent(new winBatch.CustomEvent('supratube-whisper-evt', {
+                        detail: { kind: 'ack', videoId: 'aiLong12Min' }
+                    }));
+                }, 5);
+            } else if (d.action === 'transcribe_segment') {
+                seenWorkerIndices.push(d.workerIndex);
+                const longPad = ' hablando claro en la transcripcion completa de youtube para superar el bloque.';
+                const labelBySec = {
+                    0: 'Inicio minuto cero' + longPad.repeat(3),
+                    300: 'Mitad minuto cinco' + longPad.repeat(3),
+                    600: 'Final minuto diez' + longPad.repeat(3)
+                };
+                setTimeout(() => {
+                    winBatch.dispatchEvent(new winBatch.CustomEvent('supratube-whisper-evt', {
+                        detail: {
+                            kind: 'srt_segment',
+                            videoId: 'aiLong12Min',
+                            workerIndex: d.workerIndex,
+                            segId: d.segId,
+                            validStartSec: d.validStartSec,
+                            validEndSec: d.validEndSec,
+                            cues: [{ start: d.validStartSec, end: d.validEndSec, text: labelBySec[d.validStartSec] || 'Texto' }]
+                        }
+                    }));
+                }, 10);
+            }
+            return;
+        }
+        for (const fn of [...(batchListeners.get(ev?.type) || [])]) fn(ev);
+    };
+
+    const progressEvents = [];
+    const batchRes = await extractAiVideoTranscript({
+        videoId: 'aiLong12Min',
+        userLang: 'es',
+        doc: docBatch,
+        win: winBatch,
+        onProgress: p => progressEvents.push(p)
+    });
+
+    assert.equal(batchCmds.find(c => c.action === 'start')?.workerCount, 3);
+    assert.deepEqual([...new Set(seenWorkerIndices)].sort(), [0, 1, 2]);
+    assert.equal(batchRes.fromCache, false);
+    assert.equal(batchRes.workerCount, 3);
+    assert.equal(batchRes.chunkCount, 3);
+    assert.equal(batchRes.filename, '2026-11-22 Reto 12 Minutos (IA).txt');
+    assert.match(batchRes.text, /0:00\nInicio minuto cero/);
+    assert.match(batchRes.text, /5:00\nMitad minuto cinco/);
+    assert.match(batchRes.text, /10:00\nFinal minuto diez/);
+    assert.ok(progressEvents.some(p => p.phase === 'transcribing' && p.workerCount === 3));
 });

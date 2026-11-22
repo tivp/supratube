@@ -1,13 +1,44 @@
-const MAX_WORKERS = 2;
+const MAX_WORKERS = 6;
 const workers = [];
+const workerInitSig = [];
+const pendingSegsByWorker = [];
 let rrIndex = 0;
+let lastInitPayload = null;
+let currentInitSig = '';
+let currentModelKey = '';
+const warmedModelKeys = new Set();
+let desiredWorkerCount = 2;
 
-function ensureWorkers() {
-    while (workers.length < MAX_WORKERS) {
+function flushSecondaryWorkers() {
+    if (!lastInitPayload) return;
+    const limit = Math.min(workers.length, Math.max(desiredWorkerCount, workers.length));
+    for (let i = 1; i < limit; i++) {
+        if (workerInitSig[i] !== currentInitSig) {
+            workers[i].postMessage(lastInitPayload);
+            workerInitSig[i] = currentInitSig;
+        }
+        const pending = pendingSegsByWorker[i];
+        if (Array.isArray(pending) && pending.length) {
+            while (pending.length) {
+                workers[i].postMessage(pending.shift());
+            }
+        }
+    }
+}
+
+function ensureWorkers(count = 2) {
+    const target = Math.max(1, Math.min(MAX_WORKERS, Number(count) || 2));
+    while (workers.length < target) {
         const idx = workers.length;
         const w = new Worker(chrome.runtime.getURL('worker.bundle.js'), { type: 'module' });
+        workerInitSig[idx] = '';
+        pendingSegsByWorker[idx] = [];
         w.onmessage = e => {
             const data = e.data && typeof e.data === 'object' ? { ...e.data, workerIndex: idx } : e.data;
+            if (idx === 0 && (data?.kind === 'ready' || data?.kind === 'srt_segment')) {
+                if (currentModelKey) warmedModelKeys.add(currentModelKey);
+                flushSecondaryWorkers();
+            }
             if (idx > 0 && (data?.kind === 'progress' || data?.kind === 'ready' || data?.kind === 'waiting_play')) {
                 return;
             }
@@ -26,9 +57,10 @@ function ensureWorkers() {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.target !== 'offscreen') return false;
-    const pool = ensureWorkers();
     if (msg.type === 'INIT') {
-        const initPayload = {
+        desiredWorkerCount = Math.max(2, Math.min(MAX_WORKERS, Number(msg.workerCount) || 2));
+        const pool = ensureWorkers(desiredWorkerCount);
+        lastInitPayload = {
             kind: 'INIT',
             videoId: msg.videoId || '',
             targetLang: msg.targetLang || 'es',
@@ -37,25 +69,41 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             aiAudioLang: msg.aiAudioLang || 'auto',
             manualForce: Boolean(msg.manualForce)
         };
-        for (const w of pool) w.postMessage(initPayload);
+        currentInitSig = JSON.stringify(lastInitPayload);
+        currentModelKey = `${lastInitPayload.asrEngine}:${lastInitPayload.spokenLang || lastInitPayload.aiAudioLang}`;
+        for (let i = 0; i < pendingSegsByWorker.length; i++) {
+            pendingSegsByWorker[i] = [];
+        }
+        pool[0].postMessage(lastInitPayload);
+        workerInitSig[0] = currentInitSig;
+
+        if (warmedModelKeys.has(currentModelKey)) {
+            for (let i = 1; i < desiredWorkerCount && i < pool.length; i++) {
+                pool[i].postMessage(lastInitPayload);
+                workerInitSig[i] = currentInitSig;
+            }
+        }
         sendResponse({ ok: true });
         return true;
     }
     if (msg.type === 'RESET') {
-        for (const w of pool) w.postMessage({ kind: 'RESET', videoId: msg.videoId || '' });
+        for (let i = 0; i < pendingSegsByWorker.length; i++) pendingSegsByWorker[i] = [];
+        for (const w of workers) w.postMessage({ kind: 'RESET', videoId: msg.videoId || '' });
         sendResponse({ ok: true });
         return true;
     }
     if (msg.type === 'STOP') {
-        for (const w of pool) w.postMessage({ kind: 'STOP', videoId: msg.videoId || '' });
+        for (let i = 0; i < pendingSegsByWorker.length; i++) pendingSegsByWorker[i] = [];
+        for (const w of workers) w.postMessage({ kind: 'STOP', videoId: msg.videoId || '' });
         sendResponse({ ok: true });
         return true;
     }
     if (msg.type === 'TRANSCRIBE_SEGMENT') {
-        const idx = Number.isInteger(msg.workerIndex) && msg.workerIndex >= 0 && msg.workerIndex < pool.length
-            ? msg.workerIndex
-            : (rrIndex++ % pool.length);
-        pool[idx].postMessage({
+        const idx = Number.isInteger(msg.workerIndex) && msg.workerIndex >= 0
+            ? Math.min(MAX_WORKERS - 1, msg.workerIndex)
+            : (rrIndex++ % Math.max(1, desiredWorkerCount));
+        const pool = ensureWorkers(idx + 1);
+        const segMsg = {
             kind: 'TRANSCRIBE_SEGMENT',
             videoId: msg.videoId || '',
             segId: msg.segId || '',
@@ -64,11 +112,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             validStartSec: msg.validStartSec,
             validEndSec: msg.validEndSec,
             pcm16B64: msg.pcm16B64 || ''
-        });
+        };
+        if (idx === 0 || workerInitSig[idx] === currentInitSig) {
+            pool[idx].postMessage(segMsg);
+        } else if (lastInitPayload && warmedModelKeys.has(currentModelKey)) {
+            pool[idx].postMessage(lastInitPayload);
+            workerInitSig[idx] = currentInitSig;
+            pool[idx].postMessage(segMsg);
+        } else {
+            if (!Array.isArray(pendingSegsByWorker[idx])) pendingSegsByWorker[idx] = [];
+            pendingSegsByWorker[idx].push(segMsg);
+        }
         sendResponse({ ok: true });
         return true;
     }
     if (msg.type === 'PCM') {
+        const pool = ensureWorkers(Math.max(2, desiredWorkerCount));
         const f32 = new Float32Array(msg.samples || []);
         pool[0].postMessage(
             { kind: 'PCM', videoId: msg.videoId || '', pcm: f32, videoTime: msg.videoTime || 0, rms: msg.rms || 0 },

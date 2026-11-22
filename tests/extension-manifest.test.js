@@ -22,6 +22,7 @@ test('manifest.json is valid MV3 with crystal icons, userScripts, and required h
     assert.ok(manifest.host_permissions.includes('https://clients5.google.com/*'));
     assert.ok(manifest.host_permissions.includes('https://huggingface.co/*'));
     assert.ok(manifest.host_permissions.includes('https://*.hf.co/*'));
+    assert.ok(manifest.host_permissions.includes('https://*.googlevideo.com/*'));
     assert.match(String(manifest.content_security_policy?.extension_pages || ''), /wasm-unsafe-eval/);
     for (const rel of [
         'icons/icon-16.png',
@@ -500,4 +501,63 @@ test('background.js retries transient offscreen startup connection errors and ex
     });
     assert.equal(statusRes?.ok, true);
     assert.equal(statusRes?.swVersion, '1.0.14');
+});
+
+test('offscreen.js scales worker pool dynamically up to 6 and stages secondary INIT until worker 0 warms the model cache', () => {
+    const offscreenCode = fs.readFileSync(path.resolve('offscreen-src/offscreen.js'), 'utf8');
+    const createdWorkers = [];
+    const runtimeEvents = [];
+    let msgHandler = null;
+
+    class FakeWorker {
+        constructor(url) {
+            this.url = url;
+            this.posted = [];
+            this.onmessage = null;
+            this.onerror = null;
+            createdWorkers.push(this);
+        }
+        postMessage(m) {
+            this.posted.push(m);
+        }
+        emit(data) {
+            this.onmessage?.({ data });
+        }
+    }
+
+    const sandbox = {
+        Worker: FakeWorker,
+        chrome: {
+            runtime: {
+                getURL: rel => `chrome-extension://test/${rel}`,
+                onMessage: { addListener: fn => { msgHandler = fn; } },
+                sendMessage: async m => { runtimeEvents.push(m); }
+            }
+        }
+    };
+    vm.runInNewContext(offscreenCode, sandbox, { filename: 'offscreen-src/offscreen.js' });
+
+    // Initialize with 4 threads for a >15m video
+    msgHandler({ target: 'offscreen', type: 'INIT', videoId: 'longVid', workerCount: 4, asrEngine: 'sherpa', spokenLang: 'es' }, {}, () => {});
+    assert.equal(createdWorkers.length, 4);
+    assert.equal(createdWorkers[0].posted.filter(m => m.kind === 'INIT').length, 1);
+    assert.equal(createdWorkers[1].posted.length, 0);
+    assert.equal(createdWorkers[2].posted.length, 0);
+    assert.equal(createdWorkers[3].posted.length, 0);
+
+    // Segments dispatched to secondary workers wait until worker 0 finishes loading/warming model
+    msgHandler({ target: 'offscreen', type: 'TRANSCRIBE_SEGMENT', videoId: 'longVid', workerIndex: 2, segId: '3:600.00', startSec: 600, endSec: 610, pcm16B64: 'AAA=' }, {}, () => {});
+    assert.equal(createdWorkers[2].posted.length, 0);
+
+    // Worker 0 emits ready -> secondary workers receive INIT + flushed queued segments automatically
+    createdWorkers[0].emit({ kind: 'ready', videoId: 'longVid' });
+    assert.equal(createdWorkers[1].posted.filter(m => m.kind === 'INIT').length, 1);
+    assert.equal(createdWorkers[2].posted.filter(m => m.kind === 'INIT').length, 1);
+    assert.equal(createdWorkers[2].posted.filter(m => m.kind === 'TRANSCRIBE_SEGMENT').length, 1);
+    assert.equal(createdWorkers[3].posted.filter(m => m.kind === 'INIT').length, 1);
+
+    // Subsequent INIT with warmed model initializes secondary workers immediately
+    msgHandler({ target: 'offscreen', type: 'INIT', videoId: 'longVid2', workerCount: 12, asrEngine: 'sherpa', spokenLang: 'es' }, {}, () => {});
+    assert.equal(createdWorkers.length, 6);
+    assert.equal(createdWorkers[5].posted.filter(m => m.kind === 'INIT').length, 1);
 });

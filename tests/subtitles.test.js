@@ -37,7 +37,10 @@ import {
     findBestUserAudioTrack,
     applyPreferredAudioTrack,
     markManualAudioTrackSelection,
-    partitionSegmentsForParallelWorkers
+    partitionSegmentsForParallelWorkers,
+    computeAiParallelPlan,
+    selectBestDirectAudioFormat,
+    buildChunkedWindowsFromPcm16
 } from '../modules/subtitles.js';
 
 test('detectVideoAudioLang inspects active dubbed audio track first, then default audio, then asr caption', () => {
@@ -3292,6 +3295,145 @@ test('partitionSegmentsForParallelWorkers splits long buffered videos into 2 con
     assert.equal(segCmds.length, 2);
     assert.deepEqual(segCmds.map(c => c.workerIndex).sort(), [0, 1]);
     assert.deepEqual(segCmds.map(c => c.validStartSec).sort((a, b) => a - b), [0, 10]);
+
+    clearFallbackCaptions(doc, win);
+});
+
+test('5-minute parallel chunk planner, multi-bucket partitioner, direct audio selector, and startManualAiCaptions on >5min video', async () => {
+    const pShort = computeAiParallelPlan(180);
+    assert.equal(pShort.isMultiChunk, false);
+    assert.equal(pShort.workerCount, 2);
+
+    const p8m = computeAiParallelPlan(480);
+    assert.equal(p8m.isMultiChunk, true);
+    assert.equal(p8m.chunks.length, 2);
+    assert.equal(p8m.workerCount, 2);
+
+    const p12m = computeAiParallelPlan(720);
+    assert.equal(p12m.chunks.length, 3);
+    assert.equal(p12m.workerCount, 3);
+
+    const p20m = computeAiParallelPlan(1200);
+    assert.equal(p20m.chunks.length, 4);
+    assert.equal(p20m.workerCount, 4);
+
+    const p60m = computeAiParallelPlan(3600);
+    assert.equal(p60m.chunks.length, 12);
+    assert.equal(p60m.workerCount, 6);
+
+    // Direct audio selector skips sabr=1 and prefers matching audioTrack + compact bitrate
+    const bestFmt = selectBestDirectAudioFormat([
+        { mimeType: 'audio/mp4', bitrate: 128000, url: 'https://rr.googlevideo.com/videoplayback?sabr=1&mime=audio/mp4', audioTrack: { id: 'es.10' } },
+        { mimeType: 'audio/mp4', bitrate: 128000, url: 'https://rr.googlevideo.com/videoplayback?mime=audio/mp4', audioTrack: { id: 'en.4', audioIsDefault: true } },
+        { mimeType: 'audio/webm', bitrate: 96000, url: 'https://rr.googlevideo.com/videoplayback?mime=audio/webm', audioTrack: { id: 'es-419.10' } }
+    ], 'es');
+    assert.match(bestFmt?.url || '', /mime=audio\/webm/);
+
+    // buildChunkedWindowsFromPcm16 tags 5-minute chunkIndex and 0.8s overlap
+    const pcm11m = new Int16Array(16000 * 610);
+    const wins11m = buildChunkedWindowsFromPcm16(pcm11m, 610);
+    assert.equal(wins11m.length, 61);
+    assert.equal(wins11m[0].chunkIndex, 0);
+    assert.equal(wins11m[30].chunkIndex, 1);
+    assert.equal(wins11m[30].wStartSec, 299.2);
+    assert.equal(wins11m[60].chunkIndex, 2);
+
+    // Partition 16-minute segments across 4 threads (0s, 300s, 600s, 900s) + work-stealing + includePast
+    const segs16m = [
+        { seq: 1, videoId: 'long16', startSec: 0, endSec: 10, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) },
+        { seq: 2, videoId: 'long16', startSec: 300, endSec: 310, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([3]) },
+        { seq: 3, videoId: 'long16', startSec: 310, endSec: 320, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([4]) },
+        { seq: 4, videoId: 'long16', startSec: 600, endSec: 610, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([5]) },
+        { seq: 5, videoId: 'long16', startSec: 900, endSec: 910, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([6]) }
+    ];
+    const part4 = partitionSegmentsForParallelWorkers(segs16m, [], 0, new Set(), { workerCount: 4, durationSec: 960 });
+    assert.deepEqual(part4.workerNexts.map(s => s?.startSec), [0, 300, 600, 900]);
+
+    // When bucket 0 has no more free items and buckets 2&3 are assigned, idle worker steals extra work from bucket 1 (310s)
+    const partSteal = partitionSegmentsForParallelWorkers(
+        segs16m,
+        [{ start: 0, end: 10 }],
+        500,
+        new Set([2, 4, 5]),
+        { workerCount: 4, durationSec: 960, includePast: true }
+    );
+    assert.ok(partSteal.workerNexts.some(s => s?.seq === 3));
+
+    // startManualAiCaptions with a 16-minute video sends workerCount=4 and dispatches all 4 5-minute threads
+    const elements = new Map();
+    const cmds = [];
+    const listeners = new Map();
+    const mk = tag => ({
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        children: [],
+        style: {},
+        appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elements.set(c.id, c); return c; },
+        remove() { if (this.id) elements.delete(this.id); },
+        setAttribute() {},
+        getAttribute: () => null,
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {}
+    });
+    const videoEl = { ...mk('video'), currentTime: 0, duration: 960, paused: false, ended: false };
+    const player = {
+        ...mk('div'),
+        id: 'movie_player',
+        clientWidth: 960,
+        clientHeight: 540,
+        getDuration: () => 960,
+        getVideoData: () => ({ video_id: 'long16' }),
+        querySelector: sel => {
+            if (sel === 'video') return videoEl;
+            if (sel === '#supratube-fallback-captions') return elements.get('supratube-fallback-captions') || null;
+            if (sel === '#supratube-ai-corner-box') return elements.get('supratube-ai-corner-box') || null;
+            return null;
+        },
+        querySelectorAll: () => []
+    };
+    const doc = {
+        documentElement: { dataset: { supratubeWhisperBridge: '1' }, setAttribute() {}, removeAttribute() {} },
+        head: mk('head'),
+        createElement: tag => mk(tag),
+        getElementById: id => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
+    const win = {
+        location: { href: 'https://www.youtube.com/watch?v=long16', pathname: '/watch' },
+        CustomEvent: FakeCustomEvent,
+        __supratubeAudioTap: { installed: true, getSegments: vid => (vid === 'long16' ? segs16m : []) },
+        AudioContext: class {
+            async decodeAudioData() {
+                return { numberOfChannels: 1, sampleRate: 16000, length: 16000 * 10, getChannelData: () => new Float32Array(16000 * 10) };
+            }
+            close() {}
+        },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) {
+            if (ev?.type === 'supratube-whisper-cmd') cmds.push(ev.detail);
+            for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev);
+        },
+        setTimeout,
+        clearTimeout
+    };
+
+    startManualAiCaptions({ player, videoId: 'long16', userLang: 'es', doc, win });
+    const startCmd = cmds.find(c => c.action === 'start');
+    assert.equal(startCmd?.workerCount, 4);
+
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: 'long16' } }));
+    await new Promise(r => setTimeout(r, 40));
+
+    const segCmds = cmds.filter(c => c.action === 'transcribe_segment');
+    assert.equal(segCmds.length, 4);
+    assert.deepEqual(segCmds.map(c => c.workerIndex).sort(), [0, 1, 2, 3]);
+    assert.deepEqual(segCmds.map(c => c.validStartSec).sort((a, b) => a - b), [0, 300, 600, 900]);
 
     clearFallbackCaptions(doc, win);
 });

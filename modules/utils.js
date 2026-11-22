@@ -145,6 +145,7 @@ export function gmRequest(url, opts = {}) {
     const timeout = Number(opts.timeout) || 10000;
     const headers = opts.headers || { Accept: 'application/json' };
     const payloadBody = opts.body ?? opts.data;
+    const responseType = opts.responseType || 'text';
     if (typeof GM_xmlhttpRequest === 'function') {
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
@@ -154,8 +155,13 @@ export function gmRequest(url, opts = {}) {
                 data: payloadBody,
                 timeout,
                 anonymous: Boolean(opts.anonymous),
+                responseType,
                 onload(res) {
-                    resolve({ status: res.status, text: res.responseText || '' });
+                    resolve({
+                        status: res.status,
+                        text: res.responseText || '',
+                        base64: res.responseBase64 || ''
+                    });
                 },
                 onerror(err) {
                     reject(new Error(err?.error || 'GM_xmlhttpRequest error'));
@@ -175,7 +181,18 @@ export function gmRequest(url, opts = {}) {
         credentials: opts.anonymous ? 'omit' : 'include',
         signal: ctrl?.signal
     })
-        .then(async r => ({ status: r.status, text: await r.text() }))
+        .then(async r => {
+            if (responseType === 'base64') {
+                const ab = await r.arrayBuffer();
+                const u8 = new Uint8Array(ab);
+                let bin = '';
+                for (let i = 0; i < u8.length; i += 8192) {
+                    bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+                }
+                return { status: r.status, text: '', base64: btoa(bin) };
+            }
+            return { status: r.status, text: await r.text(), base64: '' };
+        })
         .finally(() => {
             if (timer) clearTimeout(timer);
         });

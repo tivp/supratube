@@ -47,6 +47,7 @@
                     opts.onload({
                         status: payload.status ?? 0,
                         responseText: payload.text ?? '',
+                        responseBase64: payload.base64 ?? '',
                         finalUrl: payload.finalUrl || opts.url
                     });
                 }
@@ -74,6 +75,7 @@
                         headers: opts.headers ? { ...opts.headers } : {},
                         body: opts.data,
                         anonymous: Boolean(opts.anonymous),
+                        responseType: opts.responseType || 'text',
                         timeout: timeoutMs
                     }
                 })

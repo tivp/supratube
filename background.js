@@ -607,7 +607,8 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
             spokenLang: mensaje.spokenLang || '',
             asrEngine: mensaje.asrEngine || 'sherpa',
             aiAudioLang: mensaje.aiAudioLang || 'auto',
-            manualForce: Boolean(mensaje.manualForce)
+            manualForce: Boolean(mensaje.manualForce),
+            workerCount: Math.max(1, Math.min(6, Number(mensaje.workerCount) || 2))
         })
             .then(() => enviarRespuesta({ ok: true }))
             .catch(err => enviarRespuesta({ ok: false, error: err?.message || 'Error iniciando Whisper' }));
@@ -701,6 +702,7 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
             headers = {},
             body,
             anonymous = false,
+            responseType = 'text',
             timeout = 12000
         } = mensaje;
         const ctrl = new AbortController();
@@ -719,6 +721,22 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
             signal: ctrl.signal
         })
             .then(async r => {
+                if (responseType === 'base64') {
+                    const ab = await r.arrayBuffer();
+                    const u8 = new Uint8Array(ab);
+                    let bin = '';
+                    for (let i = 0; i < u8.length; i += 8192) {
+                        bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+                    }
+                    const base64 = btoa(bin);
+                    enviarRespuesta({
+                        status: r.status,
+                        text: '',
+                        base64,
+                        finalUrl: r.url || url
+                    });
+                    return;
+                }
                 const text = await r.text();
                 enviarRespuesta({
                     status: r.status,

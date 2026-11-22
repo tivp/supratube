@@ -13,9 +13,9 @@ SupraTube es una extensión gratuita creada para que cualquier persona disfrute 
 3. **Imagen 1080p automática:** Elige 1080p (o 1080p Premium si tienes cuenta) sin bajar la calidad ni abrir avisos de pago.
 4. **Audio en tu idioma:** En videos con varios idiomas elige el tuyo automáticamente, respetando siempre si tú eliges otro.
 5. **Subtítulos automáticos:** Detecta tu idioma según tu país y enciende subtítulos en videos extranjeros, incluso en Shorts.
-6. **Subtítulos IA locales:** Si un video no tiene texto, lo transcribe en 2 hilos en tu computadora con formato tipo YouTube.
+6. **Subtítulos IA locales:** Si falta texto, transcribe el audio en hilos de 5 min en tu computadora con formato tipo YouTube.
 7. **Atajos en el chat IA:** Suma dos botones verdes (*Resume de verdad* y *Versión corregida*) sin tapar las opciones originales.
-8. **Descargar texto (.txt):** Agrega en el menú de tres puntos la opción para guardar la transcripción limpia del video.
+8. **Descargar texto (.txt):** Baja la transcripción original o la generada por IA desde el menú de tres puntos del video.
 9. **Fácil de actualizar:** Activa o apaga cada función desde la extensión y descarga mejoras desde GitHub con un solo clic.
 
 # De dónde salió cada cosa

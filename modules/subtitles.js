@@ -389,6 +389,19 @@ export function encodeBase64Bytes(bytes) {
     return Buffer.from(u8).toString('base64');
 }
 
+/** Decode base64 string into Uint8Array across browser and Node runtimes. */
+export function decodeBase64ToBytes(b64) {
+    const clean = String(b64 || '').trim();
+    if (!clean) return new Uint8Array(0);
+    if (typeof atob === 'function') {
+        const bin = atob(clean);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        return u8;
+    }
+    return new Uint8Array(Buffer.from(clean, 'base64'));
+}
+
 /** Return or initialize per-window timedtext capture and block state. */
 export function getTtState(win) {
     const host = win || MODULE_TT_HOLDER;
@@ -434,7 +447,8 @@ function getFallbackCtrl(win) {
             stopLoop: null,
             watchdogTimer: null,
             cache: new Map(),
-            aiSrtByVid: new Map()
+            aiSrtByVid: new Map(),
+            directAudioCache: null
         };
     }
     return host.__supratubeFallbackCtrl;
@@ -3702,16 +3716,177 @@ export function selectNextPretranscribeSegment(segments = [], doneRanges = [], c
     return aheadSeg || null;
 }
 
-/** Partition uncovered MSE audio segments into two halves so two Web Workers transcribe a long video in parallel. */
-export function partitionSegmentsForParallelWorkers(segments = [], doneRanges = [], currentTimeSec = 0, inflightSeqs = new Set()) {
-    if (!Array.isArray(segments) || !segments.length) {
-        return { worker0Next: null, worker1Next: null, firstHalf: [], secondHalf: [] };
+export const AI_CHUNK_SECONDS = 300;
+export const MAX_AI_PARALLEL_WORKERS = 6;
+const MAX_DIRECT_AUDIO_BYTES = 65 * 1024 * 1024;
+const DIRECT_RANGE_BYTES = 1572864;
+
+/** Compute a parallel transcription plan: 2 workers up to 5 min, then one worker per 5-min thread up to 6. */
+export function computeAiParallelPlan(durationSec = 0, { chunkSec = AI_CHUNK_SECONDS, maxWorkers = MAX_AI_PARALLEL_WORKERS } = {}) {
+    const dur = Math.max(0, Number(durationSec) || 0);
+    const step = Math.max(30, Number(chunkSec) || AI_CHUNK_SECONDS);
+    const cap = Math.max(1, Math.min(MAX_AI_PARALLEL_WORKERS, Number(maxWorkers) || MAX_AI_PARALLEL_WORKERS));
+    if (dur <= step) {
+        return {
+            durationSec: dur,
+            chunkSec: step,
+            isMultiChunk: false,
+            workerCount: 2,
+            chunks: dur > 0 ? [{ index: 0, startSec: 0, endSec: dur }] : []
+        };
     }
+    const chunks = [];
+    for (let i = 0; i * step < dur; i++) {
+        const startSec = i * step;
+        const endSec = Math.min(dur, (i + 1) * step);
+        if (endSec - startSec > 0.05) {
+            chunks.push({ index: i, startSec, endSec });
+        }
+    }
+    return {
+        durationSec: dur,
+        chunkSec: step,
+        isMultiChunk: chunks.length > 1,
+        workerCount: Math.max(2, Math.min(cap, chunks.length)),
+        chunks
+    };
+}
+
+/** Resolve active video duration in seconds from DOM <video>, player API, or playerResponse metadata. */
+export function resolveVideoDurationSec(player, video, win) {
+    const candidates = [
+        video?.duration,
+        player?.getDuration?.(),
+        player?.getPlayerResponse?.()?.videoDetails?.lengthSeconds,
+        win?.ytInitialPlayerResponse?.videoDetails?.lengthSeconds
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+        const n = Number(candidates[i]);
+        if (Number.isFinite(n) && n > 0) return n;
+    }
+    return 0;
+}
+
+/** Sum unique covered seconds inside [0, durationSec] from an array of { start, end } ranges. */
+export function computeCoveredSeconds(doneRanges = [], durationSec = 0) {
+    if (!Array.isArray(doneRanges) || !doneRanges.length) return 0;
+    const cap = durationSec > 0 ? durationSec : Infinity;
+    const sorted = [];
+    for (let i = 0; i < doneRanges.length; i++) {
+        const s = Math.max(0, Number(doneRanges[i]?.start) || 0);
+        const e = Math.min(cap, Number(doneRanges[i]?.end) || 0);
+        if (e > s) sorted.push([s, e]);
+    }
+    if (!sorted.length) return 0;
+    sorted.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let total = 0;
+    let curS = sorted[0][0];
+    let curE = sorted[0][1];
+    for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i][0] <= curE + 0.05) {
+            if (sorted[i][1] > curE) curE = sorted[i][1];
+        } else {
+            total += curE - curS;
+            curS = sorted[i][0];
+            curE = sorted[i][1];
+        }
+    }
+    total += curE - curS;
+    return +total.toFixed(3);
+}
+
+/** Pick the best direct byte-range audio adaptiveFormat (skipping SABR/UMP) for fast prefetch. */
+export function selectBestDirectAudioFormat(adaptiveFormats = [], preferredAudioLang = '') {
+    if (!Array.isArray(adaptiveFormats) || !adaptiveFormats.length) return null;
+    const pref = normalizeBaseLang(preferredAudioLang);
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < adaptiveFormats.length; i++) {
+        const f = adaptiveFormats[i];
+        const mime = String(f?.mimeType || '');
+        const url = String(f?.url || '');
+        if (!/^audio\//i.test(mime) || !/^https?:\/\//i.test(url)) continue;
+        if (/[?&](?:sabr|ump)=1\b/i.test(url)) continue;
+        let score = 0;
+        const trLang = extractLangFromAudioTrackId(f?.audioTrack?.id || '');
+        if (pref && trLang === pref) score += 1000;
+        if (f?.audioTrack?.audioIsDefault) score += 500;
+        if (/audio\/mp4/i.test(mime)) score += 120;
+        else if (/audio\/webm/i.test(mime)) score += 100;
+        const br = Number(f?.bitrate) || 0;
+        if (br >= 40000 && br <= 160000) score += 80;
+        else if (br > 0 && br < 256000) score += 40;
+        if (score > bestScore) {
+            bestScore = score;
+            best = f;
+        }
+    }
+    return best;
+}
+
+/** Split mono 16kHz Int16Array audio into 10s transcription windows tagged with 5-minute thread chunkIndex. */
+export function buildChunkedWindowsFromPcm16(
+    pcm16,
+    durationSec = 0,
+    { chunkSec = AI_CHUNK_SECONDS, winSec = 10, overlapSec = 0.8, sampleRate = 16000 } = {}
+) {
+    if (!pcm16 || pcm16.length < 256) return [];
+    const sr = Math.max(8000, Number(sampleRate) || 16000);
+    const totalDur = Math.max(0, Number(durationSec) || (pcm16.length / sr));
+    if (totalDur <= 0.05) return [];
+    const step = Math.max(2, Number(winSec) || 10);
+    const chunk = Math.max(30, Number(chunkSec) || AI_CHUNK_SECONDS);
+    const ov = Math.max(0, Number(overlapSec) || 0);
+    const windows = [];
+    let seq = 0;
+    let cursor = 0;
+    while (cursor < totalDur - 0.05) {
+        const vEnd = Math.min(totalDur, +(cursor + step).toFixed(3));
+        const wStart = Math.max(0, +(cursor - ov).toFixed(3));
+        const sOff = Math.max(0, Math.round(wStart * sr));
+        const eOff = Math.min(pcm16.length, Math.round(vEnd * sr));
+        if (eOff - sOff >= 256) {
+            windows.push({
+                seq: ++seq,
+                chunkIndex: Math.floor(cursor / chunk),
+                startSec: +cursor.toFixed(3),
+                endSec: +vEnd.toFixed(3),
+                validStartSec: +cursor.toFixed(3),
+                validEndSec: +vEnd.toFixed(3),
+                wStartSec: wStart,
+                pcm16Slice: pcm16.subarray(sOff, eOff),
+                isDirectPcm: true
+            });
+        }
+        if (vEnd >= totalDur) break;
+        cursor = vEnd;
+    }
+    return windows;
+}
+
+/** Partition uncovered audio segments into 5-minute parallel worker threads (or 2 halves when <= 5 min). */
+export function partitionSegmentsForParallelWorkers(segments = [], doneRanges = [], currentTimeSec = 0, inflightSeqs = new Set(), opts = {}) {
+    const workerCount = Math.max(1, Math.min(MAX_AI_PARALLEL_WORKERS, Number(opts?.workerCount) || 2));
+    const chunkSec = Math.max(30, Number(opts?.chunkSec) || AI_CHUNK_SECONDS);
+    const includePast = Boolean(opts?.includePast);
+    const durationHint = Math.max(0, Number(opts?.durationSec) || 0);
+
+    const emptyResult = () => ({
+        worker0Next: null,
+        worker1Next: null,
+        workerNexts: new Array(workerCount).fill(null),
+        firstHalf: [],
+        secondHalf: [],
+        buckets: {}
+    });
+
+    if (!Array.isArray(segments) || !segments.length) return emptyResult();
+
     const cur = Number(currentTimeSec) || 0;
     const isCovered = seg => {
         const s = Number(seg.startSec) || 0;
         const e = Number(seg.endSec) || 0;
-        if (e - s <= 0.1 || e <= cur) return true;
+        if (e - s <= 0.1 || (!includePast && e <= cur)) return true;
         for (let i = 0; i < doneRanges.length; i++) {
             const r = doneRanges[i];
             if (r.start <= s + 0.25 && r.end >= e - 0.25) return true;
@@ -3720,24 +3895,108 @@ export function partitionSegmentsForParallelWorkers(segments = [], doneRanges = 
     };
 
     const pending = segments.filter(s => s && !isCovered(s)).sort((a, b) => a.startSec - b.startSec);
-    if (!pending.length) {
-        return { worker0Next: null, worker1Next: null, firstHalf: [], secondHalf: [] };
-    }
+    if (!pending.length) return emptyResult();
 
     const isBusy = seg => Boolean(inflightSeqs && typeof inflightSeqs.has === 'function' && seg.seq != null && inflightSeqs.has(seg.seq));
     const mid = Math.ceil(pending.length / 2);
     const firstHalf = pending.slice(0, mid);
     const secondHalf = pending.slice(mid);
+    const maxEnd = pending.reduce((m, s) => Math.max(m, Number(s.endSec) || 0), 0);
+    const effectiveDur = Math.max(durationHint, maxEnd);
+    const freeAll = pending.filter(s => !isBusy(s));
+
+    if (effectiveDur > chunkSec) {
+        const buckets = new Map();
+        const bucketsObj = {};
+        for (let i = 0; i < pending.length; i++) {
+            const seg = pending[i];
+            const bIdx = Math.floor(Math.max(0, Number(seg.startSec) || 0) / chunkSec);
+            if (!buckets.has(bIdx)) {
+                buckets.set(bIdx, []);
+                bucketsObj[bIdx] = buckets.get(bIdx);
+            }
+            buckets.get(bIdx).push(seg);
+        }
+
+        const curBucket = Math.floor(Math.max(0, cur) / chunkSec);
+        const allKeys = Array.from(buckets.keys()).sort((a, b) => a - b);
+        const orderedKeys = [
+            ...allKeys.filter(k => k >= curBucket),
+            ...allKeys.filter(k => k < curBucket)
+        ];
+
+        const headKey = orderedKeys[0];
+        const workerNexts = new Array(workerCount).fill(null);
+        const pickedSeqs = new Set();
+        const assignedBuckets = new Set();
+        const canPick = seg => seg && !isBusy(seg) && (seg.seq == null || !pickedSeqs.has(seg.seq));
+        const markPicked = seg => {
+            if (seg?.seq != null) pickedSeqs.add(seg.seq);
+            return seg;
+        };
+
+        for (let w = 0; w < workerCount && w < orderedKeys.length; w++) {
+            const bk = orderedKeys[w];
+            const list = buckets.get(bk) || [];
+            const cand = (w === 0 && !includePast && bk === headKey)
+                ? (list.find(s => canPick(s) && s.startSec <= cur + 0.35 && s.endSec > cur) || list.find(canPick))
+                : list.find(canPick);
+            if (cand) {
+                workerNexts[w] = markPicked(cand);
+                assignedBuckets.add(bk);
+            }
+        }
+
+        for (let w = 0; w < workerCount; w++) {
+            if (workerNexts[w]) continue;
+            let picked = null;
+            for (const bk of orderedKeys) {
+                if (assignedBuckets.has(bk)) continue;
+                const cand = (buckets.get(bk) || []).find(canPick);
+                if (cand) {
+                    picked = markPicked(cand);
+                    assignedBuckets.add(bk);
+                    break;
+                }
+            }
+            if (!picked) {
+                const byLoad = orderedKeys
+                    .map(bk => ({ bk, free: (buckets.get(bk) || []).filter(canPick) }))
+                    .filter(x => x.free.length > 0)
+                    .sort((a, b) => b.free.length - a.free.length);
+                if (byLoad.length) picked = markPicked(byLoad[0].free[0]);
+            }
+            workerNexts[w] = picked || null;
+        }
+
+        return {
+            worker0Next: workerNexts[0] || null,
+            worker1Next: workerNexts[1] || null,
+            workerNexts,
+            firstHalf,
+            secondHalf,
+            buckets: bucketsObj
+        };
+    }
+
     const freeFirst = firstHalf.filter(s => !isBusy(s));
     const freeSecond = secondHalf.filter(s => !isBusy(s));
-    const freeAll = pending.filter(s => !isBusy(s));
     const worker0Next = freeAll.find(s => s.startSec <= cur + 0.35 && s.endSec > cur) || freeFirst[0] || freeAll[0] || null;
     const worker1Next =
         freeSecond.find(s => !worker0Next || s.seq !== worker0Next.seq) ||
         freeFirst.find(s => !worker0Next || s.seq !== worker0Next.seq) ||
         null;
+    const workerNexts = new Array(workerCount).fill(null);
+    workerNexts[0] = worker0Next;
+    if (workerCount > 1) workerNexts[1] = worker1Next;
+    const pickedSeqs = new Set([worker0Next?.seq, worker1Next?.seq].filter(v => v != null));
+    for (let w = 2; w < workerCount; w++) {
+        const extra = freeAll.find(s => s.seq == null || !pickedSeqs.has(s.seq)) || null;
+        workerNexts[w] = extra;
+        if (extra?.seq != null) pickedSeqs.add(extra.seq);
+    }
 
-    return { worker0Next, worker1Next, firstHalf, secondHalf };
+    return { worker0Next, worker1Next, workerNexts, firstHalf, secondHalf, buckets: {} };
 }
 
 /** Format seconds into standard SubRip timestamp HH:MM:SS,mmm. */
@@ -3984,6 +4243,314 @@ export function installAudioBufferTap(win = typeof window !== 'undefined' ? wind
     return win.__supratubeAudioTap;
 }
 
+async function decodeMediaSegmentTo16kPcm(seg, ctxHolder, win) {
+    const Ctx = win?.AudioContext || win?.webkitAudioContext || win?.OfflineAudioContext;
+    if (typeof Ctx !== 'function') throw new Error('no AudioContext');
+    if (!ctxHolder.ctx || ctxHolder.ctx.state === 'closed') {
+        ctxHolder.ctx = Ctx === win?.OfflineAudioContext
+            ? new Ctx(1, 16000, 16000)
+            : new Ctx();
+    }
+    const initU8 = seg.initSeg instanceof Uint8Array ? seg.initSeg : new Uint8Array(seg.initSeg);
+    const bodyU8 = seg.bytes instanceof Uint8Array ? seg.bytes : new Uint8Array(seg.bytes);
+    const joined = new Uint8Array(initU8.byteLength + bodyU8.byteLength);
+    joined.set(initU8, 0);
+    joined.set(bodyU8, initU8.byteLength);
+    const rawBuf = /webm/i.test(String(seg.mimeType || ''))
+        ? normalizeWebmSegmentSize(joined).buffer
+        : joined.buffer;
+
+    const audioBuf = await new Promise((resolve, reject) => {
+        try {
+            const res = ctxHolder.ctx.decodeAudioData(rawBuf, resolve, reject);
+            if (res && typeof res.then === 'function') res.then(resolve, reject);
+        } catch (err) {
+            reject(err);
+        }
+    });
+    const nCh = Math.max(1, Number(audioBuf?.numberOfChannels) || 1);
+    const rawLen = Number(audioBuf?.length) || 0;
+    if (rawLen <= 0) return new Float32Array(0);
+    let monoSrc = audioBuf.getChannelData(0);
+    if (nCh > 1) {
+        monoSrc = new Float32Array(rawLen);
+        for (let c = 0; c < nCh; c++) {
+            const ch = audioBuf.getChannelData(c);
+            for (let i = 0; i < rawLen; i++) monoSrc[i] += ch[i] / nCh;
+        }
+    }
+    return downsampleFloat32To16k(monoSrc, audioBuf.sampleRate || 16000);
+}
+
+function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTail, queue) {
+    const durSec = mono16k.length / 16000;
+    const decodedEndSec = +(nextSeg.startSec + durSec).toFixed(3);
+    const segValidEndSec = Math.min(nextSeg.endSec > nextSeg.startSec ? nextSeg.endSec : decodedEndSec, decodedEndSec);
+
+    let fullPcm = mono16k;
+    let fullStartSec = nextSeg.startSec;
+    if (prevTail && Math.abs(nextSeg.startSec - prevTail.endSec) <= 0.35 && prevTail.pcm?.length) {
+        const stitched = new Float32Array(prevTail.pcm.length + mono16k.length);
+        stitched.set(prevTail.pcm, 0);
+        stitched.set(mono16k, prevTail.pcm.length);
+        fullPcm = stitched;
+        fullStartSec = Math.max(0, +(nextSeg.startSec - prevTail.pcm.length / 16000).toFixed(3));
+    }
+    const nextPrevTail = mono16k.length >= 3200
+        ? { endSec: decodedEndSec, pcm: mono16k.slice(Math.max(0, mono16k.length - 14400)) }
+        : null;
+
+    const MAX_WIN_SEC = 10;
+    const OVERLAP_SEC = 0.8;
+    let vCursor = nextSeg.startSec;
+    while (vCursor < segValidEndSec - 0.15) {
+        const vEnd = Math.min(segValidEndSec, +(vCursor + MAX_WIN_SEC).toFixed(3));
+        const isLastWin = vEnd >= segValidEndSec - 0.05;
+        const markEnd = isLastWin ? Math.max(nextSeg.endSec, vEnd) : vEnd;
+        const wStart = Math.max(fullStartSec, +(vCursor - OVERLAP_SEC).toFixed(3));
+        const sOff = Math.max(0, Math.round((wStart - fullStartSec) * 16000));
+        const eOff = Math.min(fullPcm.length, Math.round((vEnd - fullStartSec) * 16000));
+        const slice = fullPcm.subarray(sOff, eOff);
+        if (slice.length >= 256) {
+            queue.push({
+                seq: nextSeg.seq,
+                segId: `${nextSeg.seq}:${vCursor.toFixed(2)}`,
+                startSec: +wStart.toFixed(3),
+                endSec: +vEnd.toFixed(3),
+                validStartSec: +vCursor.toFixed(3),
+                validEndSec: +markEnd.toFixed(3),
+                pcm16B64: pcm16ToBase64(float32ToPcm16(slice))
+            });
+        }
+        vCursor = vEnd;
+    }
+    return nextPrevTail;
+}
+
+function buildDirectWindowJob(seg) {
+    return {
+        seq: seg.seq,
+        segId: `${seg.seq}:${Number(seg.validStartSec ?? seg.startSec).toFixed(2)}`,
+        startSec: Number(seg.wStartSec ?? seg.startSec) || 0,
+        endSec: Number(seg.endSec) || 0,
+        validStartSec: Number(seg.validStartSec ?? seg.startSec) || 0,
+        validEndSec: Number(seg.validEndSec ?? seg.endSec) || 0,
+        pcm16B64: pcm16ToBase64(seg.pcm16Slice)
+    };
+}
+
+function stripRangeParams(rawUrl) {
+    try {
+        const u = new URL(String(rawUrl || ''));
+        u.searchParams.delete('range');
+        u.searchParams.delete('rn');
+        u.searchParams.delete('rbuf');
+        return u.toString();
+    } catch {
+        return String(rawUrl || '');
+    }
+}
+
+function isValidAudioContainerBytes(u8) {
+    if (!u8 || u8.length < 12) return false;
+    if (u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) return true;
+    const tag = String.fromCharCode(u8[4], u8[5], u8[6], u8[7]);
+    return tag === 'ftyp' || tag === 'styp' || tag === 'moov' || tag === 'sidx';
+}
+
+async function resolveDirectAudioUrl({ videoId, player, doc, win, requestFn = gmRequest } = {}) {
+    if (!videoId) return null;
+    const prefAudio = readPreferredAiAudioLang(doc);
+    const activeAudio = prefAudio && prefAudio !== 'auto'
+        ? prefAudio
+        : detectVideoAudioLang({
+            activeAudioTrack: player?.getAudioTrack?.(),
+            availableAudioTracks: player?.getAvailableAudioTracks?.(),
+            playerResponse: player?.getPlayerResponse?.()
+        });
+
+    const prSources = [player?.getPlayerResponse?.(), win?.ytInitialPlayerResponse];
+    for (let i = 0; i < prSources.length; i++) {
+        const pr = prSources[i];
+        if (!pr || (pr.videoDetails?.videoId && pr.videoDetails.videoId !== videoId)) continue;
+        const fmt = selectBestDirectAudioFormat(pr.streamingData?.adaptiveFormats, activeAudio);
+        if (fmt?.url) {
+            return {
+                url: stripRangeParams(fmt.url),
+                contentLength: Number(fmt.contentLength) || Number(fmt.url.match(/[?&]clen=(\d+)/)?.[1]) || 0,
+                durationSec: Number(fmt.approxDurationMs) ? Number(fmt.approxDurationMs) / 1000 : (Number(pr.videoDetails?.lengthSeconds) || 0),
+                mimeType: String(fmt.mimeType || '')
+            };
+        }
+    }
+
+    try {
+        const entries = win?.performance?.getEntriesByType?.('resource') || [];
+        for (let i = entries.length - 1; i >= 0; i--) {
+            const rawName = String(entries[i]?.name || '');
+            if (!/googlevideo\.com\/videoplayback\b/i.test(rawName)) continue;
+            if (/[?&](?:sabr|ump)=1\b/i.test(rawName)) continue;
+            let decoded = rawName;
+            try { decoded = decodeURIComponent(rawName); } catch {}
+            if (!/[?&]mime=audio\//i.test(decoded)) continue;
+            const u = new URL(rawName);
+            const clen = Number(u.searchParams.get('clen') || 0);
+            const dur = Number(u.searchParams.get('dur') || 0);
+            return {
+                url: stripRangeParams(rawName),
+                contentLength: clen,
+                durationSec: dur,
+                mimeType: u.searchParams.get('mime') || 'audio/mp4'
+            };
+        }
+    } catch {}
+
+    const cfg = win?.ytcfg;
+    const apiKey = cfg?.get?.('INNERTUBE_API_KEY') || '';
+    const origin = win?.location?.origin || 'https://www.youtube.com';
+    const keyPart = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+    const playerEndpoint = `${origin}/youtubei/v1/player?prettyPrint=false${keyPart}`;
+    const mobileClients = [
+        {
+            name: 'ANDROID',
+            id: '3',
+            context: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, osName: 'Android', osVersion: '14', hl: 'es', gl: 'ES' }
+        },
+        {
+            name: 'IOS',
+            id: '5',
+            context: { clientName: 'IOS', clientVersion: '20.10.4', deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '17.5.1.21F90', hl: 'es', gl: 'ES' }
+        }
+    ];
+    for (let i = 0; i < mobileClients.length; i++) {
+        const cli = mobileClients[i];
+        try {
+            const headers = {
+                'Content-Type': 'application/json',
+                'X-YouTube-Client-Name': cli.id,
+                'X-YouTube-Client-Version': cli.context.clientVersion
+            };
+            const body = JSON.stringify({ context: { client: cli.context }, videoId, contentCheckOk: true, racyCheckOk: true });
+            let data = null;
+            if (typeof win?.fetch === 'function') {
+                const resp = await win.fetch(playerEndpoint, { method: 'POST', credentials: 'omit', headers, body });
+                if (resp?.ok) data = JSON.parse(await resp.text());
+            } else if (typeof requestFn === 'function') {
+                const res = await requestFn(playerEndpoint, { method: 'POST', headers, body, anonymous: true, timeout: 6000 });
+                if (res?.status === 200 && res.text) data = JSON.parse(res.text);
+            }
+            const fmt = selectBestDirectAudioFormat(data?.streamingData?.adaptiveFormats, activeAudio);
+            if (fmt?.url) {
+                return {
+                    url: stripRangeParams(fmt.url),
+                    contentLength: Number(fmt.contentLength) || Number(fmt.url.match(/[?&]clen=(\d+)/)?.[1]) || 0,
+                    durationSec: Number(fmt.approxDurationMs) ? Number(fmt.approxDurationMs) / 1000 : (Number(data?.videoDetails?.lengthSeconds) || 0),
+                    mimeType: String(fmt.mimeType || '')
+                };
+            }
+        } catch {}
+    }
+    return null;
+}
+
+async function fetchDirectAudioPcm16({ videoId, player, doc, win, requestFn = gmRequest, onProgress = null } = {}) {
+    if (!videoId) return null;
+    const ctrl = getFallbackCtrl(win);
+    if (ctrl.directAudioCache?.videoId === videoId && ctrl.directAudioCache.pcm16?.length >= 256) {
+        return { pcm16: ctrl.directAudioCache.pcm16, durationSec: ctrl.directAudioCache.durationSec };
+    }
+    const Ctx = win?.AudioContext || win?.webkitAudioContext || win?.OfflineAudioContext;
+    if (typeof Ctx !== 'function') return null;
+
+    const info = await resolveDirectAudioUrl({ videoId, player, doc, win, requestFn }).catch(() => null);
+    if (!info?.url || (info.contentLength > 0 && info.contentLength > MAX_DIRECT_AUDIO_BYTES)) return null;
+
+    const fetchRangeBytes = async rangeUrl => {
+        if (typeof win?.fetch === 'function') {
+            try {
+                const resp = await win.fetch(rangeUrl, { credentials: 'omit' });
+                if (resp?.ok) {
+                    const ab = await resp.arrayBuffer();
+                    return new Uint8Array(ab);
+                }
+            } catch {}
+        }
+        if (typeof requestFn === 'function') {
+            const res = await requestFn(rangeUrl, { method: 'GET', responseType: 'base64', anonymous: true, timeout: 15000 });
+            if (res?.status >= 200 && res?.status < 300) {
+                if (res.base64) return decodeBase64ToBytes(res.base64);
+                if (res.buffer instanceof ArrayBuffer) return new Uint8Array(res.buffer);
+            }
+        }
+        throw new Error('No se pudo descargar rango de audio');
+    };
+
+    try {
+        let fullBytes = null;
+        if (info.contentLength > 0) {
+            const tasks = [];
+            for (let s = 0; s < info.contentLength; s += DIRECT_RANGE_BYTES) {
+                const e = Math.min(info.contentLength - 1, s + DIRECT_RANGE_BYTES - 1);
+                const sep = info.url.includes('?') ? '&' : '?';
+                tasks.push({ index: tasks.length, url: `${info.url}${sep}range=${s}-${e}` });
+            }
+            const parts = new Array(tasks.length);
+            let doneCount = 0;
+            let cursor = 0;
+            const runWorker = async () => {
+                while (cursor < tasks.length) {
+                    const t = tasks[cursor++];
+                    parts[t.index] = await fetchRangeBytes(t.url);
+                    doneCount++;
+                    onProgress?.({ phase: 'downloading', pct: Math.min(99, Math.round((doneCount / tasks.length) * 100)) });
+                }
+            };
+            await Promise.all(Array.from({ length: Math.min(4, tasks.length) }, runWorker));
+            let totalLen = 0;
+            for (let i = 0; i < parts.length; i++) totalLen += parts[i].byteLength;
+            fullBytes = new Uint8Array(totalLen);
+            let off = 0;
+            for (let i = 0; i < parts.length; i++) {
+                fullBytes.set(parts[i], off);
+                off += parts[i].byteLength;
+            }
+        } else {
+            fullBytes = await fetchRangeBytes(info.url);
+        }
+
+        if (!isValidAudioContainerBytes(fullBytes)) return null;
+        const ctx = Ctx === win?.OfflineAudioContext ? new Ctx(1, 16000, 16000) : new Ctx();
+        let audioBuf;
+        try {
+            const ab = fullBytes.slice().buffer;
+            audioBuf = await new Promise((resolve, reject) => {
+                const res = ctx.decodeAudioData(ab, resolve, reject);
+                if (res && typeof res.then === 'function') res.then(resolve, reject);
+            });
+        } finally {
+            try { ctx.close?.(); } catch {}
+        }
+        const nCh = Math.max(1, Number(audioBuf?.numberOfChannels) || 1);
+        const rawLen = Number(audioBuf?.length) || 0;
+        if (rawLen <= 0) return null;
+        let monoSrc = audioBuf.getChannelData(0);
+        if (nCh > 1) {
+            monoSrc = new Float32Array(rawLen);
+            for (let c = 0; c < nCh; c++) {
+                const ch = audioBuf.getChannelData(c);
+                for (let i = 0; i < rawLen; i++) monoSrc[i] += ch[i] / nCh;
+            }
+        }
+        const mono16k = downsampleFloat32To16k(monoSrc, audioBuf.sampleRate || 16000);
+        const pcm16 = float32ToPcm16(mono16k);
+        const durationSec = Math.max(Number(info.durationSec) || 0, +(pcm16.length / 16000).toFixed(3));
+        ctrl.directAudioCache = { videoId, pcm16, durationSec };
+        return { pcm16, durationSec };
+    } catch {
+        return null;
+    }
+}
+
 function startAiPretranscribeFallback({
     player,
     video,
@@ -4040,19 +4607,22 @@ function startAiPretranscribeFallback({
     syncAiSubtitleButtonState(doc, win);
     startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks: () => track.cues });
 
+    const durationSec = resolveVideoDurationSec(player, video, win);
+    const plan = computeAiParallelPlan(durationSec);
     const cornerLangLabel = formatAiCornerLangLabel(wantBase);
-    const WORKER_COUNT = 2;
+    const WORKER_COUNT = plan.workerCount;
     let stopped = false;
     let bridgeReady = false;
     let modelReady = track.cues.length > 0;
-    const pumpingByWorker = [false, false];
-    const inflightByWorker = [null, null];
-    const pendingSubWindowsByWorker = [[], []];
+    let directWindows = null;
+    const pumpingByWorker = Array.from({ length: WORKER_COUNT }, () => false);
+    const inflightByWorker = Array.from({ length: WORKER_COUNT }, () => null);
+    const pendingSubWindowsByWorker = Array.from({ length: WORKER_COUNT }, () => []);
     const inflightSegSeqs = new Set();
-    const prevTailByWorker = [null, null];
+    const prevTailByWorker = Array.from({ length: WORKER_COUNT }, () => null);
     let decodeFailCount = 0;
     let cornerConfigShown = false;
-    let decodeCtx = null;
+    const decodeCtxHolder = { ctx: null };
     let ackTimer = null;
     let mseEmptyTimer = null;
 
@@ -4087,9 +4657,9 @@ function startAiPretranscribeFallback({
         win?.removeEventListener?.('supratube-audio-segment', onAudioSeg);
         video?.removeEventListener?.('seeked', onSeek);
         video?.removeEventListener?.('play', onPlay);
-        if (decodeCtx && typeof decodeCtx.close === 'function') {
-            try { decodeCtx.close(); } catch {}
-            decodeCtx = null;
+        if (decodeCtxHolder.ctx && typeof decodeCtxHolder.ctx.close === 'function') {
+            try { decodeCtxHolder.ctx.close(); } catch {}
+            decodeCtxHolder.ctx = null;
         }
     };
 
@@ -4119,45 +4689,6 @@ function startAiPretranscribeFallback({
         syncAiSubtitleButtonState(doc, win);
     };
 
-    const decodeSegmentToPcm = async seg => {
-        const Ctx = win?.AudioContext || win?.webkitAudioContext || win?.OfflineAudioContext;
-        if (typeof Ctx !== 'function') throw new Error('no AudioContext');
-        if (!decodeCtx || decodeCtx.state === 'closed') {
-            decodeCtx = Ctx === win?.OfflineAudioContext
-                ? new Ctx(1, 16000, 16000)
-                : new Ctx();
-        }
-        const initU8 = seg.initSeg instanceof Uint8Array ? seg.initSeg : new Uint8Array(seg.initSeg);
-        const bodyU8 = seg.bytes instanceof Uint8Array ? seg.bytes : new Uint8Array(seg.bytes);
-        const joined = new Uint8Array(initU8.byteLength + bodyU8.byteLength);
-        joined.set(initU8, 0);
-        joined.set(bodyU8, initU8.byteLength);
-        const rawBuf = /webm/i.test(String(seg.mimeType || ''))
-            ? normalizeWebmSegmentSize(joined).buffer
-            : joined.buffer;
-
-        const audioBuf = await new Promise((resolve, reject) => {
-            try {
-                const res = decodeCtx.decodeAudioData(rawBuf, resolve, reject);
-                if (res && typeof res.then === 'function') res.then(resolve, reject);
-            } catch (err) {
-                reject(err);
-            }
-        });
-        const nCh = Math.max(1, Number(audioBuf?.numberOfChannels) || 1);
-        const rawLen = Number(audioBuf?.length) || 0;
-        if (rawLen <= 0) return new Float32Array(0);
-        let monoSrc = audioBuf.getChannelData(0);
-        if (nCh > 1) {
-            monoSrc = new Float32Array(rawLen);
-            for (let c = 0; c < nCh; c++) {
-                const ch = audioBuf.getChannelData(c);
-                for (let i = 0; i < rawLen; i++) monoSrc[i] += ch[i] / nCh;
-            }
-        }
-        return downsampleFloat32To16k(monoSrc, audioBuf.sampleRate || 16000);
-    };
-
     const dispatchJob = (workerIndex, winJob) => {
         inflightByWorker[workerIndex] = winJob;
         dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId, workerIndex, ...winJob });
@@ -4173,16 +4704,31 @@ function startAiPretranscribeFallback({
             return;
         }
 
-        const segs = tap?.getSegments?.(videoId, video) || [];
+        const segs = directWindows || tap?.getSegments?.(videoId, video) || [];
         const curSec = Number(video?.currentTime) || 0;
-        const part = partitionSegmentsForParallelWorkers(segs, track.doneRanges, curSec, inflightSegSeqs);
-        const nextSeg = workerIndex === 0 ? part.worker0Next : part.worker1Next;
+        const part = partitionSegmentsForParallelWorkers(segs, track.doneRanges, curSec, inflightSegSeqs, {
+            workerCount: WORKER_COUNT,
+            durationSec,
+            chunkSec: AI_CHUNK_SECONDS
+        });
+        const nextSeg = part.workerNexts[workerIndex];
         if (!nextSeg) return;
+
+        if (nextSeg.isDirectPcm) {
+            if (!nextSeg.pcm16Slice || nextSeg.pcm16Slice.length < 256) {
+                track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                void pumpWorker(workerIndex);
+                return;
+            }
+            if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
+            dispatchJob(workerIndex, buildDirectWindowJob(nextSeg));
+            return;
+        }
 
         pumpingByWorker[workerIndex] = true;
         if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
         try {
-            const mono16k = await decodeSegmentToPcm(nextSeg);
+            const mono16k = await decodeMediaSegmentTo16kPcm(nextSeg, decodeCtxHolder, win);
             if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
             decodeFailCount = 0;
 
@@ -4192,47 +4738,7 @@ function startAiPretranscribeFallback({
                 if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
                 return;
             }
-            const decodedEndSec = +(nextSeg.startSec + durSec).toFixed(3);
-            const segValidEndSec = Math.min(nextSeg.endSec > nextSeg.startSec ? nextSeg.endSec : decodedEndSec, decodedEndSec);
-
-            const prevTail = prevTailByWorker[workerIndex];
-            let fullPcm = mono16k;
-            let fullStartSec = nextSeg.startSec;
-            if (prevTail && Math.abs(nextSeg.startSec - prevTail.endSec) <= 0.35 && prevTail.pcm?.length) {
-                const stitched = new Float32Array(prevTail.pcm.length + mono16k.length);
-                stitched.set(prevTail.pcm, 0);
-                stitched.set(mono16k, prevTail.pcm.length);
-                fullPcm = stitched;
-                fullStartSec = Math.max(0, +(nextSeg.startSec - prevTail.pcm.length / 16000).toFixed(3));
-            }
-            prevTailByWorker[workerIndex] = mono16k.length >= 3200
-                ? { endSec: decodedEndSec, pcm: mono16k.slice(Math.max(0, mono16k.length - 14400)) }
-                : null;
-
-            const MAX_WIN_SEC = 10;
-            const OVERLAP_SEC = 0.8;
-            let vCursor = nextSeg.startSec;
-            while (vCursor < segValidEndSec - 0.15) {
-                const vEnd = Math.min(segValidEndSec, +(vCursor + MAX_WIN_SEC).toFixed(3));
-                const isLastWin = vEnd >= segValidEndSec - 0.05;
-                const markEnd = isLastWin ? Math.max(nextSeg.endSec, vEnd) : vEnd;
-                const wStart = Math.max(fullStartSec, +(vCursor - OVERLAP_SEC).toFixed(3));
-                const sOff = Math.max(0, Math.round((wStart - fullStartSec) * 16000));
-                const eOff = Math.min(fullPcm.length, Math.round((vEnd - fullStartSec) * 16000));
-                const slice = fullPcm.subarray(sOff, eOff);
-                if (slice.length >= 256) {
-                    queue.push({
-                        seq: nextSeg.seq,
-                        segId: `${nextSeg.seq}:${vCursor.toFixed(2)}`,
-                        startSec: +wStart.toFixed(3),
-                        endSec: +vEnd.toFixed(3),
-                        validStartSec: +vCursor.toFixed(3),
-                        validEndSec: +markEnd.toFixed(3),
-                        pcm16B64: pcm16ToBase64(float32ToPcm16(slice))
-                    });
-                }
-                vCursor = vEnd;
-            }
+            prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue);
             if (!queue.length && nextSeg.seq != null) {
                 track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
                 inflightSegSeqs.delete(nextSeg.seq);
@@ -4262,13 +4768,28 @@ function startAiPretranscribeFallback({
         }
     };
 
+    if (durationSec > AI_CHUNK_SECONDS) {
+        void fetchDirectAudioPcm16({ videoId, player, doc, win, requestFn }).then(res => {
+            if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
+            if (res?.pcm16?.length >= 256) {
+                const wins = buildChunkedWindowsFromPcm16(res.pcm16, res.durationSec || durationSec);
+                if (wins.length) {
+                    directWindows = wins;
+                    clearTimeout(mseEmptyTimer);
+                    mseEmptyTimer = null;
+                    pumpAllWorkers();
+                }
+            }
+        }).catch(() => {});
+    }
+
     const armMseEmptyWatchdog = () => {
-        if (mseEmptyTimer || stopped || video?.paused || track.cues.length > 0) return;
+        if (mseEmptyTimer || stopped || video?.paused || track.cues.length > 0 || directWindows) return;
         const existingSegs = tap?.getSegments?.(videoId, video) || [];
         if (existingSegs.length > 0) return;
         mseEmptyTimer = setTimeout(() => {
             mseEmptyTimer = null;
-            if (stopped || ctrl.whisperVid !== videoId || track.cues.length > 0 || inflightByWorker[0] || inflightByWorker[1]) return;
+            if (stopped || ctrl.whisperVid !== videoId || track.cues.length > 0 || directWindows || inflightByWorker.some(Boolean)) return;
             const nowSegs = tap?.getSegments?.(videoId, video) || [];
             if (!nowSegs.length && !video?.paused) {
                 fallbackToLiveStreaming();
@@ -4310,7 +4831,8 @@ function startAiPretranscribeFallback({
             }
             if (d.kind === 'lang_detected' && !ctrl.hasReceivedWhisperCaption) {
                 const langLabel = d.lang === 'es' ? 'Español' : (d.lang === 'en' ? 'Inglés' : String(d.lang || '').toUpperCase());
-                showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo (2 hilos)...`, 0);
+                const threadDesc = plan.isMultiChunk ? `${WORKER_COUNT} hilos de 5 min` : `${WORKER_COUNT} hilos`;
+                showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo (${threadDesc})...`, 0);
             }
             pumpAllWorkers();
             return;
@@ -4396,7 +4918,8 @@ function startAiPretranscribeFallback({
         asrEngine: engine,
         aiAudioLang: prefAudioLang,
         manualForce: true,
-        pretranscribeOnly: true
+        pretranscribeOnly: true,
+        workerCount: WORKER_COUNT
     });
     return true;
 }
@@ -5010,7 +5533,7 @@ function armFallbackWatchdog({ player, decision, videoId, userLang, captionTrack
 function isShortsCaptionMenuClick(target) {
     const el = target?.nodeType === 3 ? target.parentElement : target;
     if (!el?.closest) return false;
-    if (el.closest(`[data-supratube-ia-menu-item="1"], [data-supratube-td-item="1"], #${IA_CC_BTN_ID}, .${IA_CC_BTN_ID}`)) {
+    if (el.closest(`[data-supratube-ia-menu-item="1"], [data-supratube-td-item="1"], [data-supratube-td-ia-item="1"], #${IA_CC_BTN_ID}, .${IA_CC_BTN_ID}`)) {
         return false;
     }
     const popup = el.closest('ytd-popup-container, tp-yt-iron-dropdown, .ytp-settings-menu');
@@ -5020,7 +5543,8 @@ function isShortsCaptionMenuClick(target) {
     if (
         item.getAttribute?.('data-supratube-ia-menu-item') === '1' ||
         item.getAttribute?.('data-supratube-td-item') === '1' ||
-        item.querySelector?.('[data-supratube-ia-menu-item="1"], [data-supratube-td-item="1"]')
+        item.getAttribute?.('data-supratube-td-ia-item') === '1' ||
+        item.querySelector?.('[data-supratube-ia-menu-item="1"], [data-supratube-td-item="1"], [data-supratube-td-ia-item="1"]')
     ) {
         return false;
     }
@@ -5276,6 +5800,7 @@ export const __supratubeTdExports = (() => {
     const TD_STYLE_ID = 'supratube-td-style';
     const TD_ITEM_ATTR = 'data-supratube-td-item';
     const TD_IA_ITEM_ATTR = 'data-supratube-ia-menu-item';
+    const TD_IA_DOWNLOAD_ATTR = 'data-supratube-td-ia-item';
     const TD_TOAST_ID = 'supratube-td-toast';
     const TD_BLOCK_SIZE = 200;
     const TD_HEROICON_SVG_URL = 'https://api.iconify.design/heroicons/arrow-down-tray.svg';
@@ -6351,9 +6876,11 @@ export const __supratubeTdExports = (() => {
         toast.setAttribute?.('data-kind', kind);
         toast.textContent = message;
         clearTimeout(toast.__supratubeHideTimer);
-        toast.__supratubeHideTimer = setTimeout(() => {
-            try { toast.remove?.(); } catch {}
-        }, durationMs);
+        if (durationMs > 0) {
+            toast.__supratubeHideTimer = setTimeout(() => {
+                try { toast.remove?.(); } catch {}
+            }, durationMs);
+        }
     }
 
     function tdBuildDownloadIcon(doc) {
@@ -6415,7 +6942,11 @@ export const __supratubeTdExports = (() => {
         }
         const items = listEl?.querySelectorAll?.('yt-list-item-view-model') || [];
         for (let i = 0; i < items.length; i++) {
-            if (items[i].getAttribute?.(TD_ITEM_ATTR) === '1' || items[i].getAttribute?.(TD_IA_ITEM_ATTR) === '1') continue;
+            if (
+                items[i].getAttribute?.(TD_ITEM_ATTR) === '1' ||
+                items[i].getAttribute?.(TD_IA_ITEM_ATTR) === '1' ||
+                items[i].getAttribute?.(TD_IA_DOWNLOAD_ATTR) === '1'
+            ) continue;
             const role = items[i].getAttribute?.('role');
             if (role === 'menuitemradio' || items[i].getAttribute?.('aria-checked') === 'true') return true;
             const txt = String(items[i].textContent || '').trim();
@@ -6474,8 +7005,8 @@ export const __supratubeTdExports = (() => {
         const maxAvailH = Math.max(220, (win?.innerHeight || 900) - Math.max(0, Number(rect.top) || 0) - 16);
 
         const curMaxW = parseFloat(popup.style.maxWidth);
-        if (Number.isFinite(curMaxW) && curMaxW > 0 && curMaxW < 250) {
-            const nextW = `${Math.min(maxAvailW, 270)}px`;
+        if (Number.isFinite(curMaxW) && curMaxW > 0 && curMaxW < 280) {
+            const nextW = `${Math.min(maxAvailW, 290)}px`;
             if (popup.dataset) {
                 if (!Object.prototype.hasOwnProperty.call(popup.dataset, 'supratubeOrigMaxW')) {
                     popup.dataset.supratubeOrigMaxW = popup.style.maxWidth;
@@ -6486,7 +7017,7 @@ export const __supratubeTdExports = (() => {
         }
         const curMaxH = parseFloat(popup.style.maxHeight);
         if (Number.isFinite(curMaxH) && curMaxH > 0) {
-            const nextH = `${Math.min(maxAvailH, curMaxH + 96)}px`;
+            const nextH = `${Math.min(maxAvailH, curMaxH + 144)}px`;
             if (popup.dataset) {
                 if (!Object.prototype.hasOwnProperty.call(popup.dataset, 'supratubeOrigMaxH')) {
                     popup.dataset.supratubeOrigMaxH = popup.style.maxHeight;
@@ -6596,12 +7127,424 @@ export const __supratubeTdExports = (() => {
         tdRenderIaMenuSvg(iconWrap, doc, Boolean(active));
     }
 
-    function tdCreateMenuItem(doc, kind, siblingHeight, siblingColor, isDark, onActivate) {
-        const btn = tdBuildMenuBtnBase(doc, kind, TD_ITEM_ATTR, siblingHeight, siblingColor, isDark);
+    function tdResolveAiMetaFast(vid, titleHint, dateHint, doc, win, requestFn) {
+        const domInfo = tdFindDomTitleAndDate(doc, win, vid);
+        let title = String(titleHint || '').trim();
+        let publishDate = /^(\d{4}-\d{2}-\d{2})/.test(String(dateHint || '')) && dateHint !== '0000-00-00'
+            ? dateHint.slice(0, 10)
+            : domInfo.publishDate;
+
+        const absorb = pr => {
+            if (!pr || (pr.videoDetails?.videoId && pr.videoDetails.videoId !== vid)) return;
+            if (!title && pr.videoDetails?.title) title = String(pr.videoDetails.title).replace(/\s+/g, ' ').trim();
+            if (publishDate === '0000-00-00') {
+                const pd = tdExtractPublishDateFromPr(pr);
+                if (pd !== '0000-00-00') publishDate = pd;
+            }
+        };
+
+        const player = selectActivePlayer(doc, win?.location?.pathname || '', vid);
+        try { absorb(player?.getPlayerResponse?.()); } catch {}
+        try { absorb(win?.ytInitialPlayerResponse); } catch {}
+        if (!title) title = domInfo.title;
+
+        if (title && publishDate !== '0000-00-00') {
+            return Promise.resolve({ title, publishDate, player });
+        }
+
+        const cfg = tdGetYtCfg(win);
+        return tdPostInnertubeJson({
+            endpoint: 'player',
+            payload: {
+                context: {
+                    client: {
+                        clientName: 'WEB',
+                        clientVersion: cfg.clientVersion,
+                        hl: cfg.hl,
+                        gl: cfg.gl,
+                        ...(cfg.visitorData ? { visitorData: cfg.visitorData } : {})
+                    }
+                },
+                videoId: vid,
+                contentCheckOk: true,
+                racyCheckOk: true
+            },
+            headers: {
+                'X-YouTube-Client-Name': '1',
+                'X-YouTube-Client-Version': String(cfg.clientVersion)
+            },
+            anonymous: false,
+            win,
+            requestFn,
+            timeout: 4500
+        }).then(res => {
+            absorb(res?.data);
+            return { title: title || vid, publishDate: publishDate || '0000-00-00', player };
+        }).catch(() => ({ title: title || vid, publishDate: publishDate || '0000-00-00', player }));
+    }
+
+    /** Generate (or export cached) full AI transcript using 5-minute parallel worker threads on long videos. */
+    async function extractAiVideoTranscript({
+        videoId,
+        userLang = 'es',
+        titleHint = '',
+        dateHint = '0000-00-00',
+        doc = typeof document !== 'undefined' ? document : null,
+        win = typeof window !== 'undefined' ? window : null,
+        requestFn = gmRequest,
+        onProgress = null
+    } = {}) {
+        const vid = String(videoId || getVideoId(win?.location?.href || '') || '').trim();
+        if (!vid) {
+            const err = new Error('No se detectó el ID del video');
+            err.noAudio = true;
+            throw err;
+        }
+
+        const baseUser = normalizeBaseLang(userLang) || 'es';
+        const engine = resolveAsrEngineChoice(readPreferredAsrEngine(doc));
+        const audioLang = readPreferredAiAudioLang(doc) || 'auto';
+        const srtKey = `${vid}:${baseUser}:${engine}:${audioLang}`;
+        const ctrl = getFallbackCtrl(win);
+
+        const metaInfo = await tdResolveAiMetaFast(vid, titleHint, dateHint, doc, win, requestFn);
+        const title = metaInfo.title || vid;
+        const publishDate = metaInfo.publishDate || '0000-00-00';
+        const player = metaInfo.player || selectActivePlayer(doc, win?.location?.pathname || '', vid);
+        const video = resolveActiveVideoElement(player, doc);
+        const durationSec = resolveVideoDurationSec(player, video, win);
+
+        let track = ctrl.aiSrtByVid.get(srtKey);
+        if (!track) {
+            const prefix = `${vid}:${baseUser}:`;
+            for (const [k, v] of ctrl.aiSrtByVid.entries()) {
+                if (k.startsWith(prefix) && v?.cues?.length) {
+                    track = v;
+                    break;
+                }
+            }
+        }
+        if (!track) {
+            track = { cues: [], doneRanges: [] };
+            setBoundedCache(ctrl.aiSrtByVid, srtKey, track, 10);
+        }
+
+        const formatResult = ({ workerCount = 0, chunkCount = 1, fromCache = false } = {}) => {
+            const text = buildTranscriptTxt(track.cues, {
+                title,
+                videoId: vid,
+                blockSize: TD_BLOCK_SIZE
+            });
+            if (!text.trim()) {
+                const err = new Error('La IA no detectó voz hablada para transcribir en este video');
+                err.noCaptions = true;
+                throw err;
+            }
+            return {
+                videoId: vid,
+                title,
+                publishDate,
+                lang: baseUser,
+                cueCount: track.cues.length,
+                workerCount,
+                chunkCount,
+                fromCache,
+                filename: sanitizeTranscriptFilename(`${title} (IA)`, publishDate),
+                text
+            };
+        };
+
+        const coveredNow = computeCoveredSeconds(track.doneRanges, durationSec);
+        const tap = win?.__supratubeAudioTap;
+        const tapSegs = tap?.getSegments?.(vid, video) || [];
+        const hasUncoveredTap = tapSegs.some(seg => !track.doneRanges.some(r => r.start <= seg.startSec + 0.25 && r.end >= seg.endSec - 0.25));
+        if (
+            track.cues.length > 0 &&
+            (
+                (durationSec > 0 && coveredNow >= durationSec * 0.92) ||
+                (durationSec <= 0 && track.doneRanges.length > 0 && !hasUncoveredTap)
+            )
+        ) {
+            return formatResult({ workerCount: 0, chunkCount: 1, fromCache: true });
+        }
+
+        const directRes = await fetchDirectAudioPcm16({ videoId: vid, player, doc, win, requestFn, onProgress }).catch(() => null);
+        const directWindows = directRes?.pcm16?.length >= 256
+            ? buildChunkedWindowsFromPcm16(directRes.pcm16, directRes.durationSec || durationSec)
+            : [];
+        const sourceSegs = directWindows.length ? directWindows : tapSegs;
+
+        if (!sourceSegs.length) {
+            if (track.cues.length > 0) {
+                return formatResult({ workerCount: 0, chunkCount: 1, fromCache: true });
+            }
+            const err = new Error('No se pudo obtener el audio del video. Reproduce unos segundos o activa Subtítulos IA primero.');
+            err.noAudio = true;
+            throw err;
+        }
+
+        const maxSegEnd = sourceSegs.reduce((m, s) => Math.max(m, Number(s.endSec) || 0), 0);
+        const effectiveDur = Math.max(durationSec, directRes?.durationSec || 0, maxSegEnd);
+        const allCovered = sourceSegs.every(s => track.doneRanges.some(r => r.start <= s.startSec + 0.25 && r.end >= s.endSec - 0.25));
+        if (allCovered && track.cues.length > 0) {
+            return formatResult({ workerCount: 0, chunkCount: 1, fromCache: true });
+        }
+
+        if (doc?.documentElement?.dataset?.supratubeWhisperBridge !== '1') {
+            throw new Error('Puente de transcripción IA no disponible en esta pestaña');
+        }
+
+        const plan = computeAiParallelPlan(effectiveDur);
+        const WORKER_COUNT = plan.workerCount;
+        const spokenLang = inferVideoSpokenLang(player, doc, win, '', audioLang);
+
+        const hadLiveOverlay = ctrl.whisperVid === vid && ctrl.activeVid === vid && ctrl.manualOverlayActive;
+        if (typeof ctrl.stopPretranscribe === 'function') {
+            try { ctrl.stopPretranscribe(); } catch {}
+            ctrl.stopPretranscribe = null;
+        }
+        if (typeof ctrl.stopWhisper === 'function') {
+            try { ctrl.stopWhisper(); } catch {}
+            ctrl.stopWhisper = null;
+        }
+        if (typeof ctrl.stopInPageStt === 'function') {
+            try { ctrl.stopInPageStt(); } catch {}
+            ctrl.stopInPageStt = null;
+        }
+
+        await new Promise((resolve, reject) => {
+            let settled = false;
+            let bridgeReady = false;
+            const pumpingByWorker = Array.from({ length: WORKER_COUNT }, () => false);
+            const inflightByWorker = Array.from({ length: WORKER_COUNT }, () => null);
+            const pendingSubWindowsByWorker = Array.from({ length: WORKER_COUNT }, () => []);
+            const inflightSegSeqs = new Set();
+            const prevTailByWorker = Array.from({ length: WORKER_COUNT }, () => null);
+            const decodeCtxHolder = { ctx: null };
+            let ackTimer = null;
+            let idleTimer = null;
+
+            const finish = err => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(ackTimer);
+                clearTimeout(idleTimer);
+                win?.removeEventListener?.('supratube-whisper-evt', onEvt);
+                if (decodeCtxHolder.ctx && typeof decodeCtxHolder.ctx.close === 'function') {
+                    try { decodeCtxHolder.ctx.close(); } catch {}
+                    decodeCtxHolder.ctx = null;
+                }
+                if (!hadLiveOverlay) {
+                    dispatchWhisperCmd(win, { action: 'stop', videoId: vid });
+                }
+                if (err) reject(err);
+                else resolve();
+            };
+
+            const armIdle = () => {
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => {
+                    if (track.cues.length > 0) finish(null);
+                    else finish(new Error('Tiempo agotado esperando la transcripción IA'));
+                }, 45000);
+                if (typeof idleTimer?.unref === 'function') idleTimer.unref();
+            };
+
+            const dispatchJob = (workerIndex, winJob) => {
+                inflightByWorker[workerIndex] = winJob;
+                dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId: vid, workerIndex, ...winJob });
+            };
+
+            const checkIfDone = () => {
+                const anyActive =
+                    pumpingByWorker.some(Boolean) ||
+                    inflightByWorker.some(Boolean) ||
+                    pendingSubWindowsByWorker.some(q => q.length > 0);
+                if (anyActive) return;
+                const check = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
+                    workerCount: WORKER_COUNT,
+                    durationSec: effectiveDur,
+                    chunkSec: AI_CHUNK_SECONDS,
+                    includePast: true
+                });
+                if (check.workerNexts.every(x => !x)) {
+                    finish(null);
+                }
+            };
+
+            const pumpWorker = async workerIndex => {
+                if (settled || !bridgeReady || pumpingByWorker[workerIndex] || inflightByWorker[workerIndex]) return;
+                const queue = pendingSubWindowsByWorker[workerIndex];
+                if (queue.length > 0) {
+                    dispatchJob(workerIndex, queue.shift());
+                    return;
+                }
+                const part = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
+                    workerCount: WORKER_COUNT,
+                    durationSec: effectiveDur,
+                    chunkSec: AI_CHUNK_SECONDS,
+                    includePast: true
+                });
+                const nextSeg = part.workerNexts[workerIndex];
+                if (!nextSeg) {
+                    checkIfDone();
+                    return;
+                }
+
+                if (nextSeg.isDirectPcm) {
+                    if (!nextSeg.pcm16Slice || nextSeg.pcm16Slice.length < 256) {
+                        track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                        void pumpWorker(workerIndex);
+                        return;
+                    }
+                    if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
+                    dispatchJob(workerIndex, buildDirectWindowJob(nextSeg));
+                    return;
+                }
+
+                pumpingByWorker[workerIndex] = true;
+                if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
+                try {
+                    const mono16k = await decodeMediaSegmentTo16kPcm(nextSeg, decodeCtxHolder, win);
+                    if (settled) return;
+                    const durSec = mono16k.length / 16000;
+                    if (mono16k.length < 256 || durSec <= 0.05) {
+                        track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                        if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
+                    } else {
+                        prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue);
+                        if (!queue.length && nextSeg.seq != null) {
+                            track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                            inflightSegSeqs.delete(nextSeg.seq);
+                        }
+                    }
+                } catch {
+                    track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                    if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
+                } finally {
+                    pumpingByWorker[workerIndex] = false;
+                }
+
+                if (!settled && queue.length > 0 && !inflightByWorker[workerIndex]) {
+                    dispatchJob(workerIndex, queue.shift());
+                } else if (!settled && !inflightByWorker[workerIndex]) {
+                    void pumpWorker(workerIndex);
+                }
+            };
+
+            const pumpAllWorkers = () => {
+                for (let w = 0; w < WORKER_COUNT; w++) {
+                    void pumpWorker(w);
+                }
+                checkIfDone();
+            };
+
+            const onEvt = ev => {
+                const d = ev?.detail;
+                if (settled || !d || typeof d !== 'object') return;
+                if (d.videoId && d.videoId !== vid) return;
+
+                if (d.kind === 'ack' || d.kind === 'ready' || d.kind === 'lang_detected') {
+                    clearTimeout(ackTimer);
+                    ackTimer = null;
+                    bridgeReady = true;
+                    armIdle();
+                    onProgress?.({
+                        phase: 'transcribing',
+                        pct: Math.max(1, Math.round((computeCoveredSeconds(track.doneRanges, effectiveDur) / Math.max(1, effectiveDur)) * 100)),
+                        workerCount: WORKER_COUNT,
+                        chunkCount: plan.chunks.length || 1
+                    });
+                    pumpAllWorkers();
+                    return;
+                }
+                if (d.kind === 'progress') {
+                    armIdle();
+                    onProgress?.({
+                        phase: 'loading_model',
+                        pct: Math.min(99, Number(d.pct) || 0),
+                        workerCount: WORKER_COUNT,
+                        chunkCount: plan.chunks.length || 1
+                    });
+                    return;
+                }
+                if (d.kind === 'srt_segment') {
+                    clearTimeout(ackTimer);
+                    ackTimer = null;
+                    armIdle();
+                    const vStart = Number(d.validStartSec ?? d.startSec) || 0;
+                    const vEnd = Number(d.validEndSec ?? d.endSec) || vStart;
+                    track.cues = mergeSrtSegmentCues(track.cues, vStart, vEnd, d.cues || []);
+                    if (vEnd > vStart) track.doneRanges.push({ start: vStart, end: vEnd });
+
+                    let wIdx = Number.isInteger(d.workerIndex) && d.workerIndex >= 0 && d.workerIndex < WORKER_COUNT
+                        ? d.workerIndex
+                        : inflightByWorker.findIndex(j => j && j.segId === d.segId);
+                    if (wIdx < 0 || !inflightByWorker[wIdx]) {
+                        const bySeg = inflightByWorker.findIndex(j => j && j.segId === d.segId);
+                        if (bySeg >= 0) wIdx = bySeg;
+                    }
+                    const finishedJob = wIdx >= 0 ? inflightByWorker[wIdx] : null;
+                    if (wIdx >= 0) inflightByWorker[wIdx] = null;
+                    if (finishedJob?.seq != null) {
+                        const stillQueued = wIdx >= 0 && pendingSubWindowsByWorker[wIdx].some(j => j.seq === finishedJob.seq);
+                        if (!stillQueued) inflightSegSeqs.delete(finishedJob.seq);
+                    }
+
+                    if (hadLiveOverlay) {
+                        ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
+                        ctrl.tickFallbackLoop?.();
+                    }
+
+                    const cov = computeCoveredSeconds(track.doneRanges, effectiveDur);
+                    const pct = Math.min(99, Math.max(1, Math.round((cov / Math.max(1, effectiveDur)) * 100)));
+                    onProgress?.({
+                        phase: 'transcribing',
+                        pct,
+                        workerCount: WORKER_COUNT,
+                        chunkCount: plan.chunks.length || 1
+                    });
+                    pumpAllWorkers();
+                    return;
+                }
+                if (d.kind === 'error') {
+                    finish(new Error(d.error || 'Error durante la transcripción IA'));
+                }
+            };
+
+            win?.addEventListener?.('supratube-whisper-evt', onEvt);
+            ackTimer = setTimeout(() => {
+                ackTimer = null;
+                if (!settled && !bridgeReady) {
+                    finish(new Error('El motor de IA no respondió al iniciar'));
+                }
+            }, 4000);
+            if (typeof ackTimer?.unref === 'function') ackTimer.unref();
+            armIdle();
+
+            onProgress?.({ phase: 'starting', pct: 0, workerCount: WORKER_COUNT, chunkCount: plan.chunks.length || 1 });
+            dispatchWhisperCmd(win, {
+                action: 'start',
+                videoId: vid,
+                targetLang: `-${baseUser}`,
+                spokenLang,
+                asrEngine: engine,
+                aiAudioLang: audioLang,
+                manualForce: true,
+                pretranscribeOnly: true,
+                workerCount: WORKER_COUNT
+            });
+        });
+
+        return formatResult({ workerCount: WORKER_COUNT, chunkCount: plan.chunks.length || 1, fromCache: false });
+    }
+
+    function tdBuildDownloadMenuItem(doc, kind, attrName, defaultLabel, siblingHeight, siblingColor, isDark, onActivate) {
+        const btn = tdBuildMenuBtnBase(doc, kind, attrName, siblingHeight, siblingColor, isDark);
         const icon = tdBuildDownloadIcon(doc);
         const label = doc.createElement('span');
         label.className = 'supratube-td-label';
-        label.textContent = 'Descargar transcripción';
+        label.textContent = defaultLabel;
 
         btn.appendChild(icon);
         btn.appendChild(label);
@@ -6610,6 +7553,16 @@ export const __supratubeTdExports = (() => {
             ev.stopPropagation?.();
             onActivate(btn, label);
         });
+        return btn;
+    }
+
+    function tdCreateMenuItem(doc, kind, siblingHeight, siblingColor, isDark, onActivate) {
+        return tdBuildDownloadMenuItem(doc, kind, TD_ITEM_ATTR, 'Descargar transcripción', siblingHeight, siblingColor, isDark, onActivate);
+    }
+
+    function tdCreateIaDownloadMenuItem(doc, kind, siblingHeight, siblingColor, isDark, busyText, onActivate) {
+        const btn = tdBuildDownloadMenuItem(doc, kind, TD_IA_DOWNLOAD_ATTR, busyText || 'Descargar transcripción IA', siblingHeight, siblingColor, isDark, onActivate);
+        if (busyText) btn.setAttribute('data-busy', '1');
         return btn;
     }
 
@@ -6636,7 +7589,7 @@ export const __supratubeTdExports = (() => {
         return btn;
     }
 
-    /** Create lifecycle controller that injects Descargar transcripción and Subtítulos IA into Shorts and /watch 3-dots menus. */
+    /** Create lifecycle controller that injects Descargar transcripción, Subtítulos IA, and Descargar transcripción IA into Shorts and /watch 3-dots menus. */
     function createTranscriptDownloadController({
         doc = typeof document !== 'undefined' ? document : null,
         win = typeof window !== 'undefined' ? window : null,
@@ -6645,6 +7598,7 @@ export const __supratubeTdExports = (() => {
         downloadFile = (content, filename) => tdTriggerBlobDownload(doc, content, filename),
         copyText = txt => tdCopyTextToClipboard(win, doc, txt),
         extractorFn = extractVideoTranscript,
+        aiExtractorFn = extractAiVideoTranscript,
         isAiSubtitlesActive = null,
         onToggleAiSubtitles = null
     } = {}) {
@@ -6652,6 +7606,8 @@ export const __supratubeTdExports = (() => {
         let lastTrigger = { kind: '', ts: 0 };
         let observer = null;
         let scanScheduled = false;
+        let iaDownloadBusyVid = '';
+        let iaDownloadStatus = '';
 
         const checkAiActive = vid => {
             if (typeof isAiSubtitlesActive === 'function') {
@@ -6775,8 +7731,86 @@ export const __supratubeTdExports = (() => {
             }, 250);
         };
 
+        const handleIaDownloadActivate = async (btn, labelEl, dropdown) => {
+            if (iaDownloadBusyVid || btn.getAttribute('data-busy') === '1') {
+                tdShowToast(doc, 'Ya hay una transcripción IA en curso...', 'ok', 2200);
+                return;
+            }
+            const vid = getVideoId(win?.location?.href || '');
+            if (!vid) {
+                tdShowToast(doc, 'No se detectó un video activo', 'error');
+                return;
+            }
+
+            iaDownloadBusyVid = vid;
+            iaDownloadStatus = 'Preparando transcripción IA...';
+            btn.setAttribute('data-busy', '1');
+            labelEl.textContent = iaDownloadStatus;
+            tdShowToast(doc, iaDownloadStatus, 'ok', 0);
+
+            const closeTimer = setTimeout(() => {
+                if (iaDownloadBusyVid === vid) {
+                    try { dropdown?.close?.(); } catch {}
+                }
+            }, 350);
+            if (typeof closeTimer?.unref === 'function') closeTimer.unref();
+
+            try {
+                const result = await aiExtractorFn({
+                    videoId: vid,
+                    userLang: typeof getUserLang === 'function' ? getUserLang() : 'es',
+                    doc,
+                    win,
+                    requestFn,
+                    onProgress: p => {
+                        if (iaDownloadBusyVid !== vid) return;
+                        if (p?.phase === 'downloading') {
+                            iaDownloadStatus = `Descargando audio (${p.pct || 0}%)...`;
+                        } else if (p?.phase === 'loading_model') {
+                            iaDownloadStatus = `Cargando modelo IA (${p.pct || 0}%)...`;
+                        } else {
+                            iaDownloadStatus = `Transcribiendo IA (${p?.pct || 0}% · ${p?.workerCount || 2} hilos)...`;
+                        }
+                        const liveLabel = doc?.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"] .supratube-td-label`);
+                        if (liveLabel) liveLabel.textContent = iaDownloadStatus;
+                        if (labelEl) labelEl.textContent = iaDownloadStatus;
+                        tdShowToast(doc, iaDownloadStatus, 'ok', 0);
+                    }
+                });
+
+                clearTimeout(closeTimer);
+                iaDownloadBusyVid = '';
+                iaDownloadStatus = '';
+                downloadFile(result.text, result.filename);
+                const copied = await copyText(result.text).catch(() => false);
+                const doneMsg = copied
+                    ? '✓ Transcripción IA descargada y copiada al portapapeles'
+                    : '✓ Transcripción IA descargada en TXT';
+                labelEl.textContent = copied ? '✓ IA descargada y copiada' : '✓ TXT IA descargado';
+                tdShowToast(doc, doneMsg, 'ok', 3600);
+                setTimeout(() => {
+                    try { dropdown?.close?.(); } catch {}
+                    labelEl.textContent = 'Descargar transcripción IA';
+                    btn.removeAttribute?.('data-busy');
+                }, 450);
+            } catch (err) {
+                clearTimeout(closeTimer);
+                iaDownloadBusyVid = '';
+                iaDownloadStatus = '';
+                const msg = err?.noCaptions
+                    ? 'La IA no detectó voz hablada en este video'
+                    : (err?.message || 'Error al transcribir con IA');
+                labelEl.textContent = 'Error IA al extraer';
+                tdShowToast(doc, msg, 'error', 4200);
+                setTimeout(() => {
+                    labelEl.textContent = 'Descargar transcripción IA';
+                    btn.removeAttribute?.('data-busy');
+                }, 1800);
+            }
+        };
+
         const cleanupDropdown = dd => {
-            const stale = dd?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"]`) || [];
+            const stale = dd?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"], [${TD_IA_DOWNLOAD_ATTR}="1"]`) || [];
             for (let j = 0; j < stale.length; j++) {
                 try { stale[j].remove(); } catch {}
             }
@@ -6791,7 +7825,7 @@ export const __supratubeTdExports = (() => {
             for (let i = 0; i < dropdowns.length; i++) {
                 cleanupDropdown(dropdowns[i]);
             }
-            const items = doc?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"]`) || [];
+            const items = doc?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"], [${TD_IA_DOWNLOAD_ATTR}="1"]`) || [];
             for (let i = 0; i < items.length; i++) {
                 try { items[i].remove(); } catch {}
             }
@@ -6840,12 +7874,21 @@ export const __supratubeTdExports = (() => {
                 }
                 const existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
                 const existingIa = match.listEl.querySelector?.(`[${TD_IA_ITEM_ATTR}="1"]`);
+                const existingIaDl = match.listEl.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
                 const curVid = getVideoId(win?.location?.href || '');
                 const iaActive = checkAiActive(curVid);
-                if (existingTd && existingIa) {
+                const busyText = iaDownloadBusyVid && curVid && iaDownloadBusyVid === curVid ? iaDownloadStatus : '';
+                if (existingTd && existingIa && existingIaDl) {
                     const iconWrap = existingIa.querySelector?.('.supratube-td-icon');
                     const sublabel = existingIa.querySelector?.('.supratube-td-sublabel');
                     tdUpdateIaMenuItemState(doc, existingIa, iconWrap, sublabel, iaActive);
+                    const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
+                    if (busyText) {
+                        existingIaDl.setAttribute('data-busy', '1');
+                        if (dlLabel) dlLabel.textContent = busyText;
+                    } else if (existingIaDl.getAttribute?.('data-busy') !== '1' && dlLabel) {
+                        dlLabel.textContent = 'Descargar transcripción IA';
+                    }
                     continue;
                 }
 
@@ -6861,18 +7904,21 @@ export const __supratubeTdExports = (() => {
                 const isDark = tdIsDarkTheme(doc, sibColor);
                 const refNode = tdFindInsertionRef(match.listEl, match.kind);
 
-                if (!existingTd) {
-                    const itemEl = tdCreateMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
-                        handleActivate(btn, labelEl, dd);
-                    });
+                const insertItem = el => {
                     if (refNode && typeof match.listEl.insertBefore === 'function') {
-                        match.listEl.insertBefore(itemEl, refNode);
+                        match.listEl.insertBefore(el, refNode);
                     } else {
-                        match.listEl.appendChild(itemEl);
+                        match.listEl.appendChild(el);
                     }
+                };
+
+                if (!existingTd) {
+                    insertItem(tdCreateMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
+                        handleActivate(btn, labelEl, dd);
+                    }));
                 }
                 if (!existingIa) {
-                    const iaItemEl = tdCreateIaMenuItem(
+                    insertItem(tdCreateIaMenuItem(
                         doc,
                         match.kind,
                         Math.round(sibH),
@@ -6882,12 +7928,20 @@ export const __supratubeTdExports = (() => {
                         (btn, iconWrap, sublabelEl) => {
                             handleIaActivate(btn, iconWrap, sublabelEl, dd);
                         }
-                    );
-                    if (refNode && typeof match.listEl.insertBefore === 'function') {
-                        match.listEl.insertBefore(iaItemEl, refNode);
-                    } else {
-                        match.listEl.appendChild(iaItemEl);
-                    }
+                    ));
+                }
+                if (!existingIaDl) {
+                    insertItem(tdCreateIaDownloadMenuItem(
+                        doc,
+                        match.kind,
+                        Math.round(sibH),
+                        sibColor,
+                        isDark,
+                        busyText,
+                        (btn, labelEl) => {
+                            handleIaDownloadActivate(btn, labelEl, dd);
+                        }
+                    ));
                 }
             }
         };
@@ -6941,6 +7995,7 @@ export const __supratubeTdExports = (() => {
         TD_STYLE_ID,
         TD_ITEM_ATTR,
         TD_IA_ITEM_ATTR,
+        TD_IA_DOWNLOAD_ATTR,
         TD_TOAST_ID,
         TD_BLOCK_SIZE,
         TD_HEROICON_SVG_URL,
@@ -6955,6 +8010,7 @@ export const __supratubeTdExports = (() => {
         buildGetTranscriptParamsCandidates,
         tdRecoverRawSubtitleCues,
         extractVideoTranscript,
+        extractAiVideoTranscript,
         createTranscriptDownloadController
     };
 })();
