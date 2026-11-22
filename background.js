@@ -645,6 +645,7 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
         sendMessageToOffscreenWithRetry({
             type: 'TRANSCRIBE_SEGMENT',
             videoId: activeWhisperVideoId,
+            workerIndex: Number.isInteger(mensaje.workerIndex) ? mensaje.workerIndex : 0,
             segId: mensaje.segId || '',
             startSec: mensaje.startSec || 0,
             endSec: mensaje.endSec || 0,

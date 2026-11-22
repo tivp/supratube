@@ -476,6 +476,7 @@
                 chrome.runtime.sendMessage({
                     action: 'SUPRATUBE_WHISPER_SEGMENT',
                     videoId: d.videoId,
+                    workerIndex: Number.isInteger(d.workerIndex) ? d.workerIndex : 0,
                     segId: d.segId || '',
                     startSec: Number(d.startSec) || 0,
                     endSec: Number(d.endSec) || 0,

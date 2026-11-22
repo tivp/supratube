@@ -33,7 +33,11 @@ import {
     mergeSrtSegmentCues,
     selectNextPretranscribeSegment,
     formatSrtTimestamp,
-    buildSrtTextFromCues
+    buildSrtTextFromCues,
+    findBestUserAudioTrack,
+    applyPreferredAudioTrack,
+    markManualAudioTrackSelection,
+    partitionSegmentsForParallelWorkers
 } from '../modules/subtitles.js';
 
 test('detectVideoAudioLang inspects active dubbed audio track first, then default audio, then asr caption', () => {
@@ -3124,6 +3128,170 @@ test('startManualAiCaptions pre-transcribes buffered MSE segments into timed SRT
     videoEl.currentTime = 2;
     videoEl.emit('seeked');
     assert.equal(elements.get('supratube-fallback-captions')?.children[0]?.textContent, 'Primera frase tradicional');
+
+    clearFallbackCaptions(doc, win);
+});
+
+test('applyPreferredAudioTrack switches multi-audio videos (MrBeast) to userLang by default and respects manual English selection', async () => {
+    const enTrack = { id: 'en.4', isDefault: true, getLanguageInfo: () => ({ id: 'en.4', isAutoDubbed: false }) };
+    const esAutoTrack = { id: 'es-US.10', isAutoDubbed: true, getLanguageInfo: () => ({ id: 'es-US.10', isAutoDubbed: true }) };
+    const esNativeTrack = { id: 'es-419.3', isAutoDubbed: false, getLanguageInfo: () => ({ id: 'es-419.3', isAutoDubbed: false }) };
+
+    assert.equal(findBestUserAudioTrack([enTrack, esAutoTrack, esNativeTrack], 'es'), esNativeTrack);
+
+    let activeTrack = enTrack;
+    let subsOn = false;
+    let activeCap = null;
+    const setOptionCalls = [];
+    const win = { location: { href: 'https://www.youtube.com/watch?v=q6fgVVmdpgY', pathname: '/watch' } };
+    const player = {
+        getVideoData: () => ({ video_id: 'q6fgVVmdpgY' }),
+        loadModule() {},
+        isSubtitlesOn: () => subsOn,
+        toggleSubtitles: () => { subsOn = !subsOn; },
+        getAudioTrack: () => activeTrack,
+        setAudioTrack: tr => { activeTrack = tr; },
+        getAvailableAudioTracks: () => [enTrack, esAutoTrack, esNativeTrack],
+        getOption: (_m, k) => {
+            if (k === 'tracklist') return [{ languageCode: 'en', vss_id: '.en', is_translateable: true }];
+            if (k === 'track') return activeCap;
+            return null;
+        },
+        setOption: (_m, k, v) => {
+            setOptionCalls.push([k, v]);
+            if (k === 'track') {
+                activeCap = v;
+                subsOn = Boolean(v?.languageCode);
+            }
+        },
+        getPlayerResponse: () => ({
+            videoDetails: { videoId: 'q6fgVVmdpgY' },
+            captions: { playerCaptionsTracklistRenderer: { translationLanguages: [{ languageCode: 'es', languageName: { simpleText: 'Español' } }] } }
+        })
+    };
+
+    // 1. Default behavior: user hasn't touched audio track -> switches automatically to Spanish audio & disables redundant subs
+    const autoApplied = await applySmartSubtitles(player, {
+        enabled: true,
+        userLang: 'es',
+        expectedVideoId: 'q6fgVVmdpgY',
+        win,
+        skipFallbackCheck: true
+    });
+    assert.equal(activeTrack, esNativeTrack);
+    assert.equal(autoApplied, false);
+
+    // 2. Manual user override: user manually picks English -> SupraTube leaves English active & turns on Spanish captions!
+    markManualAudioTrackSelection(win, 'q6fgVVmdpgY');
+    activeTrack = enTrack;
+    const manualSubRes = await applySmartSubtitles(player, {
+        enabled: true,
+        userLang: 'es',
+        expectedVideoId: 'q6fgVVmdpgY',
+        win,
+        skipFallbackCheck: true
+    });
+    assert.equal(activeTrack, enTrack);
+    assert.equal(manualSubRes, true);
+    assert.equal(activeCap?.translationLanguage?.languageCode, 'es');
+
+    // 3. Drift detection even without UI click listener on a new auto-confirmed video:
+    const win2 = { location: { href: 'https://www.youtube.com/watch?v=driftVid02', pathname: '/watch' } };
+    let track2 = esNativeTrack;
+    const player2 = {
+        getAudioTrack: () => track2,
+        setAudioTrack: tr => { track2 = tr; },
+        getAvailableAudioTracks: () => [enTrack, esNativeTrack]
+    };
+    applyPreferredAudioTrack(player2, { userLang: 'es', videoId: 'driftVid02', win: win2 });
+    track2 = enTrack; // user switched track via external player API
+    const driftRes = applyPreferredAudioTrack(player2, { userLang: 'es', videoId: 'driftVid02', win: win2 });
+    assert.equal(driftRes.switched, false);
+    assert.equal(driftRes.manualDetected, true);
+    assert.equal(track2, enTrack);
+});
+
+test('partitionSegmentsForParallelWorkers splits long buffered videos into 2 concurrent workers in startManualAiCaptions', async () => {
+    const fourSegs = [
+        { seq: 1, videoId: 'parVid01', startSec: 0, endSec: 5, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) },
+        { seq: 2, videoId: 'parVid01', startSec: 5, endSec: 10, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([3]) },
+        { seq: 3, videoId: 'parVid01', startSec: 10, endSec: 15, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([4]) },
+        { seq: 4, videoId: 'parVid01', startSec: 15, endSec: 20, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([5]) }
+    ];
+    const part = partitionSegmentsForParallelWorkers(fourSegs, [], 1, new Set());
+    assert.equal(part.worker0Next?.seq, 1);
+    assert.equal(part.worker1Next?.seq, 3);
+
+    const elements = new Map();
+    const cmds = [];
+    const listeners = new Map();
+    const mk = tag => ({
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        children: [],
+        style: {},
+        appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elements.set(c.id, c); return c; },
+        remove() { if (this.id) elements.delete(this.id); },
+        setAttribute() {},
+        getAttribute: () => null,
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {}
+    });
+    const videoEl = { ...mk('video'), currentTime: 1, paused: false, ended: false };
+    const player = {
+        ...mk('div'),
+        id: 'movie_player',
+        clientWidth: 960,
+        clientHeight: 540,
+        getVideoData: () => ({ video_id: 'parVid01' }),
+        querySelector: sel => {
+            if (sel === 'video') return videoEl;
+            if (sel === '#supratube-fallback-captions') return elements.get('supratube-fallback-captions') || null;
+            if (sel === '#supratube-ai-corner-box') return elements.get('supratube-ai-corner-box') || null;
+            return null;
+        },
+        querySelectorAll: () => []
+    };
+    const doc = {
+        documentElement: { dataset: { supratubeWhisperBridge: '1' }, setAttribute() {}, removeAttribute() {} },
+        head: mk('head'),
+        createElement: tag => mk(tag),
+        getElementById: id => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
+    const win = {
+        location: { href: 'https://www.youtube.com/watch?v=parVid01', pathname: '/watch' },
+        CustomEvent: FakeCustomEvent,
+        __supratubeAudioTap: { installed: true, getSegments: vid => (vid === 'parVid01' ? fourSegs : []) },
+        AudioContext: class {
+            async decodeAudioData() {
+                return { numberOfChannels: 1, sampleRate: 16000, length: 16000 * 5, getChannelData: () => new Float32Array(16000 * 5) };
+            }
+            close() {}
+        },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) {
+            if (ev?.type === 'supratube-whisper-cmd') cmds.push(ev.detail);
+            for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev);
+        },
+        setTimeout,
+        clearTimeout
+    };
+
+    startManualAiCaptions({ player, videoId: 'parVid01', userLang: 'es', doc, win });
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: 'parVid01' } }));
+    await new Promise(r => setTimeout(r, 35));
+
+    const segCmds = cmds.filter(c => c.action === 'transcribe_segment');
+    assert.equal(segCmds.length, 2);
+    assert.deepEqual(segCmds.map(c => c.workerIndex).sort(), [0, 1]);
+    assert.deepEqual(segCmds.map(c => c.validStartSec).sort((a, b) => a - b), [0, 10]);
 
     clearFallbackCaptions(doc, win);
 });

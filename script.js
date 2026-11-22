@@ -1255,6 +1255,83 @@ function detectVideoAudioLang({ activeAudioTrack, availableAudioTracks, adaptive
     return activeLang || '';
 }
 
+/** Find the best audio track matching userLang among multi-audio YouTube tracks, preferring non-auto-dubbed native dubs. */
+function findBestUserAudioTrack(availableAudioTracks, userLang) {
+    const base = normalizeBaseLang(userLang);
+    if (!base || !Array.isArray(availableAudioTracks) || availableAudioTracks.length < 2) return null;
+    const matches = availableAudioTracks.filter(t => t && extractSingleAudioTrackLang(t) === base);
+    if (!matches.length) return null;
+    const scored = matches.map(t => {
+        let score = 0;
+        if (!isAutoDubbedTrack(t)) score += 50;
+        if (isDefaultAudioTrack(t)) score += 5;
+        return { track: t, score };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    return scored[0].track;
+}
+
+/** Mark that the user manually chose an audio track on videoId so SupraTube will not override it. */
+function markManualAudioTrackSelection(win = typeof window !== 'undefined' ? window : null, videoId = '') {
+    const vid = String(videoId || getVideoId(win?.location?.href || '') || '').trim();
+    if (!vid) return;
+    const ctrl = getFallbackCtrl(win);
+    ctrl.manualAudioByVid.add(vid);
+    try { getStorageSafe()?.setItem?.(`supratube_manual_audio_${vid}`, '1'); } catch {}
+}
+
+/**
+ * Automatically switch a multi-audio video to userLang (e.g. 'es' on MrBeast) unless the user manually chose another track.
+ * If an auto-switched video is later changed away by the user, detects the drift and locks in manual override.
+ */
+function applyPreferredAudioTrack(player, { userLang = 'es', videoId = '', manualOverride = false, win = typeof window !== 'undefined' ? window : null } = {}) {
+    const ctrl = getFallbackCtrl(win);
+    const baseUser = normalizeBaseLang(userLang);
+    const activeLang = extractSingleAudioTrackLang(player?.getAudioTrack?.());
+    if (!player || !baseUser || manualOverride) {
+        return { switched: false, activeLang };
+    }
+    if (videoId) {
+        let storedManual = false;
+        try { storedManual = getStorageSafe()?.getItem?.(`supratube_manual_audio_${videoId}`) === '1'; } catch {}
+        if (storedManual) ctrl.manualAudioByVid.add(videoId);
+        if (ctrl.manualAudioByVid.has(videoId)) {
+            return { switched: false, activeLang };
+        }
+        if (ctrl.autoAudioConfirmedByVid.has(videoId) && activeLang && activeLang !== baseUser) {
+            markManualAudioTrackSelection(win, videoId);
+            return { switched: false, activeLang, manualDetected: true };
+        }
+    }
+
+    if (activeLang === baseUser) {
+        if (videoId) {
+            ctrl.autoAudioAppliedByVid.set(videoId, baseUser);
+            ctrl.autoAudioConfirmedByVid.add(videoId);
+        }
+        return { switched: false, activeLang: baseUser };
+    }
+
+    const attempts = videoId ? (ctrl.autoAudioAttemptsByVid.get(videoId) || 0) : 0;
+    if (videoId && attempts >= 2) {
+        return { switched: false, activeLang };
+    }
+
+    const available = player.getAvailableAudioTracks?.();
+    const bestTrack = findBestUserAudioTrack(available, baseUser);
+    if (bestTrack && typeof player.setAudioTrack === 'function') {
+        if (videoId) ctrl.autoAudioAttemptsByVid.set(videoId, attempts + 1);
+        try {
+            player.setAudioTrack(bestTrack);
+            if (videoId) ctrl.autoAudioAppliedByVid.set(videoId, baseUser);
+            const postLang = extractSingleAudioTrackLang(player.getAudioTrack?.()) || baseUser;
+            if (videoId && postLang === baseUser) ctrl.autoAudioConfirmedByVid.add(videoId);
+            return { switched: true, activeLang: baseUser, track: bestTrack };
+        } catch {}
+    }
+    return { switched: false, activeLang };
+}
+
 function findBestNativeCaptionTrack(tracks, userLang) {
     const base = normalizeBaseLang(userLang);
     if (!base || !Array.isArray(tracks) || !tracks.length) return null;
@@ -1453,6 +1530,10 @@ function getFallbackCtrl(win) {
             tickFallbackLoop: null,
             ccUi: null,
             sameLangVideos: new Set(),
+            manualAudioByVid: new Set(),
+            autoAudioAppliedByVid: new Map(),
+            autoAudioConfirmedByVid: new Set(),
+            autoAudioAttemptsByVid: new Map(),
             stopLoop: null,
             watchdogTimer: null,
             cache: new Map(),
@@ -1873,14 +1954,25 @@ function stNormWord(word) {
     return String(word || '').toLowerCase().replace(/[\p{P}\p{S}]/gu, '');
 }
 
+function stNormalizePunctSpacing(txt = '') {
+    return String(txt ?? '')
+        .replace(/[\u200b-\u200d\ufeff]/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/\s+([.,;:!?…])/g, '$1')
+        .replace(/([¿¡])\s+/g, '$1')
+        .replace(/\.{2,}/g, '…')
+        .replace(/([,;:])\s*\1+/g, '$1')
+        .trim();
+}
+
 function stExtractLeadingPunct(rawText = '') {
-    const t = String(rawText ?? '').replace(/\s+/g, ' ').trim();
+    const t = String(rawText ?? '').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
     if (!t) return { leadPunct: '', rest: '' };
     const m = t.match(/^([.,;:!?…]+)\s*(.*)$/);
-    if (!m) return { leadPunct: '', rest: t.replace(/^[\-–—]+\s*/, '').trim() };
+    if (!m) return { leadPunct: '', rest: stNormalizePunctSpacing(t.replace(/^[\-–—]+\s*/, '')) };
     return {
         leadPunct: m[1],
-        rest: m[2].replace(/^[.,;:!?…\-–—]+\s*/, '').trim()
+        rest: stNormalizePunctSpacing(m[2].replace(/^[.,;:!?…\-–—]+\s*/, ''))
     };
 }
 
@@ -2104,14 +2196,14 @@ function createLiveTraditionalSegmenter({ maxCueChars = 76, maxLineChars = 42 } 
             return prevClause ? formatTraditionalTwoLines(prevClause, effMaxLine) : '';
         }
 
-        let cleanRest = rest;
+        let cleanRest = stNormalizePunctSpacing(rest);
         const isPrefix = Boolean(prevClause) && cleanRest.toLowerCase().startsWith(prevClause.toLowerCase());
         if (isPrefix) prevClause = '';
 
         if (!mergedLeadPunct && prevClause && nowMs - prevTs <= 1800 && /\.{1,3}$/.test(prevClause)) {
             const firstWord = stNormWord(cleanRest.split(/\s+/)[0] || '');
             const startsLower = /^[a-záéíóúñü]/.test(cleanRest);
-            if (startsLower || (ST_CONT_CONN_RE.test(firstWord) && prevClause.length < 45)) {
+            if (startsLower || (ST_CONT_CONN_RE.test(firstWord) && prevClause.length < 48)) {
                 prevClause = prevClause.replace(/\.{1,3}$/, '');
                 if (/^[A-ZÁÉÍÓÚÑÜ]/.test(cleanRest) && ST_CONT_CONN_RE.test(firstWord)) {
                     cleanRest = cleanRest[0].toLowerCase() + cleanRest.slice(1);
@@ -2129,20 +2221,21 @@ function createLiveTraditionalSegmenter({ maxCueChars = 76, maxLineChars = 42 } 
             const firstPiece = pieces[0] || cleanRest;
             const recent = Boolean(prevClause) && nowMs - prevTs <= 2600;
             const prevWc = prevClause ? prevClause.split(/\s+/).length : 0;
+            const prevEndsSent = /[.!?…]$/.test(prevClause);
 
             let activeText = pieces.length >= 2
                 ? `${pieces[pieces.length - 2]} ${pieces[pieces.length - 1]}`
                 : pieces[pieces.length - 1];
             if (pieces.length === 1 && recent) {
-                const wholeCombined = `${prevClause} ${firstPiece}`;
-                if ((prevClause.length < 40 || prevWc <= 6) && wholeCombined.length <= effMaxCue) {
+                const wholeCombined = stNormalizePunctSpacing(`${prevClause} ${firstPiece}`);
+                if ((!prevEndsSent || prevClause.length <= 42 || prevWc <= 6) && wholeCombined.length <= effMaxCue) {
                     activeText = wholeCombined;
                 } else {
                     const firstWc = firstPiece.split(/\s+/).length;
                     if (firstPiece.length < 42 || firstWc <= 6) {
                         const twoLines = formatTraditionalTwoLines(prevClause, effMaxLine).split('\n');
                         const prevTail = twoLines[twoLines.length - 1] || '';
-                        const tailCombined = prevTail ? `${prevTail} ${firstPiece}` : firstPiece;
+                        const tailCombined = prevTail ? stNormalizePunctSpacing(`${prevTail} ${firstPiece}`) : firstPiece;
                         if (prevTail && tailCombined.length <= effMaxCue && tailCombined.length <= effMaxLine * 2 + 2) {
                             activeText = tailCombined;
                         }
@@ -3689,7 +3782,9 @@ function dispatchWhisperCmd(win, detail) {
 
 const INPAGE_HALLUC_RE = [
     /^(?:thank you|thanks|thanks for watching|thank you for watching|gracias|obrigado|merci)[\s.!]*$/i,
-    /^(?:bye|goodbye|adios|adiós|see you|the end|subtitles by|transcribed by|subtítulos|music|música|applause|laughter|cheering)[\s.!]*$/i,
+    /^(?:bye|goodbye|adios|adiós|see you|the end|subtitles by|transcribed by|subtítulos|music|música|applause|aplausos|laughter|risas|cheering|clapping)[\s.!]*$/i,
+    /^(?:ah+|oh+|uh+|eh+|um+|hm+|mm+|mhm+|sh+|wow+|ooh+|aah+|ha{2,}|(?:ha){2,}|he{2,}|(?:he){2,}|ho+|(?:ho){2,}|(?:ja){2,}|(?:je){2,}|w+o+o+h*o*|(?:wo+)+|w+o+a+h+|w+h+o+a+|y+a+y+|y+e+a+h+|y+e+p+|y+u+p+|a+r+g+h+|u+g+h+|o+o+f+|o+u+c+h+|o+w+|e+w+|h+u+h+|n+a+h+|m+e+h+|p+s+s+t+|b+r+r+|g+r+r+|p+h+e+w+|w+h+e+w+|u+f+|u+y+|a+y+|b+u+a+h+|b+a+h+|p+u+f+|z+a+s+|b+o+o+m+|b+a+n+g+|p+o+w+)[\s.,!?\-…]*$/i,
+    /^(?:(?:ah+|oh+|uh+|eh+|um+|hm+|mm+|mhm+|woo+|whoa+|woah+|ugh+|oof+|ow+|ha+|he+|ja+|je+)[\s.,!?\-…]+){1,6}$/i,
     /^\[[^\]]*\]$/,
     /^\([^)]*\)$/,
     /^\*[^*]*\*$/,
@@ -3700,7 +3795,7 @@ const INPAGE_STOPWORD_RE = /^(?:the|an?|el|la|los|las|lo|le|les|un|una|uno|unas|
 
 /** Filter non-speech Whisper artifacts from in-page fallback transcriptions. */
 function cleanInPageWhisperText(raw) {
-    const t = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    const t = stNormalizePunctSpacing(raw);
     if (!t || !/[\p{L}\p{N}]/u.test(t)) return '';
     for (let i = 0; i < INPAGE_HALLUC_RE.length; i++) {
         if (INPAGE_HALLUC_RE[i].test(t)) return '';
@@ -4710,6 +4805,44 @@ function selectNextPretranscribeSegment(segments = [], doneRanges = [], currentT
     return aheadSeg || null;
 }
 
+/** Partition uncovered MSE audio segments into two halves so two Web Workers transcribe a long video in parallel. */
+function partitionSegmentsForParallelWorkers(segments = [], doneRanges = [], currentTimeSec = 0, inflightSeqs = new Set()) {
+    if (!Array.isArray(segments) || !segments.length) {
+        return { worker0Next: null, worker1Next: null, firstHalf: [], secondHalf: [] };
+    }
+    const cur = Number(currentTimeSec) || 0;
+    const isCovered = seg => {
+        const s = Number(seg.startSec) || 0;
+        const e = Number(seg.endSec) || 0;
+        if (e - s <= 0.1 || e <= cur) return true;
+        for (let i = 0; i < doneRanges.length; i++) {
+            const r = doneRanges[i];
+            if (r.start <= s + 0.25 && r.end >= e - 0.25) return true;
+        }
+        return false;
+    };
+
+    const pending = segments.filter(s => s && !isCovered(s)).sort((a, b) => a.startSec - b.startSec);
+    if (!pending.length) {
+        return { worker0Next: null, worker1Next: null, firstHalf: [], secondHalf: [] };
+    }
+
+    const isBusy = seg => Boolean(inflightSeqs && typeof inflightSeqs.has === 'function' && seg.seq != null && inflightSeqs.has(seg.seq));
+    const mid = Math.ceil(pending.length / 2);
+    const firstHalf = pending.slice(0, mid);
+    const secondHalf = pending.slice(mid);
+    const freeFirst = firstHalf.filter(s => !isBusy(s));
+    const freeSecond = secondHalf.filter(s => !isBusy(s));
+    const freeAll = pending.filter(s => !isBusy(s));
+    const worker0Next = freeAll.find(s => s.startSec <= cur + 0.35 && s.endSec > cur) || freeFirst[0] || freeAll[0] || null;
+    const worker1Next =
+        freeSecond.find(s => !worker0Next || s.seq !== worker0Next.seq) ||
+        freeFirst.find(s => !worker0Next || s.seq !== worker0Next.seq) ||
+        null;
+
+    return { worker0Next, worker1Next, firstHalf, secondHalf };
+}
+
 /** Format seconds into standard SubRip timestamp HH:MM:SS,mmm. */
 function formatSrtTimestamp(sec = 0) {
     const msTotal = Math.max(0, Math.round((Number(sec) || 0) * 1000));
@@ -5011,16 +5144,18 @@ function startAiPretranscribeFallback({
     startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks: () => track.cues });
 
     const cornerLangLabel = formatAiCornerLangLabel(wantBase);
+    const WORKER_COUNT = 2;
     let stopped = false;
     let bridgeReady = false;
     let modelReady = track.cues.length > 0;
-    let pumping = false;
-    let inflightSeg = null;
+    const pumpingByWorker = [false, false];
+    const inflightByWorker = [null, null];
+    const pendingSubWindowsByWorker = [[], []];
+    const inflightSegSeqs = new Set();
+    const prevTailByWorker = [null, null];
     let decodeFailCount = 0;
     let cornerConfigShown = false;
-    let prevTail = null;
     let decodeCtx = null;
-    const pendingSubWindows = [];
     let ackTimer = null;
     let mseEmptyTimer = null;
 
@@ -5126,23 +5261,29 @@ function startAiPretranscribeFallback({
         return downsampleFloat32To16k(monoSrc, audioBuf.sampleRate || 16000);
     };
 
-    const pumpNextSegment = async () => {
-        if (stopped || !bridgeReady || pumping || inflightSeg) return;
+    const dispatchJob = (workerIndex, winJob) => {
+        inflightByWorker[workerIndex] = winJob;
+        dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId, workerIndex, ...winJob });
+    };
+
+    const pumpWorker = async (workerIndex = 0) => {
+        if (stopped || !bridgeReady || pumpingByWorker[workerIndex] || inflightByWorker[workerIndex]) return;
         if (ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
 
-        if (pendingSubWindows.length > 0) {
-            const winJob = pendingSubWindows.shift();
-            inflightSeg = winJob;
-            dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId, ...winJob });
+        const queue = pendingSubWindowsByWorker[workerIndex];
+        if (queue.length > 0) {
+            dispatchJob(workerIndex, queue.shift());
             return;
         }
 
         const segs = tap?.getSegments?.(videoId, video) || [];
         const curSec = Number(video?.currentTime) || 0;
-        const nextSeg = selectNextPretranscribeSegment(segs, track.doneRanges, curSec);
+        const part = partitionSegmentsForParallelWorkers(segs, track.doneRanges, curSec, inflightSegSeqs);
+        const nextSeg = workerIndex === 0 ? part.worker0Next : part.worker1Next;
         if (!nextSeg) return;
 
-        pumping = true;
+        pumpingByWorker[workerIndex] = true;
+        if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
         try {
             const mono16k = await decodeSegmentToPcm(nextSeg);
             if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
@@ -5151,11 +5292,13 @@ function startAiPretranscribeFallback({
             const durSec = mono16k.length / 16000;
             if (mono16k.length < 256 || durSec <= 0.05) {
                 track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
                 return;
             }
             const decodedEndSec = +(nextSeg.startSec + durSec).toFixed(3);
             const segValidEndSec = Math.min(nextSeg.endSec > nextSeg.startSec ? nextSeg.endSec : decodedEndSec, decodedEndSec);
 
+            const prevTail = prevTailByWorker[workerIndex];
             let fullPcm = mono16k;
             let fullStartSec = nextSeg.startSec;
             if (prevTail && Math.abs(nextSeg.startSec - prevTail.endSec) <= 0.35 && prevTail.pcm?.length) {
@@ -5165,7 +5308,7 @@ function startAiPretranscribeFallback({
                 fullPcm = stitched;
                 fullStartSec = Math.max(0, +(nextSeg.startSec - prevTail.pcm.length / 16000).toFixed(3));
             }
-            prevTail = mono16k.length >= 3200
+            prevTailByWorker[workerIndex] = mono16k.length >= 3200
                 ? { endSec: decodedEndSec, pcm: mono16k.slice(Math.max(0, mono16k.length - 14400)) }
                 : null;
 
@@ -5181,7 +5324,8 @@ function startAiPretranscribeFallback({
                 const eOff = Math.min(fullPcm.length, Math.round((vEnd - fullStartSec) * 16000));
                 const slice = fullPcm.subarray(sOff, eOff);
                 if (slice.length >= 256) {
-                    pendingSubWindows.push({
+                    queue.push({
+                        seq: nextSeg.seq,
                         segId: `${nextSeg.seq}:${vCursor.toFixed(2)}`,
                         startSec: +wStart.toFixed(3),
                         endSec: +vEnd.toFixed(3),
@@ -5192,23 +5336,32 @@ function startAiPretranscribeFallback({
                 }
                 vCursor = vEnd;
             }
+            if (!queue.length && nextSeg.seq != null) {
+                track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                inflightSegSeqs.delete(nextSeg.seq);
+            }
         } catch {
             decodeFailCount++;
             track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+            if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
             if (decodeFailCount >= 2 && !track.cues.length) {
                 fallbackToLiveStreaming();
                 return;
             }
         } finally {
-            pumping = false;
+            pumpingByWorker[workerIndex] = false;
         }
 
-        if (!stopped && pendingSubWindows.length > 0 && !inflightSeg) {
-            const winJob = pendingSubWindows.shift();
-            inflightSeg = winJob;
-            dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId, ...winJob });
-        } else if (!stopped && !inflightSeg) {
-            void pumpNextSegment();
+        if (!stopped && queue.length > 0 && !inflightByWorker[workerIndex]) {
+            dispatchJob(workerIndex, queue.shift());
+        } else if (!stopped && !inflightByWorker[workerIndex]) {
+            void pumpWorker(workerIndex);
+        }
+    };
+
+    const pumpAllWorkers = () => {
+        for (let wIdx = 0; wIdx < WORKER_COUNT; wIdx++) {
+            void pumpWorker(wIdx);
         }
     };
 
@@ -5218,7 +5371,7 @@ function startAiPretranscribeFallback({
         if (existingSegs.length > 0) return;
         mseEmptyTimer = setTimeout(() => {
             mseEmptyTimer = null;
-            if (stopped || ctrl.whisperVid !== videoId || track.cues.length > 0 || inflightSeg) return;
+            if (stopped || ctrl.whisperVid !== videoId || track.cues.length > 0 || inflightByWorker[0] || inflightByWorker[1]) return;
             const nowSegs = tap?.getSegments?.(videoId, video) || [];
             if (!nowSegs.length && !video?.paused) {
                 fallbackToLiveStreaming();
@@ -5233,15 +5386,15 @@ function startAiPretranscribeFallback({
         if (dVid && dVid !== videoId) return;
         clearTimeout(mseEmptyTimer);
         mseEmptyTimer = null;
-        void pumpNextSegment();
+        pumpAllWorkers();
     };
     const onSeek = () => {
-        if (!stopped) void pumpNextSegment();
+        if (!stopped) pumpAllWorkers();
     };
     const onPlay = () => {
         if (stopped) return;
         armMseEmptyWatchdog();
-        void pumpNextSegment();
+        pumpAllWorkers();
     };
 
     const onEvt = ev => {
@@ -5260,9 +5413,9 @@ function startAiPretranscribeFallback({
             }
             if (d.kind === 'lang_detected' && !ctrl.hasReceivedWhisperCaption) {
                 const langLabel = d.lang === 'es' ? 'Español' : (d.lang === 'en' ? 'Inglés' : String(d.lang || '').toUpperCase());
-                showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo...`, 0);
+                showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo (2 hilos)...`, 0);
             }
-            void pumpNextSegment();
+            pumpAllWorkers();
             return;
         }
         if (d.kind === 'progress') {
@@ -5284,7 +5437,20 @@ function startAiPretranscribeFallback({
             track.cues = mergeSrtSegmentCues(track.cues, vStart, vEnd, d.cues || []);
             if (vEnd > vStart) track.doneRanges.push({ start: vStart, end: vEnd });
 
-            inflightSeg = null;
+            let wIdx = Number.isInteger(d.workerIndex) && d.workerIndex >= 0 && d.workerIndex < WORKER_COUNT
+                ? d.workerIndex
+                : inflightByWorker.findIndex(j => j && j.segId === d.segId);
+            if (wIdx < 0 || !inflightByWorker[wIdx]) {
+                const bySeg = inflightByWorker.findIndex(j => j && j.segId === d.segId);
+                if (bySeg >= 0) wIdx = bySeg;
+            }
+            const finishedJob = wIdx >= 0 ? inflightByWorker[wIdx] : null;
+            if (wIdx >= 0) inflightByWorker[wIdx] = null;
+            if (finishedJob?.seq != null) {
+                const stillQueued = wIdx >= 0 && pendingSubWindowsByWorker[wIdx].some(j => j.seq === finishedJob.seq);
+                if (!stillQueued) inflightSegSeqs.delete(finishedJob.seq);
+            }
+
             ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
             const nowSec = Number(video?.currentTime) || 0;
             if (!cornerConfigShown && (isTimeCovered(nowSec) || track.cues.length > 0)) {
@@ -5293,7 +5459,7 @@ function startAiPretranscribeFallback({
             }
             ctrl.tickFallbackLoop?.();
             syncAiSubtitleButtonState(doc, win);
-            void pumpNextSegment();
+            pumpAllWorkers();
             return;
         }
         if (d.kind === 'preempted') {
@@ -6018,6 +6184,18 @@ function bindManualCaptionListeners(
             }
             clearAutoFlag();
         }
+        const settingsItem = ev.target?.closest?.('.ytp-settings-menu .ytp-menuitem, ytd-menu-service-item-renderer, tp-yt-paper-item');
+        if (settingsItem && !ev.target?.closest?.('.ytp-quality-menu')) {
+            const menuRoot = settingsItem.closest?.('.ytp-settings-menu, ytd-menu-popup-renderer');
+            const panelTitle = String(menuRoot?.querySelector?.('.ytp-panel-title')?.textContent || '').trim();
+            const itemTxt = String(settingsItem.textContent || '').trim();
+            const isCapMenu = /(?:subt[ií]tulos|captions|subtitles)/i.test(panelTitle);
+            const isAudioMenu = /(?:pista de audio|audio track)/i.test(panelTitle);
+            const looksLikeAudioChoice = /(?:pista de audio|audio track|\(original\)|\bingl[eé]s\b|\benglish\b|\bespa[ñn]ol\b|\bspanish\b|\bfranc[eé]s\b|\bfrench\b|\balem[aá]n\b|\bgerman\b|\bportugu[eé]s\b|\bportuguese\b)/i.test(itemTxt);
+            if (!isCapMenu && (isAudioMenu || looksLikeAudioChoice)) {
+                markManualAudioTrackSelection(win, getVideoId(win?.location?.href || ''));
+            }
+        }
     }, true);
 
     win.addEventListener('keydown', ev => {
@@ -6077,7 +6255,13 @@ async function applySmartSubtitles(player, deps = {}) {
     const captionsCurrentlyOn = readPlayerSubsOn(player, ccBtn);
     const autoActivatedByScript = storage?.getItem(CC_AUTO_STORAGE_KEY) === '1';
 
-    const videoLang = detectVideoAudioLang({
+    const audioSwitch = applyPreferredAudioTrack(player, {
+        userLang: deps.userLang,
+        videoId: targetVideoId,
+        manualOverride: Boolean(deps.manualAudioOverride),
+        win
+    });
+    const videoLang = audioSwitch.activeLang || detectVideoAudioLang({
         activeAudioTrack: player.getAudioTrack?.(),
         availableAudioTracks: player.getAvailableAudioTracks?.(),
         adaptiveFormats: pr.streamingData?.adaptiveFormats,
@@ -8543,6 +8727,8 @@ async function runSubtitlesForCurrentVideo() {
             win: window,
             gmRequestFn: gmRequest
         });
+        const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
+        if (refreshedAudio) S._lastAudioLang = refreshedAudio;
         if (applied) {
             S.subsAppliedForVideo = vid;
         }

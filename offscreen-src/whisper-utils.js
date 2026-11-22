@@ -2,8 +2,9 @@
 
 const HALLUC_RE = [
     /^(?:thank you|thanks|thanks for watching|thank you for watching|gracias|obrigado|merci)[\s.!]*$/i,
-    /^(?:bye|goodbye|adios|adiós|see you|the end|subtitles by|transcribed by|subtítulos|music|música|applause|laughter|cheering)[\s.!]*$/i,
-    /^(?:ah+|oh+|uh+|eh+|um+|hm+|mm+|mhm+|sh+|wow+|ooh+|aah+|ha{2,}|(?:ha){2,}|he{2,}|(?:he){2,}|ho+|(?:ho){2,}|(?:ja){2,}|(?:je){2,})[\s.,!?]*$/i,
+    /^(?:bye|goodbye|adios|adiós|see you|the end|subtitles by|transcribed by|subtítulos|music|música|applause|aplausos|laughter|risas|cheering|clapping)[\s.!]*$/i,
+    /^(?:ah+|oh+|uh+|eh+|um+|hm+|mm+|mhm+|sh+|wow+|ooh+|aah+|ha{2,}|(?:ha){2,}|he{2,}|(?:he){2,}|ho+|(?:ho){2,}|(?:ja){2,}|(?:je){2,}|w+o+o+h*o*|(?:wo+)+|w+o+a+h+|w+h+o+a+|y+a+y+|y+e+a+h+|y+e+p+|y+u+p+|a+r+g+h+|u+g+h+|o+o+f+|o+u+c+h+|o+w+|e+w+|h+u+h+|n+a+h+|m+e+h+|p+s+s+t+|b+r+r+|g+r+r+|p+h+e+w+|w+h+e+w+|u+f+|u+y+|a+y+|b+u+a+h+|b+a+h+|p+u+f+|z+a+s+|b+o+o+m+|b+a+n+g+|p+o+w+)[\s.,!?\-…]*$/i,
+    /^(?:(?:ah+|oh+|uh+|eh+|um+|hm+|mm+|mhm+|woo+|whoa+|woah+|ugh+|oof+|ow+|ha+|he+|ja+|je+)[\s.,!?\-…]+){1,6}$/i,
     /^(?:rue de la cicada|9 o'?clock on|nine o'?clock on|margerizer|\d+(?:[.\-\s]\d+){4,}.*)[\s.,!?]*$/i,
     /^\[[^\]]*\]$/,
     /^\([^)]*\)$/,
@@ -11,6 +12,8 @@ const HALLUC_RE = [
     /^♪.*♪$/,
     /^♪+$/
 ];
+
+const LEADING_INTERJECTION_RE = /^(?:w+o+o+h*o*|w+o+a+h+|w+h+o+a+|a+r+g+h+|u+g+h+|o+o+f+|o+h{2,}|a+h{2,}|u+h+|u+m+|h+m+|y+e+a+h{2,}|y+a+y+)[,!?.…\s]+/i;
 
 const LATIN_LANGS = new Set(['en', 'es', 'fr', 'de']);
 const LATIN_CHAR_RE = /[a-zA-ZáéíóúüñÁÉÍÓÚÜÑàâçèêëîïôùûÿœäöß]/u;
@@ -26,14 +29,32 @@ function normWord(word) {
     return String(word || '').toLowerCase().replace(/[\p{P}\p{S}]/gu, '');
 }
 
+/** Collapse zero-width noise and detached spaces before sentence/clause punctuation ("cayo anoche ." -> "cayo anoche."). */
+export function normalizePunctuationSpacing(txt = '') {
+    return String(txt ?? '')
+        .replace(/[\u200b-\u200d\ufeff]/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/\s+([.,;:!?…])/g, '$1')
+        .replace(/([¿¡])\s+/g, '$1')
+        .replace(/\.{2,}/g, '…')
+        .replace(/([,;:])\s*\1+/g, '$1')
+        .trim();
+}
+
 /** Filter Whisper non-speech hallucinations, instrumental stopword artifacts, and repeated n-gram loops. */
 export function filterWhisperText(raw, expectedLang = '') {
-    const t = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    let t = normalizePunctuationSpacing(raw);
     if (!t || !/[\p{L}\p{N}]/u.test(t)) return '';
     const baseExpected = normBase(expectedLang);
     if (LATIN_LANGS.has(baseExpected) && !LATIN_CHAR_RE.test(t)) return '';
     for (const re of HALLUC_RE) {
         if (re.test(t)) return '';
+    }
+    if (LEADING_INTERJECTION_RE.test(t)) {
+        const stripped = t.replace(LEADING_INTERJECTION_RE, '').trim();
+        if (stripped.split(/\s+/).filter(Boolean).length >= 2) {
+            t = stripped;
+        }
     }
 
     const core = t.replace(/[\p{P}\p{S}\s]/gu, '');
@@ -69,27 +90,31 @@ export function filterWhisperText(raw, expectedLang = '') {
         units = out;
     }
 
-    const collapsed = units.join(cjkNoSpace ? '' : ' ').replace(/^[.,;:!?…\-–—]+\s*/, '').trim();
+    const collapsed = normalizePunctuationSpacing(units.join(cjkNoSpace ? '' : ' ').replace(/^[.,;:!?…\-–—]+\s*/, ''));
     if (!collapsed || collapsed.length < t.length * 0.4) return '';
+    for (const re of HALLUC_RE) {
+        if (re.test(collapsed)) return '';
+    }
     return collapsed;
 }
 
 const INSEPARABLE_PAIR_RE = /^(?:(?:con|de|a|por|en)\s+lo|lo\s+que|con\s+que|de\s+que|a\s+que|para\s+que|por\s+que|sin\s+que|hasta\s+que|desde\s+que|antes\s+de|despu[eé]s\s+de|en\s+la|de\s+la|a\s+la|por\s+la|con\s+la|de\s+el|a\s+el|of\s+the|in\s+the|to\s+the|for\s+the|on\s+the|with\s+the|from\s+the|going\s+to|want\s+to|have\s+to)$/i;
 const ORPHAN_PREP_RE = /^(?:el|la|los|las|lo|un|una|de|del|a|al|en|con|por|para|sin|sobre|entre|hasta|y|e|o|u|ni|que|the|an?|of|to|in|on|at|for|with|from|by|as|or|and)$/i;
 const CONT_CONN_RE = /^(?:que|de|del|a|al|para|por|con|sin|como|cuando|porque|pero|sino|y|e|o|u|ni|donde|quien|cual|aunque|mientras|hasta|that|to|for|with|of|from|into|and|but|or|nor|because|when|where|while|who|which|as|if|than)$/i;
+const SENTENCE_STARTER_RE = /^(?:entonces|luego|ahora|despu[eé]s|adem[aá]s|bueno|mire|mira|oye|then|now|however|anyway|meanwhile)$/i;
 const SPLIT_CONJ_RE = /^(?:y|e|pero|porque|cuando|como|donde|para|que|aunque|mientras|o|and|but|because|when|where|while|so|that|which|who|or|if)$/i;
 
 /** Separate Sherpa/ASR deferred leading punctuation (e.g. ". Lo mas...") from the spoken body. */
 export function extractLeadingPunctuation(rawText = '') {
-    const t = String(rawText ?? '').replace(/\s+/g, ' ').trim();
+    const t = String(rawText ?? '').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
     if (!t) return { leadPunct: '', rest: '' };
     const m = t.match(/^([.,;:!?…]+)\s*(.*)$/);
     if (!m) {
-        return { leadPunct: '', rest: t.replace(/^[\-–—]+\s*/, '').trim() };
+        return { leadPunct: '', rest: normalizePunctuationSpacing(t.replace(/^[\-–—]+\s*/, '')) };
     }
     return {
         leadPunct: m[1],
-        rest: m[2].replace(/^[.,;:!?…\-–—]+\s*/, '').trim()
+        rest: normalizePunctuationSpacing(m[2].replace(/^[.,;:!?…\-–—]+\s*/, ''))
     };
 }
 
@@ -252,47 +277,68 @@ export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 
         }
         if (!rest) continue;
 
-        let text = rest;
-        if (cleaned.length > 0 && /[.!?…]$/.test(cleaned[cleaned.length - 1].text)) {
-            text = capitalizeSentenceStart(text);
-        } else if (cleaned.length === 0) {
-            text = capitalizeSentenceStart(text);
-        }
-        cleaned.push({ ...seg, startSec, endSec, text });
+        const normRest = normalizePunctuationSpacing(rest);
+        if (!normRest) continue;
+        const rawStartsLower = /^[a-záéíóúñü]/.test(normRest);
+        cleaned.push({
+            ...seg,
+            startSec,
+            endSec,
+            text: normRest,
+            rawStartsLower,
+            hadLeadPunct: Boolean(leadPunct)
+        });
     }
 
     for (let i = 0; i < cleaned.length - 1; i++) {
         const cur = cleaned[i];
         const nxt = cleaned[i + 1];
         const gap = nxt.startSec - cur.endSec;
-        if (gap <= 1.2 && /\.{1,3}$/.test(cur.text)) {
+        if (gap <= 1.5 && /\.{1,3}$/.test(cur.text)) {
             const firstWord = normWord(nxt.text.split(/\s+/)[0] || '');
-            const startsLower = /^[a-záéíóúñü]/.test(nxt.text);
-            if (startsLower || (CONT_CONN_RE.test(firstWord) && cur.text.length < 45)) {
+            const curWc = cur.text.split(/\s+/).length;
+            const isNewSentenceAdv = SENTENCE_STARTER_RE.test(firstWord);
+            if (!isNewSentenceAdv && ((!nxt.hadLeadPunct && nxt.rawStartsLower) || (CONT_CONN_RE.test(firstWord) && (cur.text.length < 48 || curWc <= 4)))) {
                 cur.text = cur.text.replace(/\.{1,3}$/, '');
-                if (/^[A-ZÁÉÍÓÚÑÜ]/.test(nxt.text) && CONT_CONN_RE.test(firstWord)) {
+                if (/^[A-ZÁÉÍÓÚÑÜ]/.test(nxt.text) && (CONT_CONN_RE.test(firstWord) || nxt.rawStartsLower)) {
                     nxt.text = nxt.text[0].toLowerCase() + nxt.text.slice(1);
                 }
             }
         }
     }
 
+    for (let i = 0; i < cleaned.length; i++) {
+        if (i === 0 || /[.!?…]$/.test(cleaned[i - 1].text)) {
+            cleaned[i].text = capitalizeSentenceStart(cleaned[i].text);
+        }
+    }
+
     const merged = [];
     for (let i = 0; i < cleaned.length; i++) {
-        const cur = { ...cleaned[i] };
+        const cur = {
+            startSec: cleaned[i].startSec,
+            endSec: cleaned[i].endSec,
+            text: cleaned[i].text
+        };
         while (i + 1 < cleaned.length) {
             const nxt = cleaned[i + 1];
             const gap = nxt.startSec - cur.endSec;
             const wc = cur.text.split(/\s+/).length;
+            const nxtWc = nxt.text.split(/\s+/).length;
             const endsSent = /[.!?…]$/.test(cur.text);
             const combLen = cur.text.length + 1 + nxt.text.length;
             if (
                 gap <= 2.2 &&
                 combLen <= maxCueChars &&
-                ((wc <= 3 && gap <= 2.2) || (!endsSent && cur.text.length < 36 && gap <= 1.2))
+                (
+                    (!endsSent && gap <= 1.8) ||
+                    (wc <= 4 && gap <= 1.8) ||
+                    (nxtWc <= 3 && gap <= 1.5) ||
+                    (cur.text.length <= 34 && gap <= 1.1)
+                )
             ) {
-                if (endsSent && nxt.text.length > 20) break;
-                cur.text = `${cur.text} ${nxt.text}`;
+                if (endsSent && cur.text.length > 44 && nxt.text.length > 24) break;
+                cur.text = normalizePunctuationSpacing(`${cur.text} ${nxt.text}`);
                 cur.endSec = nxt.endSec;
                 i++;
             } else {
@@ -386,14 +432,14 @@ export function createLiveTraditionalSegmenter({ maxCueChars = 76, maxLineChars 
             return prevClause ? formatTraditionalTwoLines(prevClause, effMaxLine) : '';
         }
 
-        let cleanRest = rest;
+        let cleanRest = normalizePunctuationSpacing(rest);
         const isPrefix = Boolean(prevClause) && cleanRest.toLowerCase().startsWith(prevClause.toLowerCase());
         if (isPrefix) prevClause = '';
 
         if (!leadPunct && prevClause && nowMs - prevTs <= 1800 && /\.{1,3}$/.test(prevClause)) {
             const firstWord = normWord(cleanRest.split(/\s+/)[0] || '');
             const startsLower = /^[a-záéíóúñü]/.test(cleanRest);
-            if (startsLower || (CONT_CONN_RE.test(firstWord) && prevClause.length < 45)) {
+            if (startsLower || (CONT_CONN_RE.test(firstWord) && prevClause.length < 48)) {
                 prevClause = prevClause.replace(/\.{1,3}$/, '');
                 if (/^[A-ZÁÉÍÓÚÑÜ]/.test(cleanRest) && CONT_CONN_RE.test(firstWord)) {
                     cleanRest = cleanRest[0].toLowerCase() + cleanRest.slice(1);
@@ -413,20 +459,21 @@ export function createLiveTraditionalSegmenter({ maxCueChars = 76, maxLineChars 
             const firstPiece = pieces[0] || cleanRest;
             const recent = Boolean(prevClause) && nowMs - prevTs <= 2600;
             const prevWc = prevClause ? prevClause.split(/\s+/).length : 0;
+            const prevEndsSent = /[.!?…]$/.test(prevClause);
 
             let activeText = pieces.length >= 2
                 ? `${pieces[pieces.length - 2]} ${pieces[pieces.length - 1]}`
                 : pieces[pieces.length - 1];
             if (pieces.length === 1 && recent) {
-                const wholeCombined = `${prevClause} ${firstPiece}`;
-                if ((prevClause.length < 40 || prevWc <= 6) && wholeCombined.length <= effMaxCue) {
+                const wholeCombined = normalizePunctuationSpacing(`${prevClause} ${firstPiece}`);
+                if ((!prevEndsSent || prevClause.length <= 42 || prevWc <= 6) && wholeCombined.length <= effMaxCue) {
                     activeText = wholeCombined;
                 } else {
                     const firstWc = firstPiece.split(/\s+/).length;
                     if (firstPiece.length < 42 || firstWc <= 6) {
                         const twoLines = formatTraditionalTwoLines(prevClause, effMaxLine).split('\n');
                         const prevTail = twoLines[twoLines.length - 1] || '';
-                        const tailCombined = prevTail ? `${prevTail} ${firstPiece}` : firstPiece;
+                        const tailCombined = prevTail ? normalizePunctuationSpacing(`${prevTail} ${firstPiece}`) : firstPiece;
                         if (prevTail && tailCombined.length <= effMaxCue && tailCombined.length <= effMaxLine * 2 + 2) {
                             activeText = tailCombined;
                         }

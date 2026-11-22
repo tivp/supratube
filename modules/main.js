@@ -231,6 +231,8 @@ async function runSubtitlesForCurrentVideo() {
             win: window,
             gmRequestFn: gmRequest
         });
+        const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
+        if (refreshedAudio) S._lastAudioLang = refreshedAudio;
         if (applied) {
             S.subsAppliedForVideo = vid;
         }

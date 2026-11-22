@@ -398,8 +398,8 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /Gemini 4 Hydrogen Extra/);
     assert.match(popupHtml, /<select[^>]*data-setting="asrEngine"[^>]*>/);
     assert.match(popupHtml, /<option value="sherpa">/);
-    assert.match(popupHtml, /<option value="turbo">/);
-    assert.match(popupHtml, /<option value="whisper">/);
+    assert.doesNotMatch(popupHtml, /<option value="turbo">/);
+    assert.doesNotMatch(popupHtml, /<option value="whisper">/);
     assert.match(popupHtml, /<select[^>]*data-setting="aiAudioLang"[^>]*>/);
     assert.match(popupHtml, /<option value="auto">/);
     assert.match(popupHtml, /<option value="es">/);

@@ -20,7 +20,8 @@ import {
     gentleConditionPcm,
     SileroStreamingVadState,
     decodePcm16Base64ToFloat32,
-    extractSpeechSpansFromProbs
+    extractSpeechSpansFromProbs,
+    normalizePunctuationSpacing
 } from '../offscreen-src/whisper-utils.js';
 
 test('filterWhisperText suppresses instrumental single stopwords, hallucinations, and n-gram loops', () => {
@@ -398,4 +399,20 @@ test('decodePcm16Base64ToFloat32 and extractSpeechSpansFromProbs decode PCM16 cl
         const durSec = (sp.endSample - sp.startSample) / sr;
         assert.ok(durSec <= 6.6 && durSec >= 0.5, `unexpected span duration ${durSec}`);
     }
+});
+
+test('10/10 punctuation normalization and MrBeast clause segmentation eliminate detached dots and screaming onomatopoeias', () => {
+    assert.equal(normalizePunctuationSpacing('cayo anoche .   Entonces ,  sí'), 'cayo anoche. Entonces, sí');
+    for (const scream of ['WoOOoO!', 'YeaAHHhH!', 'Ohh…', 'Ugh!', 'Whoa!', 'Argh!']) {
+        assert.equal(filterWhisperText(scream, 'en'), '', `expected empty for onomatopoeia: ${scream}`);
+    }
+
+    const mrSegs = segmentTraditionalYouTubeCues([
+        { startSec: 1.0, endSec: 2.1, text: 'pepito se' },
+        { startSec: 2.2, endSec: 3.4, text: 'cayo anoche .' },
+        { startSec: 3.5, endSec: 4.8, text: ' entonces fue' }
+    ]);
+    assert.equal(mrSegs.length, 1);
+    assert.equal(mrSegs[0].text, 'Pepito se cayo anoche. Entonces fue');
+    assert.equal(/\s+[.,;:!?…]/.test(mrSegs[0].text), false);
 });
