@@ -409,29 +409,41 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.equal(fs.existsSync(path.resolve('vendor/silero_vad.onnx')), true);
     assert.ok(manifest.host_permissions.includes('https://api.mymemory.translated.net/*'));
 
-    assert.match(readme, /^#\s+SupraTube/m);
-    assert.match(readme, /^#\s+Qué es lo que tiene/m);
-    assert.match(readme, /^#\s+De dónde salió cada cosa/m);
-    assert.match(readme, /^#\s+Descargo de responsabilidad/m);
-    assert.match(readme, /^#\s+Cómo instalar la extensión en navegadores Chromium/m);
+    assert.match(readme, /^\s*#\s+SupraTube/m);
+    assert.match(readme, /^##\s+Qué es lo que tiene/m);
+    assert.match(readme, /^##\s+De dónde salió cada cosa/m);
+    assert.match(readme, /^##\s+Descargo de responsabilidad/m);
+    assert.match(readme, /^##\s+Cómo instalar la extensión en navegadores Chromium/m);
 
-    const introSection = readme.match(/^#\s+SupraTube\r?\n+([\s\S]*?)\r?\n+#\s+Qué es lo que tiene/m);
-    assert.ok(introSection, 'README debe tener párrafo introductorio bajo # SupraTube');
+    assert.doesNotMatch(readme, /—/, 'README debe evitar rayas editoriales típicas de texto IA');
+    assert.doesNotMatch(readme, /^\s*(?:\d+\.|-)\s+\*\*[^*]+:\*\*/m, 'README debe evitar listas verticales repetitivas con negrita + dos puntos');
+
+    const introSection = readme.match(/<\/div>\r?\n+([\s\S]*?)\r?\n+(?:---\r?\n+)?##\s+Qué es lo que tiene/m);
+    assert.ok(introSection, 'README debe tener párrafo introductorio tras cabecera de SupraTube');
     const introText = introSection[1].trim();
     assert.ok(introText.length > 0 && introText.length <= 300, `Intro debe tener <= 300 caracteres (tiene ${introText.length})`);
 
-    const featuresSection = readme.match(/^#\s+Qué es lo que tiene\r?\n+([\s\S]*?)\r?\n+#\s+De dónde salió cada cosa/m);
-    assert.ok(featuresSection, 'README debe tener sección # Qué es lo que tiene');
-    const featureLines = featuresSection[1].split(/\r?\n/).map(l => l.trim()).filter(l => /^\d+\./.test(l));
-    assert.ok(featureLines.length >= 5, 'Debe listar al menos 5 características');
-    for (const line of featureLines) {
-        assert.ok(line.length <= 150, `Línea de función supera 150 caracteres (${line.length}): ${line}`);
+    const featuresSection = readme.match(/^##\s+Qué es lo que tiene\r?\n+([\s\S]*?)\r?\n+(?:---\r?\n+)?##\s+De dónde salió cada cosa/m);
+    assert.ok(featuresSection, 'README debe tener sección ## Qué es lo que tiene');
+    const featureRows = featuresSection[1]
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(l => /^\|\s*\d+\s*\|/.test(l));
+    assert.ok(featureRows.length >= 9, `Debe listar al menos 9 funciones en tabla Markdown (tiene ${featureRows.length})`);
+    for (const row of featureRows) {
+        const cols = row.split('|').slice(1, -1).map(c => c.trim());
+        assert.ok(cols.length >= 3, `Fila debe tener 3 columnas: ${row}`);
+        assert.ok(row.length <= 150, `Fila de función supera 150 caracteres (${row.length}): ${row}`);
+        assert.ok(cols[2].length <= 150, `Descripción supera 150 caracteres (${cols[2].length}): ${cols[2]}`);
     }
 
-    const disclaimerSection = readme.match(/^#\s+Descargo de responsabilidad\r?\n+([\s\S]*?)\r?\n+#\s+Cómo instalar la extensión en navegadores Chromium/m);
-    assert.ok(disclaimerSection, 'README debe tener sección # Descargo de responsabilidad');
-    const disclaimerParagraphs = disclaimerSection[1].split(/\r?\n\s*\r?\n/).map(p => p.trim()).filter(Boolean);
-    assert.ok(disclaimerParagraphs.length >= 3, 'Descargo debe tener al menos 3 temas');
+    const disclaimerSection = readme.match(/^##\s+Descargo de responsabilidad\r?\n+([\s\S]*?)\r?\n+(?:---\r?\n+)?##\s+Cómo instalar la extensión en navegadores Chromium/m);
+    assert.ok(disclaimerSection, 'README debe tener sección ## Descargo de responsabilidad');
+    const disclaimerParagraphs = disclaimerSection[1]
+        .split(/\r?\n\s*\r?\n/)
+        .map(p => p.replace(/^>\s*\[![A-Z]+\]\r?\n?/gm, '').replace(/^>\s?/gm, '').trim())
+        .filter(Boolean);
+    assert.ok(disclaimerParagraphs.length >= 4, `Descargo debe tener al menos 4 temas (tiene ${disclaimerParagraphs.length})`);
     for (const p of disclaimerParagraphs) {
         assert.ok(p.length < 150, `Tema de descargo debe tener < 150 caracteres (${p.length}): ${p}`);
     }

@@ -1,52 +1,93 @@
-<p align="center">
-  <img width="128" height="128" alt="SupraTube" src="icons/icon-128.png" />
-</p>
+<div align="center">
+  <img width="112" height="112" alt="SupraTube" src="icons/icon-128.png" />
 
-# SupraTube
+  # SupraTube
 
-SupraTube es una extensión gratuita creada para que cualquier persona disfrute YouTube sin barreras ni enredos. Quita anuncios, pone buena imagen, elige tu idioma y agrega subtítulos claros para que todos puedan entender cualquier video, manteniendo el YouTube de siempre.
+  ![Versión](https://img.shields.io/badge/versión-1.0.14-0f172a?style=flat-square)
+  ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
+  ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
+  ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
 
-# Qué es lo que tiene
+  [Qué tiene](#qué-es-lo-que-tiene) · [Fuentes](#de-dónde-salió-cada-cosa) · [Descargo](#descargo-de-responsabilidad) · [Instalación](#cómo-instalar-la-extensión-en-navegadores-chromium)
+</div>
 
-1. **Sin anuncios:** Bloquea avisos antes y durante el video; si alguno no se deja saltar, lo acelera en silencio al instante.
-2. **Salto de patrocinios:** Salta menciones pagadas e intros con SponsorBlock y marca esos tramos en verde en la barra.
-3. **Imagen 1080p automática:** Elige 1080p (o 1080p Premium si tienes cuenta) sin bajar la calidad ni abrir avisos de pago.
-4. **Audio en tu idioma:** En videos con varios idiomas elige el tuyo automáticamente, respetando siempre si tú eliges otro.
-5. **Subtítulos automáticos:** Detecta tu idioma según tu país y enciende subtítulos en videos extranjeros, incluso en Shorts.
-6. **Subtítulos IA locales:** Si falta texto, transcribe el audio en hilos de 5 min en tu computadora con formato tipo YouTube.
-7. **Atajos en el chat IA:** Suma dos botones verdes (*Resume de verdad* y *Versión corregida*) sin tapar las opciones originales.
-8. **Descargar texto (.txt):** Baja la transcripción original o la generada por IA desde el menú de tres puntos del video.
-9. **Fácil de actualizar:** Activa o apaga cada función desde la extensión y descarga mejoras desde GitHub con un solo clic.
+SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cualquiera vea YouTube con comodidad. Quita anuncios, pone buena imagen, elige tu idioma de audio y crea subtítulos claros en cualquier video, sin cambiar el diseño habitual del sitio.
 
-# De dónde salió cada cosa
+---
 
-- El núcleo de la extensión y su actualizador desde GitHub salieron de un fork del proyecto propio **Maximus Orden | Blackboard** (`tivp`).
-- La descarga de transcripciones en `.txt` y el respaldo de audio en página salieron del proyecto propio **Canal de YouTube a TXT (`Chan2TXT`)** (`tivp`).
-- La base inicial de bloqueo y saltos salió del script [EasyTube V5](https://greasyfork.org/en/scripts/561432) (`#561432`, por **2pixel**), extraído de Greasy Fork.
-- El bloqueo temprano y acelerado de anuncios se inspiró en [All-in-One Video Downloader & Ad Blocker](https://greasyfork.org/scripts/579352-all-in-one-video-downloader-ad-blocker-youtube-tiktok-x-instagram-facebook-more) (`#579352`, por **Juls**), de Greasy Fork.
-- El salto de patrocinios y la barra verde usan la API de [SponsorBlock](https://sponsor.ajay.app) e ideas de [SponsorBlock Lite](https://greasyfork.org/scripts/560869-sponsorblock-lite) (`#560869`, **hxueh**) y [YT SuperTool](https://greasyfork.org/scripts/604559-yt-supertool) (`#604559`, **CheemsGalaxy**), de Greasy Fork.
-- La selección segura de 1080p / Premium se inspiró en [YouTube HD Plus](https://greasyfork.org/scripts/508784-youtube-hd-plus) (`#508784`, **Fznhq**) y [Youtube HD](https://greasyfork.org/scripts/23661-youtube-hd) (`#23661`, **adisib**), de Greasy Fork.
-- El control de subtítulos y detección de audio se inspiró en [YouTube +](https://greasyfork.org/scripts/537017-youtube) (`#537017`, **diorhc**), [YouTube Alchemy](https://greasyfork.org/scripts/521686-youtube-alchemy) (`#521686`, **Tim Macy**) y [More YouTube Hotkeys](https://greasyfork.org/scripts/383570-more-youtube-hotkeys) (`#383570`, **jcunews**), de Greasy Fork.
-- El rescate de pistas ocultas y transcripción se inspiró en [YouTube Enhancer Tools](https://greasyfork.org/scripts/543423-youtube-%E6%B2%B9%E7%AE%A1%E6%B5%8F%E8%A7%88%E5%8A%A9%E6%89%8B) (`#543423`, **RunningCheese**), [YouTube Subtitle Downloader](https://greasyfork.org/scripts/593216-youtube-subtitle-downloader-current-captions-to-txt) (`#593216`, **Johnny Chen**) y [YouTube Force Transcript Loader](https://greasyfork.org/scripts/581415-youtube-force-transcript-loader-debugger-trusted-types-dom) (`#581415`, **User**), de Greasy Fork.
-- La recarga limpia en pestañas abiertas se inspiró en [MouseTooltipTranslator](https://github.com/ttop32/MouseTooltipTranslator) (**ttop32**, GitHub) y [Youtube bilingual subtitles](https://greasyfork.org/scripts/403096-youtube%E8%AE%B0%E5%BF%86%E6%81%A2%E5%A4%8D%E5%8F%8C%E8%AF%AD%E5%AD%97%E5%B9%95%E5%92%8C%E6%92%AD%E6%94%BE%E9%80%9F%E5%BA%A6-%E4%B8%8B%E8%BD%BD%E5%AD%97%E5%B9%95) (`#403096`, **szdailei**, Greasy Fork).
-- La captura de audio y el botón de subtítulos IA se inspiraron en [VIE-Translate-by-me](https://github.com/chu0n6-iot/VIE-Translate-by-me-) (**chu0n6-iot**), [image-copy](https://github.com/rafa-coelho/image-copy) (**rafa-coelho**), [murmur](https://github.com/wankdanker/murmur) (**wankdanker**), [saybeam](https://github.com/byjoellobo/saybeam) (**byjoellobo**) y [Amazon IVS WebGPU Captions Demo](https://github.com/aws-samples/amazon-ivs-webgpu-captions-demo), de GitHub.
-- El motor de voz IA local usa [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (**k2-fsa**), [@sherpaw/asr](https://github.com/moeru-ai/sherpaw) (**moeru-ai**), [Kroko Streaming Zipformer](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-es-kroko-2025-08-06), [Silero VAD v5](https://github.com/snakers4/silero-vad), [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) y [Transformers.js](https://github.com/huggingface/transformers.js).
-- El ícono de descarga usa [Heroicons](https://heroicons.com); el idioma por país y traducción usan servicios públicos (`ipapi.co`, `freeipapi.com`, `ipwho.is`, `api.country.is`, Google Translate y MyMemory).
+## Qué es lo que tiene
 
-# Descargo de responsabilidad
+| # | Función | Qué hace |
+| :-: | :--- | :--- |
+| 1 | Bloqueo de anuncios | Quita avisos antes y durante el video. Si alguno no se puede saltar, lo adelanta en silencio. |
+| 2 | Patrocinios | Salta menciones pagadas con SponsorBlock y marca esos tramos en verde sobre la barra del video. |
+| 3 | Calidad en 1080p | Fija la imagen en 1080p (o 1080p Premium si tu cuenta lo incluye) sin abrir ventanas de pago. |
+| 4 | Audio en tu idioma | Elige tu pista de audio en videos con varios doblajes y respeta si luego cambias de idioma. |
+| 5 | Subtítulos por país | Detecta tu idioma según tu país y activa subtítulos en videos extranjeros, en Watch y en Shorts. |
+| 6 | Subtítulos IA locales | Cuando un video no tiene texto, divide audios largos en hilos de 5 minutos y transcribe en tu equipo. |
+| 7 | Atajos del chat IA | Agrega dos botones verdes (*Resume de verdad* y *Versión corregida*) en el panel de chat de YouTube. |
+| 8 | Descarga en `.txt` | Permite bajar en `.txt` la transcripción oficial o la generada por IA desde el menú de tres puntos. |
+| 9 | Actualización rápida | Prende o apaga cada función en la extensión y descarga nuevas versiones desde GitHub en un clic. |
 
-Este proyecto nació con vibecoding, uniendo ideas y aportes de la comunidad para crear una extensión útil, gratuita y transparente.
+---
 
-Fue creado con Gemini 4 Hydrogen Extra en Antigravity (iniciado el 15/11/2026 y actualizado hasta el 22/11/2026).
+## De dónde salió cada cosa
 
-Las librerías incluidas conservan sus licencias MIT y Apache-2.0. Respetamos a cada autor citado y atendemos cualquier reclamo en Issues.
+### Base propia
 
-El código original de SupraTube se protege bajo licencia de uso personal no comercial y sin forks ni derivados (ver [LICENSE](LICENSE)).
+| Qué aporta | Proyecto | Autor |
+| :--- | :--- | :--- |
+| Núcleo de la extensión y actualizador desde GitHub | Fork de Maximus Orden \| Blackboard | `tivp` |
+| Descarga en `.txt` y respaldo de audio en página | Canal de YouTube a TXT (`Chan2TXT`) | `tivp` |
 
-# Cómo instalar la extensión en navegadores Chromium
+### Scripts y proyectos de la comunidad
 
-1. Descarga este repositorio en **Code > Download ZIP** (o clónalo) y descomprime la carpeta en tu computadora.
-2. Abre `chrome://extensions` en tu navegador Chromium (Chrome, Brave, Edge, Opera o Vivaldi).
-3. Activa **Modo de desarrollador** en la esquina superior derecha.
-4. Pulsa **Cargar descomprimida** y selecciona la carpeta `supratube`.
-5. Entra en **Detalles** de SupraTube y activa **Permitir scripts de usuario** (*Allow User Scripts*) para recibir actualizaciones desde GitHub.
+| Qué aporta | Referencia | Autor | Origen |
+| :--- | :--- | :--- | :--- |
+| Base inicial de bloqueo y saltos | [EasyTube V5](https://greasyfork.org/en/scripts/561432) (`#561432`) | 2pixel | Greasy Fork |
+| Bloqueo temprano y acelerado de anuncios | [All-in-One Video Downloader & Ad Blocker](https://greasyfork.org/scripts/579352-all-in-one-video-downloader-ad-blocker-youtube-tiktok-x-instagram-facebook-more) (`#579352`) | Juls | Greasy Fork |
+| Salto de patrocinios y barra verde | [SponsorBlock](https://sponsor.ajay.app), [SponsorBlock Lite](https://greasyfork.org/scripts/560869-sponsorblock-lite) (`#560869`) y [YT SuperTool](https://greasyfork.org/scripts/604559-yt-supertool) (`#604559`) | Ajay, hxueh y CheemsGalaxy | API / Greasy Fork |
+| Selección segura de 1080p y Premium | [YouTube HD Plus](https://greasyfork.org/scripts/508784-youtube-hd-plus) (`#508784`) y [Youtube HD](https://greasyfork.org/scripts/23661-youtube-hd) (`#23661`) | Fznhq y adisib | Greasy Fork |
+| Control de subtítulos y detección de audio | [YouTube +](https://greasyfork.org/scripts/537017-youtube) (`#537017`), [YouTube Alchemy](https://greasyfork.org/scripts/521686-youtube-alchemy) (`#521686`) y [More YouTube Hotkeys](https://greasyfork.org/scripts/383570-more-youtube-hotkeys) (`#383570`) | diorhc, Tim Macy y jcunews | Greasy Fork |
+| Rescate de pistas ocultas y transcripción | [YouTube Enhancer Tools](https://greasyfork.org/scripts/543423-youtube-%E6%B2%B9%E7%AE%A1%E6%B5%8F%E8%A7%88%E5%8A%A9%E6%89%8B) (`#543423`), [YouTube Subtitle Downloader](https://greasyfork.org/scripts/593216-youtube-subtitle-downloader-current-captions-to-txt) (`#593216`) y [YouTube Force Transcript Loader](https://greasyfork.org/scripts/581415-youtube-force-transcript-loader-debugger-trusted-types-dom) (`#581415`) | RunningCheese, Johnny Chen y User | Greasy Fork |
+| Recarga limpia en pestañas abiertas | [MouseTooltipTranslator](https://github.com/ttop32/MouseTooltipTranslator) y [Youtube bilingual subtitles](https://greasyfork.org/scripts/403096-youtube%E8%AE%B0%E5%BF%86%E6%81%A2%E5%A4%8D%E5%8F%8C%E8%AF%AD%E5%AD%97%E5%B9%95%E5%92%8C%E6%92%AD%E6%94%BE%E9%80%9F%E5%BA%A6-%E4%B8%8B%E8%BD%BD%E5%AD%97%E5%B9%95) (`#403096`) | ttop32 y szdailei | GitHub / Greasy Fork |
+| Captura de audio y botón de subtítulos IA | [VIE-Translate-by-me](https://github.com/chu0n6-iot/VIE-Translate-by-me-), [image-copy](https://github.com/rafa-coelho/image-copy), [murmur](https://github.com/wankdanker/murmur), [saybeam](https://github.com/byjoellobo/saybeam) y [Amazon IVS WebGPU Captions Demo](https://github.com/aws-samples/amazon-ivs-webgpu-captions-demo) | chu0n6-iot, rafa-coelho, wankdanker, byjoellobo y aws-samples | GitHub |
+
+### Motores locales y servicios públicos
+
+| Componente | Herramienta o servicio | Licencia / uso |
+| :--- | :--- | :--- |
+| Voz a texto local | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), [@sherpaw/asr](https://github.com/moeru-ai/sherpaw), [Kroko Streaming Zipformer](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-es-kroko-2025-08-06) | Apache-2.0 / MIT |
+| Detección de voz y ejecución WASM | [Silero VAD v5](https://github.com/snakers4/silero-vad), [ONNX Runtime Web](https://github.com/microsoft/onnxruntime), [Transformers.js](https://github.com/huggingface/transformers.js) | MIT / Apache-2.0 |
+| Ícono y servicios públicos | [Heroicons](https://heroicons.com); `ipapi.co`, `freeipapi.com`, `ipwho.is`, `api.country.is`, Google Translate y MyMemory | MIT / APIs públicas |
+
+---
+
+## Descargo de responsabilidad
+
+SupraTube se armó con vibecoding a partir de aportes públicos de la comunidad para ofrecer una extensión gratuita y abierta a revisión.
+
+El código fue desarrollado con Gemini 4 Hydrogen Extra en Antigravity entre el 15 y el 22 de noviembre de 2026.
+
+Las librerías incluidas mantienen sus licencias MIT y Apache-2.0. Si algún autor nota un error o tiene una queja, la atendemos en Issues.
+
+> [!IMPORTANT]
+> El código original de SupraTube se rige por una licencia de uso personal, no comercial y sin derivados ni forks (ver [LICENSE](LICENSE)).
+
+---
+
+## Cómo instalar la extensión en navegadores Chromium
+
+1. Descarga el repositorio desde **Code > Download ZIP** y descomprime la carpeta, o clónalo por consola:
+
+   ```bash
+   git clone https://github.com/tivp/supratube.git
+   ```
+
+2. Abre `chrome://extensions` en Chrome, Brave, Edge, Opera o Vivaldi.
+3. Activa el interruptor de **Modo de desarrollador** en la esquina superior derecha.
+4. Haz clic en **Cargar descomprimida** y elige la carpeta `supratube`.
+5. Entra en **Detalles** de SupraTube y activa **Permitir scripts de usuario** (*Allow User Scripts*).
+
+> [!TIP]
+> Con **Permitir scripts de usuario** activo puedes actualizar los módulos desde GitHub con un clic dentro del menú de la extensión.
