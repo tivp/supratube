@@ -1,0 +1,51 @@
+LICENCIA DE USO PERSONAL, NO COMERCIAL Y SIN DERIVADOS (SUPRATUBE)
+PERSONAL USE ONLY, NON-COMMERCIAL, NO-DERIVATIVES LICENSE
+
+Copyright (c) 2026 tivp. Todos los derechos reservados / All rights reserved.
+
+1. PERMISO DE USO PERSONAL (GRATUITO)
+Se concede permiso gratuito únicamente para descargar, instalar y utilizar
+SupraTube con fines estrictamente personales y privados en tu propio navegador.
+
+2. PROHIBICIÓN DE USO COMERCIAL (NO COMERCIAL)
+Queda estrictamente prohibido vender, sublicenciar, monetizar, incluir en
+servicios o productos de pago, o utilizar el código original, diseño o
+empaquetado de SupraTube con fines comerciales directos o indirectos sin
+autorización previa y por escrito del titular de los derechos.
+
+3. PROHIBICIÓN DE FORKS NO AUTORIZADOS, DERIVADOS Y REDISTRIBUCIÓN
+Queda prohibido copiar, modificar, adaptar, redistribuir, republicar en tiendas
+de extensiones (como Chrome Web Store, Edge Add-ons u otras) o crear versiones
+derivadas o bifurcaciones (forks) de SupraTube sin autorización previa y por
+escrito del autor.
+Nota sobre GitHub: aunque los Términos de Servicio de GitHub permiten el uso
+técnico del botón "Fork" en repositorios públicos, esta licencia NO otorga
+ningún derecho para modificar, publicar, distribuir ni reutilizar obras
+derivadas de este proyecto.
+
+4. COMPONENTES DE TERCEROS Y CRÉDITOS A LA COMUNIDAD
+Esta licencia aplica exclusivamente al código original y empaquetado propio de
+SupraTube. Las librerías y modelos de terceros incluidos o referenciados
+(ONNX Runtime Web, Silero VAD, sherpa-onnx, @sherpaw/asr, Transformers.js y
+Heroicons) conservan sus respectivas licencias originales (MIT y Apache-2.0),
+cuyos avisos permanecen intactos en los archivos distribuidos.
+Los proyectos y scripts de la comunidad que sirvieron como referencia técnica
+se acreditan abiertamente en README.md. Si algún autor detecta un error de
+atribución o conflicto de derechos, puede abrir un Issue en el repositorio para
+su revisión, corrección o retiro inmediato.
+
+5. EXCLUSIÓN DE GARANTÍAS
+Este software se proporciona "tal cual" ("AS IS"), sin garantías expresas ni
+implícitas de ningún tipo. El autor no será responsable por daños derivados de
+su uso.
+
+---
+ENGLISH SUMMARY (NON-BINDING TRANSLATION)
+Copyright (c) 2026 tivp. All rights reserved.
+- Permitted: Free personal, private use of SupraTube in your own browser.
+- Prohibited: Any commercial use, monetization, resale, redistribution,
+  republishing to extension stores, derivative works, or unauthorized forks
+  without prior written permission from the copyright holder.
+- Third-Party Notices: Bundled third-party components (ONNX Runtime Web, Silero
+  VAD, sherpa-onnx, @sherpaw/asr, Transformers.js, Heroicons) remain under their
+  original MIT and Apache-2.0 licenses.

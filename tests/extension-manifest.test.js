@@ -409,7 +409,38 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.ok(manifest.host_permissions.includes('https://api.mymemory.translated.net/*'));
 
     assert.match(readme, /^#\s+SupraTube/m);
-    assert.match(readme, /conserven?d?o lo vanilla|conservando lo vanilla/i);
+    assert.match(readme, /^#\s+Qué es lo que tiene/m);
+    assert.match(readme, /^#\s+De dónde salió cada cosa/m);
+    assert.match(readme, /^#\s+Descargo de responsabilidad/m);
+    assert.match(readme, /^#\s+Cómo instalar la extensión en navegadores Chromium/m);
+
+    const introSection = readme.match(/^#\s+SupraTube\r?\n+([\s\S]*?)\r?\n+#\s+Qué es lo que tiene/m);
+    assert.ok(introSection, 'README debe tener párrafo introductorio bajo # SupraTube');
+    const introText = introSection[1].trim();
+    assert.ok(introText.length > 0 && introText.length <= 300, `Intro debe tener <= 300 caracteres (tiene ${introText.length})`);
+
+    const featuresSection = readme.match(/^#\s+Qué es lo que tiene\r?\n+([\s\S]*?)\r?\n+#\s+De dónde salió cada cosa/m);
+    assert.ok(featuresSection, 'README debe tener sección # Qué es lo que tiene');
+    const featureLines = featuresSection[1].split(/\r?\n/).map(l => l.trim()).filter(l => /^\d+\./.test(l));
+    assert.ok(featureLines.length >= 5, 'Debe listar al menos 5 características');
+    for (const line of featureLines) {
+        assert.ok(line.length <= 150, `Línea de función supera 150 caracteres (${line.length}): ${line}`);
+    }
+
+    const disclaimerSection = readme.match(/^#\s+Descargo de responsabilidad\r?\n+([\s\S]*?)\r?\n+#\s+Cómo instalar la extensión en navegadores Chromium/m);
+    assert.ok(disclaimerSection, 'README debe tener sección # Descargo de responsabilidad');
+    const disclaimerParagraphs = disclaimerSection[1].split(/\r?\n\s*\r?\n/).map(p => p.trim()).filter(Boolean);
+    assert.ok(disclaimerParagraphs.length >= 3, 'Descargo debe tener al menos 3 temas');
+    for (const p of disclaimerParagraphs) {
+        assert.ok(p.length < 150, `Tema de descargo debe tener < 150 caracteres (${p.length}): ${p}`);
+    }
+
+    const licenseText = fs.readFileSync(path.resolve('LICENSE'), 'utf8');
+    assert.match(licenseText, /NO COMERCIAL/i);
+    assert.match(licenseText, /SIN DERIVADOS/i);
+    assert.match(licenseText, /MIT/i);
+    assert.match(licenseText, /Apache-2\.0/i);
+
     assert.match(readme, /Gemini 4 Hydrogen Extra en Antigravity/i);
     assert.match(readme, /greasyfork\.org\/en\/scripts\/561432/);
     assert.match(readme, /greasyfork\.org\/scripts\/508784/);
