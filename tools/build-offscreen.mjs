@@ -24,6 +24,21 @@ if (fs.existsSync(scratchAltPkg)) {
 }
 const allNodePaths = [transformersNodePath, ...extraNodePaths];
 
+const singleOrtPlugin = {
+    name: 'single-onnxruntime-web',
+    setup(build) {
+        const ortRoot = path.dirname(transformersNodePath);
+        build.onResolve({ filter: /^onnxruntime-web(\/.*)?$/ }, args => {
+            if (args.pluginData?.fromOrtPlugin) return undefined;
+            return build.resolve(args.path, {
+                kind: args.kind,
+                resolveDir: ortRoot,
+                pluginData: { fromOrtPlugin: true }
+            });
+        });
+    }
+};
+
 await esbuild.build({
     entryPoints: {
         offscreen: path.join(root, 'offscreen-src/offscreen.js'),
@@ -31,6 +46,7 @@ await esbuild.build({
     },
     bundle: true,
     nodePaths: allNodePaths,
+    plugins: [singleOrtPlugin],
     format: 'esm',
     platform: 'browser',
     target: 'chrome120',

@@ -1,17 +1,15 @@
 import * as ort from 'onnxruntime-web';
-import { env, WhisperForConditionalGeneration, AutoProcessor, AutoTokenizer, LogitsProcessor, LogitsProcessorList } from '@huggingface/transformers';
-import { initASRModule, createOnlineRecognizer, OnlineRecognizerTypes } from '@sherpaw/asr';
+import { env, AutoModelForSpeechSeq2Seq, AutoProcessor, AutoTokenizer, LogitsProcessor, LogitsProcessorList } from '@huggingface/transformers';
+import { fromUrls as parakeetFromUrls } from 'parakeet.js';
 import {
     filterWhisperText,
-    extractLeadingPunctuation,
     stripCaptionOverlap,
     LanguageVoter,
     computeLangSoftmax,
     selectRealtimeAsrSpec,
     normalizeAsrEngine,
     normalizeAiAudioLang,
-    hasSherpaLanguageModel,
-    formatStreamingTailText,
+    detectTranscriptTextLang,
     trimIncompleteStreamingText,
     findBestSilenceCutSample,
     computeAdaptiveSpeechThreshold,
@@ -45,8 +43,8 @@ const OVERLAP = S(0.45);
 const PAUSE_FINAL = S(0.44);
 const PRE_ROLL = S(0.38);
 const INTERIM_STEP = S(1.15);
-const SHERPA_DB_NAME = 'supratube-sherpa-models-v1';
-const SHERPA_STORE = 'files';
+const ASR_CACHE_DB = 'supratube-sherpa-models-v1';
+const ASR_CACHE_STORE = 'files';
 const MYMEMORY_CONTACT = 'supratube.ext.translator@gmail.com';
 
 class LangDetectProcessor extends LogitsProcessor {
@@ -99,23 +97,15 @@ class LangDetectProcessor extends LogitsProcessor {
 }
 
 let activeEngine = '';
-let activeModelLang = 'en';
-let preferredEngine = 'sherpa';
+let activeModelLang = '';
+let preferredEngine = 'turbo';
 
 let model = null;
 let processor = null;
 let tokenizer = null;
+let parakeetModel = null;
 
-let sherpaMod = null;
-let sherpaModPromise = null;
-let sherpaOnlineRec = null;
-let sherpaStream = null;
-let sherpaLastPartial = '';
-let sherpaEmitSeq = 0;
-let sherpaTranslating = false;
-let sherpaPendingEmit = null;
 let googleRateLimitedUntil = 0;
-const hpState = { prevIn: 0, prevOut: 0 };
 
 let sileroSession = null;
 let sileroInitPromise = null;
@@ -124,7 +114,6 @@ let sileroContext = new Float32Array(64);
 let sileroSr = null;
 const sileroVad = new SileroStreamingVadState({ onset: 0.36, offset: 0.22, minSpeechFrames: 7, minSilenceFrames: 20 });
 let vadResidual = new Float32Array(0);
-let vadPreRoll = [];
 let utteranceConfirmedByVad = false;
 let pcmChain = Promise.resolve();
 let gpuInfoPromise = null;
@@ -139,8 +128,6 @@ let activeVideoId = '';
 let targetLang = 'es';
 let requestedSpokenLang = '';
 let requestedAiAudioLang = 'auto';
-let lidAutoPromotePending = false;
-let promoting = false;
 let manualForce = false;
 let stopped = false;
 
@@ -160,15 +147,15 @@ let busy = false;
 const voter = new LanguageVoter();
 const transCache = new Map();
 
-function openSherpaDb() {
+function openAsrCacheDb() {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null);
     return new Promise(resolve => {
         try {
-            const req = indexedDB.open(SHERPA_DB_NAME, 1);
+            const req = indexedDB.open(ASR_CACHE_DB, 1);
             req.onupgradeneeded = ev => {
                 const db = ev.target.result;
-                if (!db.objectStoreNames.contains(SHERPA_STORE)) {
-                    db.createObjectStore(SHERPA_STORE);
+                if (!db.objectStoreNames.contains(ASR_CACHE_STORE)) {
+                    db.createObjectStore(ASR_CACHE_STORE);
                 }
             };
             req.onsuccess = () => resolve(req.result);
@@ -193,11 +180,11 @@ function idbReq(request) {
 }
 
 async function idbGetBytes(key) {
-    const db = await openSherpaDb();
+    const db = await openAsrCacheDb();
     if (!db) return null;
     try {
-        const tx = db.transaction([SHERPA_STORE], 'readonly');
-        const store = tx.objectStore(SHERPA_STORE);
+        const tx = db.transaction([ASR_CACHE_STORE], 'readonly');
+        const store = tx.objectStore(ASR_CACHE_STORE);
         const meta = await idbReq(store.get(key));
         if (!meta) return null;
         if (meta instanceof ArrayBuffer || ArrayBuffer.isView(meta)) {
@@ -223,7 +210,7 @@ async function idbGetBytes(key) {
 }
 
 async function idbPutBytes(key, u8) {
-    const db = await openSherpaDb();
+    const db = await openAsrCacheDb();
     if (!db) return;
     const totalBytes = u8.byteLength;
     const chunkCount = Math.max(1, Math.ceil(totalBytes / IDB_CHUNK_BYTES));
@@ -234,8 +221,8 @@ async function idbPutBytes(key, u8) {
             const sliceBuf = u8.buffer.slice(u8.byteOffset + start, u8.byteOffset + end);
             await new Promise(resolve => {
                 try {
-                    const tx = db.transaction([SHERPA_STORE], 'readwrite');
-                    tx.objectStore(SHERPA_STORE).put(sliceBuf, `${key}#${i}`);
+                    const tx = db.transaction([ASR_CACHE_STORE], 'readwrite');
+                    tx.objectStore(ASR_CACHE_STORE).put(sliceBuf, `${key}#${i}`);
                     tx.oncomplete = () => resolve();
                     tx.onerror = () => resolve();
                 } catch {
@@ -245,8 +232,8 @@ async function idbPutBytes(key, u8) {
         }
         await new Promise(resolve => {
             try {
-                const tx = db.transaction([SHERPA_STORE], 'readwrite');
-                tx.objectStore(SHERPA_STORE).put({ chunkCount, totalBytes }, key);
+                const tx = db.transaction([ASR_CACHE_STORE], 'readwrite');
+                tx.objectStore(ASR_CACHE_STORE).put({ chunkCount, totalBytes }, key);
                 tx.oncomplete = () => resolve();
                 tx.onerror = () => resolve();
             } catch {
@@ -289,9 +276,10 @@ async function fetchHfFileCached(repoId, file, progressCallback) {
     }
     const out = new Uint8Array(loaded);
     let offset = 0;
-    for (const part of parts) {
-        out.set(part, offset);
-        offset += part.byteLength;
+    for (let i = 0; i < parts.length; i++) {
+        out.set(parts[i], offset);
+        offset += parts[i].byteLength;
+        parts[i] = null;
     }
     parts.length = 0;
     progressCallback({ file, status: 'done', loaded, total: loaded || lenHdr });
@@ -337,48 +325,18 @@ async function evalSileroFrame(frame512) {
     return out.output.data[0];
 }
 
-function getSherpaModule() {
-    if (sherpaMod) return Promise.resolve(sherpaMod);
-    if (!sherpaModPromise) {
-        sherpaModPromise = initASRModule().then(mod => {
-            sherpaMod = mod;
-            return mod;
-        }).catch(err => {
-            sherpaModPromise = null;
-            throw err;
-        });
+async function disposePreviousModels() {
+    if (parakeetModel) {
+        try { await parakeetModel.encoderSession?.release?.(); } catch {}
+        try { await parakeetModel.joinerSession?.release?.(); } catch {}
+        parakeetModel = null;
     }
-    return sherpaModPromise;
-}
-
-function recreateSherpaStream() {
-    if (sherpaStream) {
-        try { sherpaStream.free(); } catch {}
-        sherpaStream = null;
+    if (model) {
+        try { await model.dispose?.(); } catch {}
+        model = null;
+        processor = null;
+        tokenizer = null;
     }
-    sherpaEmitSeq++;
-    sherpaLastPartial = '';
-    sherpaPendingEmit = null;
-    hpState.prevIn = 0;
-    hpState.prevOut = 0;
-    vadPreRoll = [];
-    if (sherpaOnlineRec) {
-        sherpaStream = sherpaOnlineRec.createStream();
-    }
-}
-
-function disposeSherpaResources() {
-    if (sherpaStream) {
-        try { sherpaStream.free(); } catch {}
-        sherpaStream = null;
-    }
-    if (sherpaOnlineRec) {
-        try { sherpaOnlineRec.free(); } catch {}
-        sherpaOnlineRec = null;
-    }
-    sherpaEmitSeq++;
-    sherpaLastPartial = '';
-    sherpaPendingEmit = null;
 }
 
 function resetAudioState(clearOverlap = true) {
@@ -392,18 +350,12 @@ function resetAudioState(clearOverlap = true) {
     prevUtteranceEnd = 0;
     lastVideoTime = 0;
     noiseFloor = 0.0015;
-    hpState.prevIn = 0;
-    hpState.prevOut = 0;
     sileroState.fill(0);
     sileroContext.fill(0);
     sileroVad.reset();
     vadResidual = new Float32Array(0);
-    vadPreRoll = [];
     utteranceConfirmedByVad = false;
     if (clearOverlap) prevCommittedRaw = '';
-    if (activeEngine === 'sherpa') {
-        recreateSherpaStream();
-    }
 }
 
 function setBoundedTrans(key, val) {
@@ -446,12 +398,8 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
         const effectiveHint = requestedAiAudioLang !== 'auto' ? requestedAiAudioLang : spokenHint;
         const spec = selectRealtimeAsrSpec(effectiveHint, gpu, enginePref, hasShaderF16);
         const primaryId = spec.candidates[0]?.id || spec.primaryEngine;
-        const desiredKey = `${primaryId}:${spec.primaryEngine}:${gpu ? 'webgpu' : 'wasm'}:${spec.lang}:${spec.lidAutoPromote ? 'lid' : 'direct'}`;
-        if ((sherpaOnlineRec || model) && loadedKey === desiredKey) {
-            lidAutoPromotePending = Boolean(spec.lidAutoPromote);
-            if (activeEngine === 'sherpa' && !sherpaStream) {
-                recreateSherpaStream();
-            }
+        const desiredKey = `${primaryId}:${spec.primaryEngine}:${gpu ? 'webgpu' : 'wasm'}:${spec.lang}`;
+        if ((parakeetModel || model) && loadedKey === desiredKey) {
             if (!silent && !hasEmittedReadyForVid && !hasEmittedCaptionForVid) {
                 hasEmittedReadyForVid = true;
                 self.postMessage({
@@ -459,7 +407,6 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                     videoId: activeVideoId,
                     engine: activeEngine,
                     lang: activeModelLang || (effectiveHint || 'auto'),
-                    lid: lidAutoPromotePending,
                     model: loadedKey
                 });
             }
@@ -468,18 +415,7 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
 
         loadingKey = desiredKey;
         const t0 = performance.now();
-        lidAutoPromotePending = Boolean(spec.lidAutoPromote);
         const suppressUiProgress = Boolean(silent || hasEmittedReadyForVid || hasEmittedCaptionForVid);
-
-        const releasePreviousModels = async () => {
-            disposeSherpaResources();
-            if (model) {
-                try { await model.dispose?.(); } catch {}
-                model = null;
-                processor = null;
-                tokenizer = null;
-            }
-        };
 
         let lastErr = null;
         for (const cand of spec.candidates) {
@@ -515,62 +451,41 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
             };
 
             try {
-                if (cand.engine === 'sherpa') {
-                    const [mod, downloadedFiles] = await Promise.all([
-                        getSherpaModule(),
-                        Promise.all(cand.files.map(fname => fetchHfFileCached(cand.id, fname, progress_callback)))
-                    ]);
-                    await releasePreviousModels();
-                    const prefix = `sherpa_${cand.lang || 'en'}`;
-                    const vPaths = [];
+                if (cand.engine === 'parakeet') {
+                    await disposePreviousModels();
+                    const [encBytes, decBytes, tokBytes] = await Promise.all(
+                        cand.files.map(fname => fetchHfFileCached(cand.id, fname, progress_callback))
+                    );
+                    const encUrl = URL.createObjectURL(new Blob([encBytes]));
+                    const decUrl = URL.createObjectURL(new Blob([decBytes]));
+                    const tokUrl = URL.createObjectURL(new Blob([tokBytes]));
                     try {
-                        for (let i = 0; i < cand.files.length; i++) {
-                            const fname = cand.files[i];
-                            const bytes = downloadedFiles[i];
-                            const vPath = `/${prefix}_${fname}`;
-                            try { mod.FS_unlink(vPath); } catch {}
-                            mod.FS_createDataFile('/', `${prefix}_${fname}`, bytes, true, true, true);
-                            vPaths.push(vPath);
-                        }
-                        const cfg = {
-                            type: OnlineRecognizerTypes.Transducer,
-                            featConfig: { sampleRate: SR, featureDim: 80 },
-                            modelConfig: {
-                                transducer: {
-                                    encoder: `/${prefix}_encoder.onnx`,
-                                    decoder: `/${prefix}_decoder.onnx`,
-                                    joiner: `/${prefix}_joiner.onnx`
-                                },
-                                tokens: `/${prefix}_tokens.txt`,
-                                numThreads: 1,
-                                provider: 'cpu',
-                                debug: 0,
-                                modelType: '',
-                                modelingUnit: cand.modelingUnit || 'cjkchar',
-                                bpeVocab: ''
-                            },
-                            decodingMethod: 'greedy_search',
-                            maxActivePaths: 4,
-                            enableEndpoint: 1,
-                            rule1MinTrailingSilence: 1.4,
-                            rule2MinTrailingSilence: 1.0,
-                            rule3MinUtteranceLength: 14
-                        };
-                        sherpaOnlineRec = createOnlineRecognizer(mod, cfg);
+                        ort.env.wasm.wasmPaths = ASYNCIFY;
+                        ort.env.wasm.numThreads = 1;
+                        parakeetModel = await parakeetFromUrls({
+                            encoderUrl: encUrl,
+                            decoderUrl: decUrl,
+                            tokenizerUrl: tokUrl,
+                            backend: 'wasm',
+                            wasmPaths: ASYNCIFY,
+                            preprocessorBackend: 'js',
+                            cpuThreads: 1,
+                            enableProfiling: false
+                        });
                     } finally {
-                        for (const vp of vPaths) {
-                            try { mod.FS_unlink(vp); } catch {}
-                        }
+                        try { URL.revokeObjectURL(encUrl); } catch {}
+                        try { URL.revokeObjectURL(decUrl); } catch {}
+                        try { URL.revokeObjectURL(tokUrl); } catch {}
                     }
-                    recreateSherpaStream();
-                    activeEngine = 'sherpa';
-                    activeModelLang = cand.lang || 'en';
+                    activeEngine = 'parakeet';
+                    activeModelLang = cand.lang || 'auto';
                     loadedKey = desiredKey;
+                    await parakeetModel.transcribe(new Float32Array(SR), SR);
                 } else {
-                    await releasePreviousModels();
+                    await disposePreviousModels();
                     env.backends.onnx.wasm.wasmPaths = ASYNCIFY;
                     env.backends.onnx.wasm.numThreads = 1;
-                    const m = await WhisperForConditionalGeneration.from_pretrained(cand.id, {
+                    const m = await AutoModelForSpeechSeq2Seq.from_pretrained(cand.id, {
                         device: cand.device,
                         dtype: cand.dtype,
                         session_options: cand.session_options,
@@ -592,7 +507,6 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                         videoId: activeVideoId,
                         engine: activeEngine,
                         lang: activeModelLang || 'auto',
-                        lid: lidAutoPromotePending,
                         backend: cand.device,
                         model: cand.id,
                         loadMs: Math.round(performance.now() - t0)
@@ -600,7 +514,7 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                 }
                 return;
             } catch (err) {
-                disposeSherpaResources();
+                await disposePreviousModels();
                 lastErr = err;
             }
         }
@@ -619,6 +533,22 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
 }
 
 async function inferSamples(samples, forced) {
+    if (activeEngine === 'parakeet' && parakeetModel) {
+        const out = await parakeetModel.transcribe(samples, SR, {
+            returnConfidences: true,
+            enableProfiling: false
+        });
+        const text = String(out?.utterance_text || '').trim();
+        const detected = forced || detectTranscriptTextLang(text, requestedSpokenLang || activeModelLang || 'en') || 'en';
+        return {
+            text,
+            avgTokenProb: 0.95,
+            lang: detected,
+            detected,
+            conf: 0.92,
+            lockedConf: forced ? 0.92 : null
+        };
+    }
     const feats = await processor(samples);
     const lp = new LangDetectProcessor(model.generation_config, forced);
     const list = new LogitsProcessorList();
@@ -644,10 +574,6 @@ function extractWindow(from, to) {
         out.set(c.pcm.subarray(a - c.start, b - c.start), a - from);
     }
     return gentleConditionPcm(out);
-}
-
-function conditionSherpaChunk(rawPcm) {
-    return gentleConditionPcm(rawPcm, hpState);
 }
 
 async function translateCached(text, from, to) {
@@ -784,7 +710,7 @@ async function runIsolatedSileroVadOnSegment(pcm) {
 async function transcribeAudioSegment(msg) {
     const runVid = String(msg.videoId || '');
     if (loading) await loading.catch(() => {});
-    if (stopped || !runVid || runVid !== activeVideoId || (!sherpaOnlineRec && !model)) return;
+    if (stopped || !runVid || runVid !== activeVideoId || (!parakeetModel && !model)) return;
 
     const pcm = msg.pcm instanceof Float32Array ? msg.pcm : decodePcm16Base64ToFloat32(msg.pcm16B64 || '');
     const segStartSec = Number(msg.startSec) || 0;
@@ -796,10 +722,7 @@ async function transcribeAudioSegment(msg) {
     if (stopped || runVid !== activeVideoId) return;
 
     const rawSpans = [];
-    let pendingPromoteLang = '';
-    let detectedLang = activeEngine === 'sherpa'
-        ? (activeModelLang || requestedSpokenLang || 'en')
-        : (voter.locked || (requestedAiAudioLang !== 'auto' ? requestedAiAudioLang : requestedSpokenLang) || 'en');
+    let detectedLang = voter.locked || (requestedAiAudioLang !== 'auto' ? requestedAiAudioLang : requestedSpokenLang) || '';
 
     for (let i = 0; i < spans.length; i++) {
         if (stopped || runVid !== activeVideoId) return;
@@ -808,61 +731,32 @@ async function transcribeAudioSegment(msg) {
         const absStartSec = +(segStartSec + startSample / SR).toFixed(2);
         const absEndSec = +(segStartSec + endSample / SR).toFixed(2);
 
-        if (activeEngine === 'sherpa' && sherpaOnlineRec) {
-            let rawDecoded = '';
-            const tmp = sherpaOnlineRec.createStream();
-            try {
-                tmp.acceptWaveform(SR, spanPcm);
-                tmp.acceptWaveform(SR, new Float32Array(S(0.45)));
-                while (sherpaOnlineRec.isReady(tmp)) {
-                    sherpaOnlineRec.decode(tmp);
-                }
-                rawDecoded = sherpaOnlineRec.getResult(tmp)?.text || '';
-            } finally {
-                try { tmp.free?.(); } catch {}
-            }
-            const { leadPunct, rest } = extractLeadingPunctuation(rawDecoded);
-            const clean = filterWhisperText(rest, activeModelLang || 'en');
-            if (clean) {
-                rawSpans.push({
-                    startSec: absStartSec,
-                    endSec: absEndSec,
-                    text: leadPunct ? `${leadPunct} ${clean}` : clean
-                });
-            }
-        } else if (activeEngine === 'whisper' && model) {
-            const forced = requestedAiAudioLang !== 'auto'
-                ? requestedAiAudioLang
-                : voter.forcedLanguage();
-            const res = await inferSamples(spanPcm, forced);
-            if (stopped || runVid !== activeVideoId) return;
+        const forced = requestedAiAudioLang !== 'auto'
+            ? requestedAiAudioLang
+            : voter.forcedLanguage();
+        const res = await inferSamples(spanPcm, forced);
+        if (stopped || runVid !== activeVideoId) return;
 
-            const confident = (res.avgTokenProb ?? 1) >= 0.42;
-            if (confident) {
-                voter.observe({
-                    lang: res.detected,
-                    conf: res.conf,
-                    lockedConf: res.lockedConf,
-                    ts: Date.now(),
-                    silenceMs: 600
-                });
-                if (res.lang) detectedLang = res.lang;
-            }
-            if (voter.shouldAbortForSameLanguage(targetLang, manualForce)) {
-                stopped = true;
-                resetAudioState(true);
-                self.postMessage({ kind: 'same_language', videoId: runVid, lang: voter.locked, manualForce });
-                return;
-            }
-            if (!pendingPromoteLang && lidAutoPromotePending && voter.locked && preferredEngine === 'sherpa') {
-                const lockedBase = String(voter.locked || '').split(/[-_]/)[0].toLowerCase();
-                lidAutoPromotePending = false;
-                if (hasSherpaLanguageModel(lockedBase)) pendingPromoteLang = lockedBase;
-            }
-            const clean = confident ? filterWhisperText(res.text, res.lang || forced || requestedSpokenLang || '') : '';
-            if (clean) {
-                rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean });
-            }
+        const confident = (res.avgTokenProb ?? 1) >= 0.42;
+        if (confident && res.detected) {
+            voter.observe({
+                lang: res.detected,
+                conf: res.conf,
+                lockedConf: res.lockedConf,
+                ts: Date.now(),
+                silenceMs: 600
+            });
+            if (res.lang) detectedLang = res.lang;
+        }
+        if (voter.shouldAbortForSameLanguage(targetLang, manualForce)) {
+            stopped = true;
+            resetAudioState(true);
+            self.postMessage({ kind: 'same_language', videoId: runVid, lang: voter.locked, manualForce });
+            return;
+        }
+        const clean = confident ? filterWhisperText(res.text, res.lang || forced || requestedSpokenLang || '') : '';
+        if (clean) {
+            rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean });
         }
     }
 
@@ -878,7 +772,11 @@ async function transcribeAudioSegment(msg) {
             endSec: +Math.max(0.05, c.endSec).toFixed(2)
         }));
 
-    const translatedCues = keptCues.length ? await translateCueListCached(keptCues, detectedLang, targetLang) : [];
+    const joinedText = keptCues.map(c => c.text).join(' ');
+    const finalLang = requestedAiAudioLang !== 'auto'
+        ? requestedAiAudioLang
+        : (activeEngine === 'parakeet' ? detectTranscriptTextLang(joinedText, detectedLang || 'en') : (voter.locked || detectedLang || 'en'));
+    const translatedCues = keptCues.length ? await translateCueListCached(keptCues, finalLang, targetLang) : [];
     if (stopped || runVid !== activeVideoId) return;
 
     hasEmittedCaptionForVid = true;
@@ -890,114 +788,14 @@ async function transcribeAudioSegment(msg) {
         endSec: segEndSec,
         validStartSec,
         validEndSec,
-        lang: voter.locked || detectedLang,
+        lang: finalLang,
         engine: activeEngine,
         cues: translatedCues.map(c => ({ start: c.startSec, end: c.endSec, text: c.text }))
-    });
-
-    if (pendingPromoteLang && !stopped && runVid === activeVideoId) {
-        void promoteToDetectedSherpa(runVid, pendingPromoteLang);
-    }
-}
-
-async function flushSherpaCaptionQueue() {
-    if (sherpaTranslating) return;
-    sherpaTranslating = true;
-    try {
-        while (sherpaPendingEmit) {
-            const item = sherpaPendingEmit;
-            sherpaPendingEmit = null;
-            if (stopped || item.runVid !== activeVideoId || item.seq !== sherpaEmitSeq) continue;
-            const translated = await translateCached(item.text, item.lang, targetLang);
-            if (stopped || item.runVid !== activeVideoId || item.seq !== sherpaEmitSeq) continue;
-            hasEmittedCaptionForVid = true;
-            self.postMessage({
-                kind: 'caption',
-                videoId: item.runVid,
-                mode: item.mode,
-                engine: 'sherpa',
-                raw: item.text,
-                leadPunct: item.leadPunct || '',
-                lang: item.lang,
-                locked: item.lang,
-                translated: translated || item.text,
-                inferMs: item.inferMs,
-                videoTime: item.videoTime
-            });
-        }
-    } finally {
-        sherpaTranslating = false;
-        if (sherpaPendingEmit) {
-            void flushSherpaCaptionQueue();
-        }
-    }
-}
-
-async function processSherpaChunk(pcm, videoTime, runVid, { isPausedEnd = false } = {}) {
-    if (stopped || activeEngine !== 'sherpa' || !sherpaOnlineRec || !sherpaStream || runVid !== activeVideoId) return;
-    const t0 = performance.now();
-    const conditioned = conditionSherpaChunk(pcm);
-    sherpaStream.acceptWaveform(SR, conditioned);
-    while (sherpaOnlineRec.isReady(sherpaStream)) {
-        sherpaOnlineRec.decode(sherpaStream);
-    }
-    const rawDecoded = sherpaOnlineRec.getResult(sherpaStream)?.text || '';
-    const { leadPunct, rest: rawBody } = extractLeadingPunctuation(rawDecoded);
-    const rawResult = filterWhisperText(rawBody, activeModelLang || 'en');
-    const nativeEndpoint = sherpaOnlineRec.isEndpoint(sherpaStream);
-    const shouldReset = Boolean((nativeEndpoint || (isPausedEnd && rawResult.length >= 48)) && rawDecoded);
-    const stabilized = trimIncompleteStreamingText(rawResult, !shouldReset);
-    const displaySrc = formatStreamingTailText(stabilized, 140);
-    const inferMs = Math.round(performance.now() - t0);
-
-    if (displaySrc && (displaySrc !== sherpaLastPartial || shouldReset)) {
-        sherpaLastPartial = displaySrc;
-        sherpaPendingEmit = {
-            seq: sherpaEmitSeq,
-            runVid,
-            mode: shouldReset ? 'final' : 'interim',
-            text: displaySrc,
-            leadPunct: leadPunct || '',
-            lang: activeModelLang || 'en',
-            inferMs,
-            videoTime
-        };
-        void flushSherpaCaptionQueue();
-    }
-
-    if (shouldReset) {
-        sherpaOnlineRec.reset(sherpaStream);
-        sherpaLastPartial = '';
-    }
-}
-
-async function promoteToDetectedSherpa(runVid, detectedBase) {
-    if (promoting || stopped || runVid !== activeVideoId || preferredEngine !== 'sherpa') return;
-    if (!hasSherpaLanguageModel(detectedBase)) return;
-    promoting = true;
-    if (!hasEmittedCaptionForVid) {
-        self.postMessage({ kind: 'lang_detected', videoId: runVid, lang: detectedBase, engine: 'sherpa' });
-    }
-    pcmChain = pcmChain.then(async () => {
-        if (stopped || runVid !== activeVideoId || preferredEngine !== 'sherpa') return;
-        try {
-            requestedSpokenLang = detectedBase;
-            await initModel(detectedBase, 'sherpa', { silent: true });
-            if (!stopped && runVid === activeVideoId) {
-                resetAudioState(false);
-            }
-        } catch (err) {
-            if (!stopped && runVid === activeVideoId) {
-                self.postMessage({ kind: 'error', videoId: runVid, error: String(err?.message || err) });
-            }
-        } finally {
-            promoting = false;
-        }
     });
 }
 
 async function maybeInfer(videoTime, runVid) {
-    if (busy || promoting || stopped || !model || utteranceStart === null || runVid !== activeVideoId) return;
+    if (busy || stopped || (!model && !parakeetModel) || utteranceStart === null || runVid !== activeVideoId) return;
     const now = total;
     if (lastSpeechEnd <= utteranceStart) return;
     const sinceSpeech = now - lastSpeechEnd;
@@ -1027,7 +825,6 @@ async function maybeInfer(videoTime, runVid) {
     }
     if (!mode) return;
 
-    let pendingPromoteLang = '';
     busy = true;
     try {
         const t0 = performance.now();
@@ -1040,7 +837,7 @@ async function maybeInfer(videoTime, runVid) {
         const inferMs = Math.round(performance.now() - t0);
         lastInferEnd = now;
         const confident = (res.avgTokenProb ?? 1) >= 0.45;
-        if (confident) {
+        if (confident && res.detected) {
             const silMs = ((utteranceStart - prevUtteranceEnd) / SR) * 1000;
             voter.observe({ lang: res.detected, conf: res.conf, lockedConf: res.lockedConf, ts: Date.now(), silenceMs: silMs });
         }
@@ -1050,14 +847,6 @@ async function maybeInfer(videoTime, runVid) {
             resetAudioState(true);
             self.postMessage({ kind: 'same_language', videoId: runVid, lang: voter.locked, manualForce });
             return;
-        }
-
-        if (lidAutoPromotePending && voter.locked && preferredEngine === 'sherpa') {
-            const lockedBase = String(voter.locked || '').split(/[-_]/)[0].toLowerCase();
-            lidAutoPromotePending = false;
-            if (hasSherpaLanguageModel(lockedBase)) {
-                pendingPromoteLang = lockedBase;
-            }
         }
 
         const expectedLang = res.lang || forced || requestedSpokenLang || '';
@@ -1075,10 +864,10 @@ async function maybeInfer(videoTime, runVid) {
                 kind: 'caption',
                 videoId: runVid,
                 mode,
-                engine: 'whisper',
+                engine: activeEngine,
                 raw: clean,
                 lang: res.lang,
-                locked: voter.locked,
+                locked: voter.locked || res.lang,
                 translated,
                 inferMs,
                 videoTime
@@ -1104,9 +893,6 @@ async function maybeInfer(videoTime, runVid) {
         }
     } finally {
         busy = false;
-        if (pendingPromoteLang && !stopped && runVid === activeVideoId) {
-            void promoteToDetectedSherpa(runVid, pendingPromoteLang);
-        }
     }
 }
 
@@ -1130,7 +916,7 @@ self.onmessage = async e => {
             !langChanged &&
             Boolean(nextVid) &&
             activeVideoId === nextVid &&
-            (chunks.length > 0 || (activeEngine === 'sherpa' && Boolean(sherpaStream)) || Boolean(loading));
+            (chunks.length > 0 || Boolean(parakeetModel) || Boolean(loading));
 
         preferredEngine = nextEngine;
         requestedAiAudioLang = nextAiAudioLang;
@@ -1153,7 +939,7 @@ self.onmessage = async e => {
             await initModel(requestedSpokenLang, preferredEngine, {
                 silent: sameActiveVid && (hasEmittedReadyForVid || hasEmittedCaptionForVid)
             });
-            if (sameActiveVid && !stopped && sessionToken === tok && activeVideoId === nextVid && activeEngine === 'whisper' && model) {
+            if (sameActiveVid && !stopped && sessionToken === tok && activeVideoId === nextVid && (model || parakeetModel)) {
                 await maybeInfer(lastVideoTime, activeVideoId);
             }
         }).catch(err => {
@@ -1206,7 +992,7 @@ self.onmessage = async e => {
     }
 
     if (m.kind === 'PCM') {
-        if (stopped || (!sherpaOnlineRec && !model) || !m.videoId || m.videoId !== activeVideoId) return;
+        if (stopped || (!parakeetModel && !model) || !m.videoId || m.videoId !== activeVideoId) return;
         const pcm = m.pcm instanceof Float32Array ? m.pcm : new Float32Array(m.pcm || []);
         if (!pcm.length) return;
         const videoTime = Number(m.videoTime) || 0;
@@ -1214,7 +1000,7 @@ self.onmessage = async e => {
         const runVid = m.videoId;
 
         pcmChain = pcmChain.then(async () => {
-            if (stopped || (!sherpaOnlineRec && !model) || runVid !== activeVideoId) return;
+            if (stopped || (!parakeetModel && !model) || runVid !== activeVideoId) return;
             lastVideoTime = videoTime;
 
             if (sileroSession) {
@@ -1222,8 +1008,6 @@ self.onmessage = async e => {
                 combined.set(vadResidual, 0);
                 combined.set(pcm, vadResidual.length);
                 let off = 0;
-                const sherpaSpeechParts = [];
-                let sherpaPausedEnded = false;
 
                 while (off + 512 <= combined.length) {
                     if (stopped || runVid !== activeVideoId) return;
@@ -1233,64 +1017,29 @@ self.onmessage = async e => {
                     if (stopped || runVid !== activeVideoId) return;
                     const st = sileroVad.pushProb(prob);
 
-                    if (activeEngine === 'sherpa' && sherpaOnlineRec && sherpaStream) {
-                        if (st.justStarted) {
-                            for (const pre of vadPreRoll) {
-                                sherpaSpeechParts.push(pre);
-                            }
-                            vadPreRoll = [];
-                            sherpaSpeechParts.push(new Float32Array(frame512));
-                        } else if (st.isSpeech) {
-                            sherpaSpeechParts.push(new Float32Array(frame512));
-                        } else if (st.justEnded) {
-                            sherpaSpeechParts.push(new Float32Array(4800));
-                            sherpaPausedEnded = true;
-                        } else {
-                            vadPreRoll.push(new Float32Array(frame512));
-                            if (vadPreRoll.length > 16) vadPreRoll.shift();
-                        }
-                    } else if (activeEngine === 'whisper') {
-                        const start = total;
-                        const end = total + 512;
-                        chunks.push({ start, end, pcm: new Float32Array(frame512) });
-                        total = end;
+                    const start = total;
+                    const end = total + 512;
+                    chunks.push({ start, end, pcm: new Float32Array(frame512) });
+                    total = end;
 
-                        if (st.isSpeech) {
-                            if (utteranceStart === null) utteranceStart = Math.max(committed, start - PRE_ROLL);
-                            if (st.isActiveVoice !== false) lastSpeechEnd = end;
-                            if (st.speechConfirmed) utteranceConfirmedByVad = true;
-                        } else if (st.justEnded && utteranceStart !== null && !utteranceConfirmedByVad) {
-                            utteranceStart = null;
-                            lastSpeechEnd = lastFinalEnd;
-                        }
+                    if (st.isSpeech) {
+                        if (utteranceStart === null) utteranceStart = Math.max(committed, start - PRE_ROLL);
+                        if (st.isActiveVoice !== false) lastSpeechEnd = end;
+                        if (st.speechConfirmed) utteranceConfirmedByVad = true;
+                    } else if (st.justEnded && utteranceStart !== null && !utteranceConfirmedByVad) {
+                        utteranceStart = null;
+                        lastSpeechEnd = lastFinalEnd;
                     }
                 }
                 vadResidual = combined.slice(off);
 
-                if (activeEngine === 'sherpa' && sherpaOnlineRec && sherpaStream && sherpaSpeechParts.length) {
-                    let batchLen = 0;
-                    for (let i = 0; i < sherpaSpeechParts.length; i++) batchLen += sherpaSpeechParts[i].length;
-                    const batchPcm = new Float32Array(batchLen);
-                    let pos = 0;
-                    for (let i = 0; i < sherpaSpeechParts.length; i++) {
-                        batchPcm.set(sherpaSpeechParts[i], pos);
-                        pos += sherpaSpeechParts[i].length;
-                    }
-                    await processSherpaChunk(batchPcm, videoTime, runVid, { isPausedEnd: sherpaPausedEnded });
-                } else if (activeEngine === 'whisper' && model) {
-                    const keepFrom = Math.min(committed, utteranceStart ?? committed) - S(2);
-                    while (chunks.length && chunks[0].end < keepFrom) {
-                        chunks.shift();
-                    }
-                    if (utteranceConfirmedByVad) {
-                        await maybeInfer(videoTime, runVid);
-                    }
+                const keepFrom = Math.min(committed, utteranceStart ?? committed) - S(2);
+                while (chunks.length && chunks[0].end < keepFrom) {
+                    chunks.shift();
                 }
-                return;
-            }
-
-            if (activeEngine === 'sherpa' && sherpaOnlineRec && sherpaStream) {
-                await processSherpaChunk(pcm, videoTime, runVid);
+                if (utteranceConfirmedByVad) {
+                    await maybeInfer(videoTime, runVid);
+                }
                 return;
             }
 

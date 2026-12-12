@@ -38,7 +38,8 @@ import {
     applyPreferredAudioTrack,
     markManualAudioTrackSelection,
     partitionSegmentsForParallelWorkers,
-    computeAiParallelPlan,
+    parseMp4SidxFragments,
+    resolveTorrentAudioManifest,
     selectBestDirectAudioFormat,
     buildChunkedWindowsFromPcm16
 } from '../modules/subtitles.js';
@@ -2450,7 +2451,7 @@ test('fallback caption overlay is draggable inside Watch and Shorts players, per
 
         const doc = {
             documentElement: {
-                dataset: { supratubeWhisperBridge: '1', supratubeSettings: JSON.stringify({ asrEngine: 'sherpa' }) },
+                dataset: { supratubeWhisperBridge: '1', supratubeSettings: JSON.stringify({ asrEngine: 'turbo' }) },
                 setAttribute() {},
                 removeAttribute() {}
             },
@@ -2549,7 +2550,7 @@ test('detectTextLanguageHint identifies Spanish Watch/Shorts metadata without mi
     assert.equal(detectTextLanguageHint('How to build an electric motor from scratch', ''), 'en');
 });
 
-test('startManualAiCaptions honors aiAudioLang override and renders Spanish Sherpa captions directly without external HTTP translation', () => {
+test('startManualAiCaptions honors aiAudioLang override and renders Spanish AI captions directly without external HTTP translation', () => {
     const cmds = [];
     const reqUrls = [];
     const elements = new Map();
@@ -2586,7 +2587,7 @@ test('startManualAiCaptions honors aiAudioLang override and renders Spanish Sher
         documentElement: {
             dataset: {
                 supratubeWhisperBridge: '1',
-                supratubeSettings: JSON.stringify({ asrEngine: 'sherpa', aiAudioLang: 'es' })
+                supratubeSettings: JSON.stringify({ asrEngine: 'turbo', aiAudioLang: 'es' })
             },
             setAttribute() {},
             removeAttribute() {}
@@ -2634,7 +2635,7 @@ test('startManualAiCaptions honors aiAudioLang override and renders Spanish Sher
         detail: {
             kind: 'caption',
             videoId: 'dQw4w9WgXcQ',
-            engine: 'sherpa',
+            engine: 'whisper',
             lang: 'es',
             raw: 'No preguntes si',
             translated: 'No preguntes si'
@@ -2751,7 +2752,7 @@ test('startWhisperLiveFallback stops concurrent in-page thread on offscreen repl
 
     // 2. When offscreen worker starts replying, in-page STT thread is terminated immediately so both never coexist.
     win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
-        detail: { kind: 'caption', videoId: 'noOverlap99', mode: 'final', engine: 'sherpa', lang: 'es', raw: 'Dijo pepito.', translated: 'Dijo pepito.' }
+        detail: { kind: 'caption', videoId: 'noOverlap99', mode: 'final', engine: 'turbo', lang: 'es', raw: 'Dijo pepito.', translated: 'Dijo pepito.' }
     }));
     assert.equal(capturedProc.onaudioprocess, null);
     assert.equal(sttBridgeReqs.length, 0);
@@ -2883,7 +2884,7 @@ test('AI mode purges stale v1 corner drag position, places corner notice top-lef
 
     // Live caption stream stitches deferred leading punctuation and keeps 2 traditional lines:
     const emitCap = (raw, translated) => win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', {
-        detail: { kind: 'caption', videoId: 'tradUiVid01', mode: 'final', engine: 'sherpa', lang: 'es', raw, translated }
+        detail: { kind: 'caption', videoId: 'tradUiVid01', mode: 'final', engine: 'turbo', lang: 'es', raw, translated }
     }));
     emitCap('pepito dijo', 'pepito dijo');
     assert.equal(box?.children[0]?.textContent, 'Pepito dijo');
@@ -3299,29 +3300,31 @@ test('partitionSegmentsForParallelWorkers splits long buffered videos into 2 con
     clearFallbackCaptions(doc, win);
 });
 
-test('5-minute parallel chunk planner, multi-bucket partitioner, direct audio selector, and startManualAiCaptions on >5min video', async () => {
-    const pShort = computeAiParallelPlan(180);
-    assert.equal(pShort.isMultiChunk, false);
-    assert.equal(pShort.workerCount, 2);
+test('BitTorrent sidx fragment streaming via VISIONOS Innertube pre-transcribes unplayed paused video with 2 workers and zero 5-minute chunks', async () => {
+    // 1. Build a valid 32-byte ftyp init (end=31 >= 24) + 56-byte sidx box (2 x 5s fragments: bytes 88..187 and 188..307)
+    const hdr = new Uint8Array(88);
+    const dv = new DataView(hdr.buffer);
+    dv.setUint32(0, 32);
+    hdr.set([0x66, 0x74, 0x79, 0x70], 4); // 'ftyp'
+    dv.setUint32(32, 56);
+    hdr.set([0x73, 0x69, 0x64, 0x78], 36); // 'sidx'
+    dv.setUint32(44, 1); // reference_ID
+    dv.setUint32(48, 48000); // timescale
+    dv.setUint16(62, 2); // reference_count
+    dv.setUint32(64, 100); // ref 0 size
+    dv.setUint32(68, 240000); // 5.0s
+    dv.setUint32(76, 120); // ref 1 size
+    dv.setUint32(80, 240000); // 5.0s
 
-    const p8m = computeAiParallelPlan(480);
-    assert.equal(p8m.isMultiChunk, true);
-    assert.equal(p8m.chunks.length, 2);
-    assert.equal(p8m.workerCount, 2);
+    const sidxParsed = parseMp4SidxFragments(hdr.subarray(32), 32);
+    assert.equal(sidxParsed?.timescale, 48000);
+    assert.equal(sidxParsed?.fragments?.length, 2);
+    assert.deepEqual(
+        sidxParsed.fragments.map(f => [f.startSec, f.endSec, f.byteStart, f.byteEnd]),
+        [[0, 5, 88, 187], [5, 10, 188, 307]]
+    );
 
-    const p12m = computeAiParallelPlan(720);
-    assert.equal(p12m.chunks.length, 3);
-    assert.equal(p12m.workerCount, 3);
-
-    const p20m = computeAiParallelPlan(1200);
-    assert.equal(p20m.chunks.length, 4);
-    assert.equal(p20m.workerCount, 4);
-
-    const p60m = computeAiParallelPlan(3600);
-    assert.equal(p60m.chunks.length, 12);
-    assert.equal(p60m.workerCount, 6);
-
-    // Direct audio selector skips sabr=1 and prefers matching audioTrack + compact bitrate
+    // 2. Direct audio selector skips sabr=1 and prefers matching audioTrack + compact bitrate
     const bestFmt = selectBestDirectAudioFormat([
         { mimeType: 'audio/mp4', bitrate: 128000, url: 'https://rr.googlevideo.com/videoplayback?sabr=1&mime=audio/mp4', audioTrack: { id: 'es.10' } },
         { mimeType: 'audio/mp4', bitrate: 128000, url: 'https://rr.googlevideo.com/videoplayback?mime=audio/mp4', audioTrack: { id: 'en.4', audioIsDefault: true } },
@@ -3329,37 +3332,23 @@ test('5-minute parallel chunk planner, multi-bucket partitioner, direct audio se
     ], 'es');
     assert.match(bestFmt?.url || '', /mime=audio\/webm/);
 
-    // buildChunkedWindowsFromPcm16 tags 5-minute chunkIndex and 0.8s overlap
-    const pcm11m = new Int16Array(16000 * 610);
-    const wins11m = buildChunkedWindowsFromPcm16(pcm11m, 610);
-    assert.equal(wins11m.length, 61);
-    assert.equal(wins11m[0].chunkIndex, 0);
-    assert.equal(wins11m[30].chunkIndex, 1);
-    assert.equal(wins11m[30].wStartSec, 299.2);
-    assert.equal(wins11m[60].chunkIndex, 2);
+    // 3. buildChunkedWindowsFromPcm16 keeps sequential overlapping windows without 5-minute splitting
+    const pcm30s = new Int16Array(16000 * 30);
+    const wins30s = buildChunkedWindowsFromPcm16(pcm30s, 30);
+    assert.equal(wins30s.length, 3);
+    assert.equal(wins30s[1].wStartSec, 9.2);
 
-    // Partition 16-minute segments across 4 threads (0s, 300s, 600s, 900s) + work-stealing + includePast
-    const segs16m = [
-        { seq: 1, videoId: 'long16', startSec: 0, endSec: 10, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) },
-        { seq: 2, videoId: 'long16', startSec: 300, endSec: 310, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([3]) },
-        { seq: 3, videoId: 'long16', startSec: 310, endSec: 320, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([4]) },
-        { seq: 4, videoId: 'long16', startSec: 600, endSec: 610, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([5]) },
-        { seq: 5, videoId: 'long16', startSec: 900, endSec: 910, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([6]) }
+    // 4. 2-worker sequential torrent queue distributes playhead fragments cleanly (capped at 2)
+    const segs = [
+        { seq: 1, videoId: 'pausedTor1', startSec: 0, endSec: 5, isTorrentFragment: true, url: 'https://rr.googlevideo.com/videoplayback?id=pausedTor1', initSeg: hdr.slice(0, 32), byteStart: 88, byteEnd: 187, mimeType: 'audio/mp4' },
+        { seq: 2, videoId: 'pausedTor1', startSec: 5, endSec: 10, isTorrentFragment: true, url: 'https://rr.googlevideo.com/videoplayback?id=pausedTor1', initSeg: hdr.slice(0, 32), byteStart: 188, byteEnd: 307, mimeType: 'audio/mp4' }
     ];
-    const part4 = partitionSegmentsForParallelWorkers(segs16m, [], 0, new Set(), { workerCount: 4, durationSec: 960 });
-    assert.deepEqual(part4.workerNexts.map(s => s?.startSec), [0, 300, 600, 900]);
+    const part2 = partitionSegmentsForParallelWorkers(segs, [], 0, new Set(), { workerCount: 2 });
+    assert.deepEqual(part2.workerNexts.map(s => s?.startSec), [0, 5]);
 
-    // When bucket 0 has no more free items and buckets 2&3 are assigned, idle worker steals extra work from bucket 1 (310s)
-    const partSteal = partitionSegmentsForParallelWorkers(
-        segs16m,
-        [{ start: 0, end: 10 }],
-        500,
-        new Set([2, 4, 5]),
-        { workerCount: 4, durationSec: 960, includePast: true }
-    );
-    assert.ok(partSteal.workerNexts.some(s => s?.seq === 3));
-
-    // startManualAiCaptions with a 16-minute video sends workerCount=4 and dispatches all 4 5-minute threads
+    // 5. resolveTorrentAudioManifest queries VISIONOS (client 101) when playerResponse lacks adaptiveFormats
+    const playerCalls = [];
+    const rangeRequests = [];
     const elements = new Map();
     const cmds = [];
     const listeners = new Map();
@@ -3378,14 +3367,15 @@ test('5-minute parallel chunk planner, multi-bucket partitioner, direct audio se
         addEventListener() {},
         removeEventListener() {}
     });
-    const videoEl = { ...mk('video'), currentTime: 0, duration: 960, paused: false, ended: false };
+    // Video is PAUSED at t=0 and __supratubeAudioTap has 0 MSE segments (never pressed Play):
+    const videoEl = { ...mk('video'), currentTime: 0, duration: 900, paused: true, ended: false };
     const player = {
         ...mk('div'),
         id: 'movie_player',
         clientWidth: 960,
         clientHeight: 540,
-        getDuration: () => 960,
-        getVideoData: () => ({ video_id: 'long16' }),
+        getDuration: () => 900,
+        getVideoData: () => ({ video_id: 'pausedTor1' }),
         querySelector: sel => {
             if (sel === 'video') return videoEl;
             if (sel === '#supratube-fallback-captions') return elements.get('supratube-fallback-captions') || null;
@@ -3395,7 +3385,7 @@ test('5-minute parallel chunk planner, multi-bucket partitioner, direct audio se
         querySelectorAll: () => []
     };
     const doc = {
-        documentElement: { dataset: { supratubeWhisperBridge: '1' }, setAttribute() {}, removeAttribute() {} },
+        documentElement: { dataset: { supratubeWhisperBridge: '1', supratubeSettings: JSON.stringify({ asrEngine: 'turbo' }) }, setAttribute() {}, removeAttribute() {} },
         head: mk('head'),
         createElement: tag => mk(tag),
         getElementById: id => elements.get(id) || null,
@@ -3404,12 +3394,47 @@ test('5-minute parallel chunk planner, multi-bucket partitioner, direct audio se
     };
     class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
     const win = {
-        location: { href: 'https://www.youtube.com/watch?v=long16', pathname: '/watch' },
+        location: { href: 'https://www.youtube.com/watch?v=pausedTor1', pathname: '/watch', origin: 'https://www.youtube.com' },
+        ytcfg: { get: k => (k === 'INNERTUBE_API_KEY' ? 'test_key' : (k === 'VISITOR_DATA' ? 'CgtTestVisitor' : '')) },
         CustomEvent: FakeCustomEvent,
-        __supratubeAudioTap: { installed: true, getSegments: vid => (vid === 'long16' ? segs16m : []) },
+        __supratubeAudioTap: { installed: true, getSegments: () => [] },
+        fetch: async (url, init = {}) => {
+            const u = String(url);
+            if (u.includes('/youtubei/v1/player')) {
+                playerCalls.push({ clientName: init.headers?.['X-YouTube-Client-Name'], visitor: init.headers?.['X-Goog-Visitor-Id'], body: JSON.parse(init.body || '{}') });
+                return {
+                    ok: true,
+                    text: async () => JSON.stringify({
+                        videoDetails: { videoId: 'pausedTor1', lengthSeconds: '900' },
+                        streamingData: {
+                            adaptiveFormats: [{
+                                itag: 140,
+                                mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+                                bitrate: 128000,
+                                approxDurationMs: '10000',
+                                initRange: { start: '0', end: '31' },
+                                indexRange: { start: '32', end: '87' },
+                                url: 'https://rr1---sn.googlevideo.com/videoplayback?mime=audio%2Fmp4&id=pausedTor1'
+                            }]
+                        }
+                    })
+                };
+            }
+            if (u.includes('range=0-87')) {
+                rangeRequests.push(u);
+                return { ok: true, arrayBuffer: async () => hdr.buffer.slice(0) };
+            }
+            const mRange = u.match(/range=(\d+)-(\d+)/);
+            if (mRange) {
+                rangeRequests.push(u);
+                const len = Number(mRange[2]) - Number(mRange[1]) + 1;
+                return { ok: true, arrayBuffer: async () => new Uint8Array(len).fill(7).buffer };
+            }
+            return { ok: false, status: 404 };
+        },
         AudioContext: class {
             async decodeAudioData() {
-                return { numberOfChannels: 1, sampleRate: 16000, length: 16000 * 10, getChannelData: () => new Float32Array(16000 * 10) };
+                return { numberOfChannels: 1, sampleRate: 16000, length: 16000 * 5, getChannelData: () => new Float32Array(16000 * 5) };
             }
             close() {}
         },
@@ -3423,17 +3448,28 @@ test('5-minute parallel chunk planner, multi-bucket partitioner, direct audio se
         clearTimeout
     };
 
-    startManualAiCaptions({ player, videoId: 'long16', userLang: 'es', doc, win });
-    const startCmd = cmds.find(c => c.action === 'start');
-    assert.equal(startCmd?.workerCount, 4);
+    const manifest = await resolveTorrentAudioManifest({ videoId: 'pausedTor1', player, doc, win });
+    assert.equal(manifest?.mode, 'sidx');
+    assert.equal(manifest?.client, 'VISIONOS');
+    assert.equal(manifest?.fragments?.length, 2);
+    assert.equal(playerCalls[0]?.clientName, '101');
+    assert.equal(playerCalls[0]?.visitor, 'CgtTestVisitor');
 
-    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: 'long16' } }));
-    await new Promise(r => setTimeout(r, 40));
+    // startManualAiCaptions sends workerCount=2 (even on 15m video) and pre-transcribes torrent fragments while paused
+    startManualAiCaptions({ player, videoId: 'pausedTor1', userLang: 'es', doc, win });
+    const startCmd = cmds.find(c => c.action === 'start');
+    assert.equal(startCmd?.workerCount, 2);
+    assert.equal(startCmd?.asrEngine, 'turbo');
+
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: 'pausedTor1' } }));
+    await new Promise(r => setTimeout(r, 60));
 
     const segCmds = cmds.filter(c => c.action === 'transcribe_segment');
-    assert.equal(segCmds.length, 4);
-    assert.deepEqual(segCmds.map(c => c.workerIndex).sort(), [0, 1, 2, 3]);
-    assert.deepEqual(segCmds.map(c => c.validStartSec).sort((a, b) => a - b), [0, 300, 600, 900]);
+    assert.equal(segCmds.length, 2);
+    assert.deepEqual(segCmds.map(c => c.workerIndex).sort(), [0, 1]);
+    assert.deepEqual(segCmds.map(c => c.validStartSec).sort((a, b) => a - b), [0, 5]);
+    assert.ok(rangeRequests.some(u => u.includes('range=88-187')));
+    assert.ok(rangeRequests.some(u => u.includes('range=188-307')));
 
     clearFallbackCaptions(doc, win);
 });

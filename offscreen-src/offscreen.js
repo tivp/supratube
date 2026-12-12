@@ -1,4 +1,4 @@
-const MAX_WORKERS = 6;
+const MAX_WORKERS = 2;
 const workers = [];
 const workerInitSig = [];
 const pendingSegsByWorker = [];
@@ -58,19 +58,46 @@ function ensureWorkers(count = 2) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.target !== 'offscreen') return false;
     if (msg.type === 'INIT') {
-        desiredWorkerCount = Math.max(2, Math.min(MAX_WORKERS, Number(msg.workerCount) || 2));
-        const pool = ensureWorkers(desiredWorkerCount);
-        lastInitPayload = {
+        const nextWorkerCount = Math.max(1, Math.min(MAX_WORKERS, Number(msg.workerCount) || 2));
+        const nextInitPayload = {
             kind: 'INIT',
             videoId: msg.videoId || '',
             targetLang: msg.targetLang || 'es',
             spokenLang: msg.spokenLang || '',
-            asrEngine: msg.asrEngine || 'sherpa',
+            asrEngine: msg.asrEngine || 'turbo',
             aiAudioLang: msg.aiAudioLang || 'auto',
             manualForce: Boolean(msg.manualForce)
         };
-        currentInitSig = JSON.stringify(lastInitPayload);
-        currentModelKey = `${lastInitPayload.asrEngine}:${lastInitPayload.spokenLang || lastInitPayload.aiAudioLang}`;
+        const nextInitSig = JSON.stringify(nextInitPayload);
+        const nextModelKey = `${nextInitPayload.asrEngine}:${nextInitPayload.spokenLang || nextInitPayload.aiAudioLang}`;
+        const sameVideoUpgrade = Boolean(
+            lastInitPayload &&
+            nextInitPayload.videoId &&
+            lastInitPayload.videoId === nextInitPayload.videoId &&
+            currentInitSig === nextInitSig &&
+            currentModelKey === nextModelKey &&
+            nextWorkerCount > desiredWorkerCount
+        );
+
+        desiredWorkerCount = nextWorkerCount;
+        lastInitPayload = nextInitPayload;
+        currentInitSig = nextInitSig;
+        currentModelKey = nextModelKey;
+        const pool = ensureWorkers(desiredWorkerCount);
+
+        if (sameVideoUpgrade) {
+            if (warmedModelKeys.has(currentModelKey)) {
+                for (let i = 1; i < desiredWorkerCount && i < pool.length; i++) {
+                    if (workerInitSig[i] !== currentInitSig) {
+                        pool[i].postMessage(lastInitPayload);
+                        workerInitSig[i] = currentInitSig;
+                    }
+                }
+            }
+            sendResponse({ ok: true });
+            return true;
+        }
+
         for (let i = 0; i < pendingSegsByWorker.length; i++) {
             pendingSegsByWorker[i] = [];
         }

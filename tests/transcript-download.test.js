@@ -958,7 +958,7 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
         autoAudioAttemptsByVid: new Map(),
         cache: new Map(),
         aiSrtByVid: new Map([
-            ['aiCacheVid1:es:sherpa:auto', {
+            ['aiCacheVid1:es:turbo:auto', {
                 doneRanges: [{ start: 0, end: 115 }],
                 cues: [
                     { start: 0, end: 4, text: 'Primera línea cacheada.' },
@@ -973,7 +973,7 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
     assert.equal(cacheRes.filename, '2026-11-20 Video Cacheado Real (IA).txt');
     assert.match(cacheRes.text, /Primera línea cacheada\. Segunda línea cacheada\./);
 
-    // Part C: extractAiVideoTranscript batch parallel 5-min workers on a 12-minute (720s) uncached video
+    // Part C: extractAiVideoTranscript runs 2 torrent workers via VISIONOS sidx on an unplayed 12-minute (720s) video
     const { doc: docBatch, win: winBatch } = createMenuFakeDom({ pathname: '/watch', search: '?v=aiLong12Min', videoTitle: 'Reto 12 Minutos' });
     docBatch.documentElement.dataset.supratubeWhisperBridge = '1';
     const watchPlayer = docBatch.createElement('div');
@@ -986,15 +986,50 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
     });
     const vidEl = docBatch.createElement('video');
     vidEl.duration = 720;
+    vidEl.paused = true;
     watchPlayer.appendChild(vidEl);
     docBatch.body.appendChild(watchPlayer);
 
-    const mseSegs = [
-        { seq: 1, videoId: 'aiLong12Min', startSec: 0, endSec: 5, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) },
-        { seq: 2, videoId: 'aiLong12Min', startSec: 300, endSec: 305, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([3]) },
-        { seq: 3, videoId: 'aiLong12Min', startSec: 600, endSec: 605, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([4]) }
-    ];
-    winBatch.__supratubeAudioTap = { installed: true, getSegments: vid => (vid === 'aiLong12Min' ? mseSegs : []) };
+    // Empty __supratubeAudioTap (user never pressed Play) -> resolves VISIONOS sidx torrent fragments automatically
+    const hdr = new Uint8Array(100);
+    const dv = new DataView(hdr.buffer);
+    dv.setUint32(0, 32);
+    hdr.set([0x66, 0x74, 0x79, 0x70], 4); // ftyp
+    dv.setUint32(32, 68);
+    hdr.set([0x73, 0x69, 0x64, 0x78], 36); // sidx
+    dv.setUint32(44, 1);
+    dv.setUint32(48, 48000);
+    dv.setUint16(62, 3);
+    dv.setUint32(64, 100); dv.setUint32(68, 240000); // 0..5s
+    dv.setUint32(76, 100); dv.setUint32(80, 240000); // 5..10s
+    dv.setUint32(88, 100); dv.setUint32(92, 240000); // 10..15s
+    winBatch.__supratubeAudioTap = { installed: true, getSegments: () => [] };
+    winBatch.ytcfg = { get: k => (k === 'INNERTUBE_API_KEY' ? 'test_key' : (k === 'VISITOR_DATA' ? 'CgtBatchVisitor' : '')) };
+    winBatch.fetch = async url => {
+        const u = String(url);
+        if (u.includes('/youtubei/v1/player')) {
+            return {
+                ok: true,
+                text: async () => JSON.stringify({
+                    videoDetails: { videoId: 'aiLong12Min', lengthSeconds: '720' },
+                    streamingData: {
+                        adaptiveFormats: [{
+                            itag: 140,
+                            mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+                            bitrate: 128000,
+                            approxDurationMs: '720000',
+                            initRange: { start: '0', end: '31' },
+                            indexRange: { start: '32', end: '99' },
+                            url: 'https://rr2---sn.googlevideo.com/videoplayback?mime=audio%2Fmp4&id=aiLong12Min'
+                        }]
+                    }
+                })
+            };
+        }
+        if (u.includes('range=0-99')) return { ok: true, arrayBuffer: async () => hdr.buffer.slice(0) };
+        if (u.includes('range=')) return { ok: true, arrayBuffer: async () => new Uint8Array(100).fill(9).buffer };
+        return { ok: false, status: 404 };
+    };
     winBatch.AudioContext = class {
         async decodeAudioData() {
             return { numberOfChannels: 1, sampleRate: 16000, length: 16000 * 5, getChannelData: () => new Float32Array(16000 * 5) };
@@ -1025,9 +1060,9 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
                 seenWorkerIndices.push(d.workerIndex);
                 const longPad = ' hablando claro en la transcripcion completa de youtube para superar el bloque.';
                 const labelBySec = {
-                    0: 'Inicio minuto cero' + longPad.repeat(3),
-                    300: 'Mitad minuto cinco' + longPad.repeat(3),
-                    600: 'Final minuto diez' + longPad.repeat(3)
+                    0: 'Inicio fragmento cero' + longPad.repeat(3),
+                    5: 'Mitad fragmento uno' + longPad.repeat(3),
+                    10: 'Final fragmento dos' + longPad.repeat(3)
                 };
                 setTimeout(() => {
                     winBatch.dispatchEvent(new winBatch.CustomEvent('supratube-whisper-evt', {
@@ -1057,14 +1092,14 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
         onProgress: p => progressEvents.push(p)
     });
 
-    assert.equal(batchCmds.find(c => c.action === 'start')?.workerCount, 3);
-    assert.deepEqual([...new Set(seenWorkerIndices)].sort(), [0, 1, 2]);
+    assert.equal(batchCmds.find(c => c.action === 'start')?.workerCount, 2);
+    assert.deepEqual([...new Set(seenWorkerIndices)].sort(), [0, 1]);
     assert.equal(batchRes.fromCache, false);
-    assert.equal(batchRes.workerCount, 3);
-    assert.equal(batchRes.chunkCount, 3);
+    assert.equal(batchRes.workerCount, 2);
+    assert.equal(batchRes.chunkCount, 1);
     assert.equal(batchRes.filename, '2026-11-22 Reto 12 Minutos (IA).txt');
-    assert.match(batchRes.text, /0:00\nInicio minuto cero/);
-    assert.match(batchRes.text, /5:00\nMitad minuto cinco/);
-    assert.match(batchRes.text, /10:00\nFinal minuto diez/);
-    assert.ok(progressEvents.some(p => p.phase === 'transcribing' && p.workerCount === 3));
+    assert.match(batchRes.text, /0:00\nInicio fragmento cero/);
+    assert.match(batchRes.text, /Mitad fragmento uno/);
+    assert.match(batchRes.text, /Final fragmento dos/);
+    assert.ok(progressEvents.some(p => p.phase === 'transcribing' && p.workerCount === 2));
 });

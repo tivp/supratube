@@ -36,7 +36,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,
-    asrEngine: 'sherpa',
+    asrEngine: 'turbo',
     aiAudioLang: 'auto',
     aiSummary: true,
     transcriptDownload: true
@@ -1568,7 +1568,9 @@ function getFallbackCtrl(win) {
             watchdogTimer: null,
             cache: new Map(),
             aiSrtByVid: new Map(),
-            directAudioCache: null
+            directAudioCache: null,
+            torrentManifestCache: new Map(),
+            torrentManifestInflight: new Map()
         };
     }
     return host.__supratubeFallbackCtrl;
@@ -2741,7 +2743,9 @@ function showAiCornerBanner(player, doc, win, { langLabel, subLine = 'Haz clic e
 
 function resolveAsrEngineChoice(raw) {
     const clean = String(raw || '').trim().toLowerCase();
-    return (clean === 'whisper' || clean === 'turbo') ? clean : 'sherpa';
+    if (clean === 'parakeet') return 'parakeet';
+    if (clean === 'small' || clean === 'whisper') return 'small';
+    return 'turbo';
 }
 
 function readPreferredAsrEngine(doc) {
@@ -2752,7 +2756,7 @@ function readPreferredAsrEngine(doc) {
             return resolveAsrEngineChoice(parsed?.asrEngine);
         }
     } catch {}
-    return 'sherpa';
+    return 'turbo';
 }
 
 function readPreferredAiAudioLang(doc) {
@@ -3315,8 +3319,13 @@ function startManualAiCaptions({
     const initialMsg = video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.';
     const tap = win.__supratubeAudioTap;
     const hasBridge = doc?.documentElement?.dataset?.supratubeWhisperBridge === '1';
+    const canTorrent = Boolean(
+        typeof win?.fetch === 'function' &&
+        (typeof win?.AudioContext === 'function' || typeof win?.webkitAudioContext === 'function' || typeof win?.OfflineAudioContext === 'function')
+    );
+    const hasTap = Boolean(tap?.installed && typeof tap.getSegments === 'function');
     const srtKey = `${videoId}:${baseUser}:${engine}:${audioLang}`;
-    const ok = (hasBridge && tap?.installed && typeof tap.getSegments === 'function')
+    const ok = (hasBridge && (hasTap || canTorrent))
         ? startAiPretranscribeFallback({
             player,
             video,
@@ -3325,6 +3334,7 @@ function startManualAiCaptions({
             asrEngine: engine,
             aiAudioLang: audioLang,
             srtKey,
+            manualForce: true,
             doc,
             win,
             requestFn
@@ -4642,6 +4652,67 @@ function parseMp4TfdtSec(u8, timescale = 48000) {
     return found;
 }
 
+/** Parse DASH MP4 'sidx' SegmentIndexBox into torrent-addressable timed byte ranges. */
+function parseMp4SidxFragments(u8, sidxOffsetInFile = 0) {
+    const buf = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8 || 0);
+    if (buf.length < 28) return null;
+    let parsed = null;
+    stScanMp4Boxes(buf, 0, buf.length, (tag, bs, ps, pe) => {
+        if (tag !== 'sidx' || ps + 20 > pe) return false;
+        const ver = buf[ps];
+        let p = ps + 8; // skip version+flags (4) and reference_ID (4)
+        const timescale = stReadU32(buf, p);
+        p += 4;
+        if (!timescale) return true;
+        let earliestPts = 0;
+        let firstOffset = 0;
+        if (ver === 0) {
+            if (p + 8 > pe) return true;
+            earliestPts = stReadU32(buf, p);
+            firstOffset = stReadU32(buf, p + 4);
+            p += 8;
+        } else {
+            if (p + 16 > pe) return true;
+            earliestPts = stReadU32(buf, p) * 4294967296 + stReadU32(buf, p + 4);
+            firstOffset = stReadU32(buf, p + 8) * 4294967296 + stReadU32(buf, p + 12);
+            p += 16;
+        }
+        if (p + 4 > pe) return true;
+        p += 2; // reserved
+        const refCount = (buf[p] << 8) | buf[p + 1];
+        p += 2;
+
+        const boxSize = pe - bs;
+        let byteCursor = Number(sidxOffsetInFile) + bs + boxSize + firstOffset;
+        let timeCursor = earliestPts;
+        const fragments = [];
+        for (let i = 0; i < refCount && p + 12 <= pe; i++) {
+            const w0 = stReadU32(buf, p);
+            const dur = stReadU32(buf, p + 4);
+            p += 12;
+            const refType = (w0 >>> 31) & 1;
+            const refSize = w0 & 0x7fffffff;
+            if (refSize <= 0) continue;
+            if (refType === 0) {
+                const startSec = +(timeCursor / timescale).toFixed(3);
+                const endSec = +((timeCursor + dur) / timescale).toFixed(3);
+                fragments.push({
+                    index: fragments.length,
+                    startSec,
+                    endSec,
+                    byteStart: byteCursor,
+                    byteEnd: byteCursor + refSize - 1
+                });
+                timeCursor += dur;
+            }
+            byteCursor += refSize;
+        }
+        parsed = { timescale, refCount, fragments };
+        return true;
+    });
+    return parsed?.fragments?.length ? parsed : null;
+}
+
 function stSplitMp4InitAndMedia(u8) {
     if (!u8 || u8.length < 16) return null;
     let sawMoov = false;
@@ -4836,41 +4907,9 @@ function selectNextPretranscribeSegment(segments = [], doneRanges = [], currentT
     return aheadSeg || null;
 }
 
-const AI_CHUNK_SECONDS = 300;
-const MAX_AI_PARALLEL_WORKERS = 6;
+const MAX_AI_PARALLEL_WORKERS = 2;
 const MAX_DIRECT_AUDIO_BYTES = 65 * 1024 * 1024;
 const DIRECT_RANGE_BYTES = 1572864;
-
-/** Compute a parallel transcription plan: 2 workers up to 5 min, then one worker per 5-min thread up to 6. */
-function computeAiParallelPlan(durationSec = 0, { chunkSec = AI_CHUNK_SECONDS, maxWorkers = MAX_AI_PARALLEL_WORKERS } = {}) {
-    const dur = Math.max(0, Number(durationSec) || 0);
-    const step = Math.max(30, Number(chunkSec) || AI_CHUNK_SECONDS);
-    const cap = Math.max(1, Math.min(MAX_AI_PARALLEL_WORKERS, Number(maxWorkers) || MAX_AI_PARALLEL_WORKERS));
-    if (dur <= step) {
-        return {
-            durationSec: dur,
-            chunkSec: step,
-            isMultiChunk: false,
-            workerCount: 2,
-            chunks: dur > 0 ? [{ index: 0, startSec: 0, endSec: dur }] : []
-        };
-    }
-    const chunks = [];
-    for (let i = 0; i * step < dur; i++) {
-        const startSec = i * step;
-        const endSec = Math.min(dur, (i + 1) * step);
-        if (endSec - startSec > 0.05) {
-            chunks.push({ index: i, startSec, endSec });
-        }
-    }
-    return {
-        durationSec: dur,
-        chunkSec: step,
-        isMultiChunk: chunks.length > 1,
-        workerCount: Math.max(2, Math.min(cap, chunks.length)),
-        chunks
-    };
-}
 
 /** Resolve active video duration in seconds from DOM <video>, player API, or playerResponse metadata. */
 function resolveVideoDurationSec(player, video, win) {
@@ -4915,7 +4954,7 @@ function computeCoveredSeconds(doneRanges = [], durationSec = 0) {
     return +total.toFixed(3);
 }
 
-/** Pick the best direct byte-range audio adaptiveFormat (skipping SABR/UMP) for fast prefetch. */
+/** Pick the best direct byte-range audio adaptiveFormat (preferring sidx-indexed MP4 & compact bitrates). */
 function selectBestDirectAudioFormat(adaptiveFormats = [], preferredAudioLang = '') {
     if (!Array.isArray(adaptiveFormats) || !adaptiveFormats.length) return null;
     const pref = normalizeBaseLang(preferredAudioLang);
@@ -4928,11 +4967,22 @@ function selectBestDirectAudioFormat(adaptiveFormats = [], preferredAudioLang = 
         if (!/^audio\//i.test(mime) || !/^https?:\/\//i.test(url)) continue;
         if (/[?&](?:sabr|ump)=1\b/i.test(url)) continue;
         let score = 0;
-        const trLang = extractLangFromAudioTrackId(f?.audioTrack?.id || '');
+        const trackId = f?.audioTrack?.id || '';
+        const trLang = extractLangFromAudioTrackId(trackId);
         if (pref && trLang === pref) score += 1000;
         if (f?.audioTrack?.audioIsDefault) score += 500;
+        if (!isDubbedAutoAudioTrackId(trackId)) score += 50;
+        const hasSidx = /audio\/mp4/i.test(mime) &&
+            f?.initRange?.end != null &&
+            f?.indexRange?.start != null &&
+            f?.indexRange?.end != null;
+        if (hasSidx) score += 200;
         if (/audio\/mp4/i.test(mime)) score += 120;
         else if (/audio\/webm/i.test(mime)) score += 100;
+        const itag = Number(f?.itag) || 0;
+        if (itag === 139) score += 40;
+        else if (itag === 140) score += 30;
+        else if (itag === 599) score += 20;
         const br = Number(f?.bitrate) || 0;
         if (br >= 40000 && br <= 160000) score += 80;
         else if (br > 0 && br < 256000) score += 40;
@@ -4944,18 +4994,17 @@ function selectBestDirectAudioFormat(adaptiveFormats = [], preferredAudioLang = 
     return best;
 }
 
-/** Split mono 16kHz Int16Array audio into 10s transcription windows tagged with 5-minute thread chunkIndex. */
+/** Split mono 16kHz Int16Array audio into sequential 10s transcription windows with 0.8s overlap. */
 function buildChunkedWindowsFromPcm16(
     pcm16,
     durationSec = 0,
-    { chunkSec = AI_CHUNK_SECONDS, winSec = 10, overlapSec = 0.8, sampleRate = 16000 } = {}
+    { winSec = 10, overlapSec = 0.8, sampleRate = 16000 } = {}
 ) {
     if (!pcm16 || pcm16.length < 256) return [];
     const sr = Math.max(8000, Number(sampleRate) || 16000);
     const totalDur = Math.max(0, Number(durationSec) || (pcm16.length / sr));
     if (totalDur <= 0.05) return [];
     const step = Math.max(2, Number(winSec) || 10);
-    const chunk = Math.max(30, Number(chunkSec) || AI_CHUNK_SECONDS);
     const ov = Math.max(0, Number(overlapSec) || 0);
     const windows = [];
     let seq = 0;
@@ -4968,7 +5017,6 @@ function buildChunkedWindowsFromPcm16(
         if (eOff - sOff >= 256) {
             windows.push({
                 seq: ++seq,
-                chunkIndex: Math.floor(cursor / chunk),
                 startSec: +cursor.toFixed(3),
                 endSec: +vEnd.toFixed(3),
                 validStartSec: +cursor.toFixed(3),
@@ -4984,20 +5032,17 @@ function buildChunkedWindowsFromPcm16(
     return windows;
 }
 
-/** Partition uncovered audio segments into 5-minute parallel worker threads (or 2 halves when <= 5 min). */
+/** Partition uncovered audio/torrent segments across 2 background workers (playhead/first-half + second-half). */
 function partitionSegmentsForParallelWorkers(segments = [], doneRanges = [], currentTimeSec = 0, inflightSeqs = new Set(), opts = {}) {
     const workerCount = Math.max(1, Math.min(MAX_AI_PARALLEL_WORKERS, Number(opts?.workerCount) || 2));
-    const chunkSec = Math.max(30, Number(opts?.chunkSec) || AI_CHUNK_SECONDS);
     const includePast = Boolean(opts?.includePast);
-    const durationHint = Math.max(0, Number(opts?.durationSec) || 0);
 
     const emptyResult = () => ({
         worker0Next: null,
         worker1Next: null,
         workerNexts: new Array(workerCount).fill(null),
         firstHalf: [],
-        secondHalf: [],
-        buckets: {}
+        secondHalf: []
     });
 
     if (!Array.isArray(segments) || !segments.length) return emptyResult();
@@ -5021,84 +5066,7 @@ function partitionSegmentsForParallelWorkers(segments = [], doneRanges = [], cur
     const mid = Math.ceil(pending.length / 2);
     const firstHalf = pending.slice(0, mid);
     const secondHalf = pending.slice(mid);
-    const maxEnd = pending.reduce((m, s) => Math.max(m, Number(s.endSec) || 0), 0);
-    const effectiveDur = Math.max(durationHint, maxEnd);
     const freeAll = pending.filter(s => !isBusy(s));
-
-    if (effectiveDur > chunkSec) {
-        const buckets = new Map();
-        const bucketsObj = {};
-        for (let i = 0; i < pending.length; i++) {
-            const seg = pending[i];
-            const bIdx = Math.floor(Math.max(0, Number(seg.startSec) || 0) / chunkSec);
-            if (!buckets.has(bIdx)) {
-                buckets.set(bIdx, []);
-                bucketsObj[bIdx] = buckets.get(bIdx);
-            }
-            buckets.get(bIdx).push(seg);
-        }
-
-        const curBucket = Math.floor(Math.max(0, cur) / chunkSec);
-        const allKeys = Array.from(buckets.keys()).sort((a, b) => a - b);
-        const orderedKeys = [
-            ...allKeys.filter(k => k >= curBucket),
-            ...allKeys.filter(k => k < curBucket)
-        ];
-
-        const headKey = orderedKeys[0];
-        const workerNexts = new Array(workerCount).fill(null);
-        const pickedSeqs = new Set();
-        const assignedBuckets = new Set();
-        const canPick = seg => seg && !isBusy(seg) && (seg.seq == null || !pickedSeqs.has(seg.seq));
-        const markPicked = seg => {
-            if (seg?.seq != null) pickedSeqs.add(seg.seq);
-            return seg;
-        };
-
-        for (let w = 0; w < workerCount && w < orderedKeys.length; w++) {
-            const bk = orderedKeys[w];
-            const list = buckets.get(bk) || [];
-            const cand = (w === 0 && !includePast && bk === headKey)
-                ? (list.find(s => canPick(s) && s.startSec <= cur + 0.35 && s.endSec > cur) || list.find(canPick))
-                : list.find(canPick);
-            if (cand) {
-                workerNexts[w] = markPicked(cand);
-                assignedBuckets.add(bk);
-            }
-        }
-
-        for (let w = 0; w < workerCount; w++) {
-            if (workerNexts[w]) continue;
-            let picked = null;
-            for (const bk of orderedKeys) {
-                if (assignedBuckets.has(bk)) continue;
-                const cand = (buckets.get(bk) || []).find(canPick);
-                if (cand) {
-                    picked = markPicked(cand);
-                    assignedBuckets.add(bk);
-                    break;
-                }
-            }
-            if (!picked) {
-                const byLoad = orderedKeys
-                    .map(bk => ({ bk, free: (buckets.get(bk) || []).filter(canPick) }))
-                    .filter(x => x.free.length > 0)
-                    .sort((a, b) => b.free.length - a.free.length);
-                if (byLoad.length) picked = markPicked(byLoad[0].free[0]);
-            }
-            workerNexts[w] = picked || null;
-        }
-
-        return {
-            worker0Next: workerNexts[0] || null,
-            worker1Next: workerNexts[1] || null,
-            workerNexts,
-            firstHalf,
-            secondHalf,
-            buckets: bucketsObj
-        };
-    }
-
     const freeFirst = firstHalf.filter(s => !isBusy(s));
     const freeSecond = secondHalf.filter(s => !isBusy(s));
     const worker0Next = freeAll.find(s => s.startSec <= cur + 0.35 && s.endSec > cur) || freeFirst[0] || freeAll[0] || null;
@@ -5109,14 +5077,8 @@ function partitionSegmentsForParallelWorkers(segments = [], doneRanges = [], cur
     const workerNexts = new Array(workerCount).fill(null);
     workerNexts[0] = worker0Next;
     if (workerCount > 1) workerNexts[1] = worker1Next;
-    const pickedSeqs = new Set([worker0Next?.seq, worker1Next?.seq].filter(v => v != null));
-    for (let w = 2; w < workerCount; w++) {
-        const extra = freeAll.find(s => s.seq == null || !pickedSeqs.has(s.seq)) || null;
-        workerNexts[w] = extra;
-        if (extra?.seq != null) pickedSeqs.add(extra.seq);
-    }
 
-    return { worker0Next, worker1Next, workerNexts, firstHalf, secondHalf, buckets: {} };
+    return { worker0Next, worker1Next, workerNexts, firstHalf, secondHalf };
 }
 
 /** Format seconds into standard SubRip timestamp HH:MM:SS,mmm. */
@@ -5364,11 +5326,12 @@ function installAudioBufferTap(win = typeof window !== 'undefined' ? window : nu
 }
 
 async function decodeMediaSegmentTo16kPcm(seg, ctxHolder, win) {
-    const Ctx = win?.AudioContext || win?.webkitAudioContext || win?.OfflineAudioContext;
+    const OfflineCtx = win?.OfflineAudioContext;
+    const Ctx = OfflineCtx || win?.AudioContext || win?.webkitAudioContext;
     if (typeof Ctx !== 'function') throw new Error('no AudioContext');
     if (!ctxHolder.ctx || ctxHolder.ctx.state === 'closed') {
-        ctxHolder.ctx = Ctx === win?.OfflineAudioContext
-            ? new Ctx(1, 16000, 16000)
+        ctxHolder.ctx = Ctx === OfflineCtx
+            ? new OfflineCtx(1, 16000, 16000)
             : new Ctx();
     }
     const initU8 = seg.initSeg instanceof Uint8Array ? seg.initSeg : new Uint8Array(seg.initSeg);
@@ -5478,8 +5441,131 @@ function isValidAudioContainerBytes(u8) {
     return tag === 'ftyp' || tag === 'styp' || tag === 'moov' || tag === 'sidx';
 }
 
-async function resolveDirectAudioUrl({ videoId, player, doc, win, requestFn = gmRequest } = {}) {
-    if (!videoId) return null;
+async function materializeSegmentTo16kPcm(seg, ctxHolder, win, requestFn = gmRequest) {
+    if (seg?.isTorrentFragment) {
+        const fragBytes = await fetchTorrentRangeBytes(seg.url, seg.byteStart, seg.byteEnd, win, requestFn);
+        if (!fragBytes || fragBytes.byteLength < 32) {
+            throw new Error('Fragmento de audio torrent vacío');
+        }
+        return decodeMediaSegmentTo16kPcm({
+            initSeg: seg.initSeg,
+            bytes: fragBytes,
+            mimeType: seg.mimeType
+        }, ctxHolder, win);
+    }
+    return decodeMediaSegmentTo16kPcm(seg, ctxHolder, win);
+}
+
+async function resolveVisitorData(player, win, requestFn = gmRequest) {
+    const direct =
+        win?.ytcfg?.get?.('VISITOR_DATA') ||
+        win?.ytcfg?.get?.('INNERTUBE_CONTEXT')?.client?.visitorData ||
+        player?.getPlayerResponse?.()?.responseContext?.visitorData ||
+        win?.ytInitialPlayerResponse?.responseContext?.visitorData ||
+        '';
+    if (direct && typeof direct === 'string') return direct;
+    try {
+        const origin = win?.location?.origin || 'https://www.youtube.com';
+        if (typeof win?.fetch === 'function') {
+            const resp = await win.fetch(`${origin}/sw.js_data`, { credentials: 'include' });
+            if (resp?.ok) {
+                const txt = await resp.text();
+                const m = txt.match(/["'](Cg[A-Za-z0-9_-]{10,})["']/);
+                if (m?.[1]) return m[1];
+            }
+        }
+    } catch {}
+    return '';
+}
+
+async function fetchTorrentRangeBytes(url, byteStart, byteEnd, win, requestFn = gmRequest) {
+    const clean = stripRangeParams(url);
+    const hasRange = byteStart != null && byteEnd != null && byteEnd >= byteStart;
+    const rangeUrl = hasRange ? `${clean}${clean.includes('?') ? '&' : '?'}range=${byteStart}-${byteEnd}` : clean;
+    const canBridgeProxy = typeof requestFn === 'function' && (typeof GM_xmlhttpRequest === 'function' || requestFn !== gmRequest);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+        if (typeof win?.fetch === 'function') {
+            try {
+                const resp = await win.fetch(rangeUrl, { credentials: 'omit' });
+                if (resp?.ok) {
+                    const ab = await resp.arrayBuffer();
+                    const u8 = new Uint8Array(ab);
+                    if (u8.byteLength > 0) return u8;
+                }
+            } catch {}
+        }
+        if (canBridgeProxy) {
+            try {
+                const res = await requestFn(rangeUrl, { method: 'GET', responseType: 'base64', anonymous: true, timeout: 15000 });
+                if (res?.status >= 200 && res?.status < 300) {
+                    if (res.base64) {
+                        const u8 = decodeBase64ToBytes(res.base64);
+                        if (u8.byteLength > 0) return u8;
+                    }
+                    if (res.buffer instanceof ArrayBuffer && res.buffer.byteLength > 0) {
+                        return new Uint8Array(res.buffer);
+                    }
+                }
+            } catch {}
+        }
+    }
+    throw new Error('No se pudo descargar fragmento de audio');
+}
+
+async function fetchPlayerAdaptiveFormatsForClient({ videoId, clientCfg, apiKey, visitorData, origin, win, requestFn, canBridgeProxy }) {
+    const keyPart = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+    const endpoint = `${origin}/youtubei/v1/player?prettyPrint=false${keyPart}`;
+    const headers = {
+        'Content-Type': 'application/json',
+        'X-YouTube-Client-Name': String(clientCfg.id),
+        'X-YouTube-Client-Version': String(clientCfg.context.clientVersion)
+    };
+    if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
+    const body = JSON.stringify({
+        context: {
+            client: {
+                ...clientCfg.context,
+                ...(visitorData ? { visitorData } : {})
+            }
+        },
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true
+    });
+
+    let data = null;
+    if (typeof win?.fetch === 'function') {
+        try {
+            const resp = await win.fetch(endpoint, { method: 'POST', credentials: 'omit', headers, body });
+            if (resp?.ok) data = JSON.parse(await resp.text());
+        } catch {}
+    }
+    if (!data && canBridgeProxy) {
+        try {
+            const res = await requestFn(endpoint, { method: 'POST', headers, body, anonymous: true, timeout: 7000 });
+            if (res?.status === 200 && res.text) data = JSON.parse(res.text);
+        } catch {}
+    }
+    return data;
+}
+
+/** Resolve and cache a BitTorrent-style MP4 sidx fragment manifest (via VISIONOS Innertube) before video playback starts. */
+async function resolveTorrentAudioManifest({
+    videoId,
+    player,
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    requestFn = gmRequest
+} = {}) {
+    const canBridgeProxy = typeof requestFn === 'function' && (typeof GM_xmlhttpRequest === 'function' || requestFn !== gmRequest);
+    const hasNetwork = typeof win?.fetch === 'function' || canBridgeProxy;
+    if (!videoId || !hasNetwork) return null;
+
+    const ctrl = getFallbackCtrl(win);
+    if (!ctrl.torrentManifestCache) ctrl.torrentManifestCache = new Map();
+    if (!ctrl.torrentManifestInflight) ctrl.torrentManifestInflight = new Map();
+
     const prefAudio = readPreferredAiAudioLang(doc);
     const activeAudio = prefAudio && prefAudio !== 'auto'
         ? prefAudio
@@ -5488,122 +5574,218 @@ async function resolveDirectAudioUrl({ videoId, player, doc, win, requestFn = gm
             availableAudioTracks: player?.getAvailableAudioTracks?.(),
             playerResponse: player?.getPlayerResponse?.()
         });
+    const cacheKey = `${videoId}:${activeAudio || 'default'}`;
 
-    const prSources = [player?.getPlayerResponse?.(), win?.ytInitialPlayerResponse];
-    for (let i = 0; i < prSources.length; i++) {
-        const pr = prSources[i];
-        if (!pr || (pr.videoDetails?.videoId && pr.videoDetails.videoId !== videoId)) continue;
-        const fmt = selectBestDirectAudioFormat(pr.streamingData?.adaptiveFormats, activeAudio);
-        if (fmt?.url) {
-            return {
-                url: stripRangeParams(fmt.url),
-                contentLength: Number(fmt.contentLength) || Number(fmt.url.match(/[?&]clen=(\d+)/)?.[1]) || 0,
-                durationSec: Number(fmt.approxDurationMs) ? Number(fmt.approxDurationMs) / 1000 : (Number(pr.videoDetails?.lengthSeconds) || 0),
-                mimeType: String(fmt.mimeType || '')
-            };
-        }
+    const cached = ctrl.torrentManifestCache.get(cacheKey);
+    if (cached && (Date.now() - cached.createdAt < 10 * 60 * 1000)) {
+        return cached;
+    }
+    if (ctrl.torrentManifestInflight.has(cacheKey)) {
+        return ctrl.torrentManifestInflight.get(cacheKey);
     }
 
-    try {
-        const entries = win?.performance?.getEntriesByType?.('resource') || [];
-        for (let i = entries.length - 1; i >= 0; i--) {
-            const rawName = String(entries[i]?.name || '');
-            if (!/googlevideo\.com\/videoplayback\b/i.test(rawName)) continue;
-            if (/[?&](?:sabr|ump)=1\b/i.test(rawName)) continue;
-            let decoded = rawName;
-            try { decoded = decodeURIComponent(rawName); } catch {}
-            if (!/[?&]mime=audio\//i.test(decoded)) continue;
-            const u = new URL(rawName);
-            const clen = Number(u.searchParams.get('clen') || 0);
-            const dur = Number(u.searchParams.get('dur') || 0);
-            return {
-                url: stripRangeParams(rawName),
-                contentLength: clen,
-                durationSec: dur,
-                mimeType: u.searchParams.get('mime') || 'audio/mp4'
-            };
-        }
-    } catch {}
+    const work = (async () => {
+        const tryBuildManifestFromFormats = async (adaptiveFormats, prDurSec, clientTag) => {
+            const fmt = selectBestDirectAudioFormat(adaptiveFormats, activeAudio);
+            if (!fmt?.url) return null;
+            const cleanUrl = stripRangeParams(fmt.url);
+            const contentLength = Number(fmt.contentLength) || Number(cleanUrl.match(/[?&]clen=(\d+)/)?.[1]) || 0;
+            const durSec = Number(fmt.approxDurationMs)
+                ? Number(fmt.approxDurationMs) / 1000
+                : (Number(prDurSec) || 0);
 
-    const cfg = win?.ytcfg;
-    const apiKey = cfg?.get?.('INNERTUBE_API_KEY') || '';
-    const origin = win?.location?.origin || 'https://www.youtube.com';
-    const keyPart = apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
-    const playerEndpoint = `${origin}/youtubei/v1/player?prettyPrint=false${keyPart}`;
-    const mobileClients = [
-        {
-            name: 'ANDROID',
-            id: '3',
-            context: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, osName: 'Android', osVersion: '14', hl: 'es', gl: 'ES' }
-        },
-        {
-            name: 'IOS',
-            id: '5',
-            context: { clientName: 'IOS', clientVersion: '20.10.4', deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '17.5.1.21F90', hl: 'es', gl: 'ES' }
-        }
-    ];
-    for (let i = 0; i < mobileClients.length; i++) {
-        const cli = mobileClients[i];
-        try {
-            const headers = {
-                'Content-Type': 'application/json',
-                'X-YouTube-Client-Name': cli.id,
-                'X-YouTube-Client-Version': cli.context.clientVersion
-            };
-            const body = JSON.stringify({ context: { client: cli.context }, videoId, contentCheckOk: true, racyCheckOk: true });
-            let data = null;
-            if (typeof win?.fetch === 'function') {
-                const resp = await win.fetch(playerEndpoint, { method: 'POST', credentials: 'omit', headers, body });
-                if (resp?.ok) data = JSON.parse(await resp.text());
-            } else if (typeof requestFn === 'function') {
-                const res = await requestFn(playerEndpoint, { method: 'POST', headers, body, anonymous: true, timeout: 6000 });
-                if (res?.status === 200 && res.text) data = JSON.parse(res.text);
+            const hasSidxBounds = /audio\/mp4/i.test(String(fmt.mimeType || '')) &&
+                fmt.initRange?.end != null &&
+                fmt.indexRange?.start != null &&
+                fmt.indexRange?.end != null;
+            if (hasSidxBounds) {
+                const initEnd = Number(fmt.initRange.end);
+                const idxStart = Number(fmt.indexRange.start);
+                const idxEnd = Number(fmt.indexRange.end);
+                if (idxEnd > idxStart && initEnd >= 24) {
+                    try {
+                        const hdrU8 = await fetchTorrentRangeBytes(cleanUrl, 0, Math.max(initEnd, idxEnd), win, requestFn);
+                        if (hdrU8.byteLength >= Math.max(initEnd, idxEnd) + 1) {
+                            const initSeg = hdrU8.slice(0, initEnd + 1);
+                            const sidx = parseMp4SidxFragments(hdrU8.subarray(idxStart), idxStart);
+                            if (isValidAudioContainerBytes(initSeg) && sidx?.fragments?.length) {
+                                const fragments = sidx.fragments.map((f, i) => ({
+                                    seq: 100000 + i + 1,
+                                    index: i,
+                                    videoId,
+                                    isTorrentFragment: true,
+                                    url: cleanUrl,
+                                    initSeg,
+                                    mimeType: String(fmt.mimeType || 'audio/mp4'),
+                                    startSec: f.startSec,
+                                    endSec: f.endSec,
+                                    byteStart: f.byteStart,
+                                    byteEnd: f.byteEnd
+                                }));
+                                const lastFrag = fragments[fragments.length - 1];
+                                if (
+                                    clientTag !== 'VISIONOS' &&
+                                    clientTag !== 'PLAYER_RESPONSE' &&
+                                    lastFrag?.byteEnd > 262143
+                                ) {
+                                    // ANDROID/IOS require GVS PO Token above 256 KB unless a tiny late-byte probe succeeds.
+                                    await fetchTorrentRangeBytes(
+                                        cleanUrl,
+                                        lastFrag.byteStart,
+                                        Math.min(lastFrag.byteStart + 63, lastFrag.byteEnd),
+                                        win,
+                                        requestFn
+                                    );
+                                }
+                                const lastEnd = lastFrag?.endSec || 0;
+                                return {
+                                    videoId,
+                                    mode: 'sidx',
+                                    client: clientTag,
+                                    url: cleanUrl,
+                                    mimeType: String(fmt.mimeType || 'audio/mp4'),
+                                    itag: fmt.itag,
+                                    contentLength,
+                                    durationSec: Math.max(durSec, lastEnd),
+                                    initSeg,
+                                    fragments,
+                                    createdAt: Date.now()
+                                };
+                            }
+                        }
+                    } catch {}
+                }
             }
-            const fmt = selectBestDirectAudioFormat(data?.streamingData?.adaptiveFormats, activeAudio);
-            if (fmt?.url) {
+
+            if (contentLength > 0 && contentLength <= MAX_DIRECT_AUDIO_BYTES && clientTag === 'VISIONOS') {
                 return {
-                    url: stripRangeParams(fmt.url),
-                    contentLength: Number(fmt.contentLength) || Number(fmt.url.match(/[?&]clen=(\d+)/)?.[1]) || 0,
-                    durationSec: Number(fmt.approxDurationMs) ? Number(fmt.approxDurationMs) / 1000 : (Number(data?.videoDetails?.lengthSeconds) || 0),
-                    mimeType: String(fmt.mimeType || '')
+                    videoId,
+                    mode: 'direct',
+                    client: clientTag,
+                    url: cleanUrl,
+                    mimeType: String(fmt.mimeType || 'audio/mp4'),
+                    itag: fmt.itag,
+                    contentLength,
+                    durationSec: durSec,
+                    createdAt: Date.now()
                 };
             }
-        } catch {}
-    }
-    return null;
+            return null;
+        };
+
+        // Layer 1: Check existing playerResponse direct formats
+        const prSources = [player?.getPlayerResponse?.(), win?.ytInitialPlayerResponse];
+        for (let i = 0; i < prSources.length; i++) {
+            const pr = prSources[i];
+            if (!pr || (pr.videoDetails?.videoId && pr.videoDetails.videoId !== videoId)) continue;
+            const res = await tryBuildManifestFromFormats(pr.streamingData?.adaptiveFormats, pr.videoDetails?.lengthSeconds, 'PLAYER_RESPONSE');
+            if (res?.mode === 'sidx') {
+                setBoundedCache(ctrl.torrentManifestCache, cacheKey, res, 10);
+                return res;
+            }
+        }
+
+        // Layer 2: VISIONOS Innertube (no PO Token required, CORS-friendly, full MP4 sidx fragments) + fallbacks
+        const cfg = win?.ytcfg;
+        const apiKey = cfg?.get?.('INNERTUBE_API_KEY') || '';
+        const visitorData = await resolveVisitorData(player, win, requestFn);
+        const origin = win?.location?.origin || 'https://www.youtube.com';
+
+        const torrentClients = [
+            {
+                id: '101',
+                tag: 'VISIONOS',
+                context: {
+                    clientName: 'VISIONOS',
+                    clientVersion: '1.02',
+                    deviceMake: 'Apple',
+                    deviceModel: 'RealityDevice17,1',
+                    hl: 'es',
+                    osName: 'visionOS',
+                    osVersion: '26.5.23O471'
+                }
+            },
+            {
+                id: '3',
+                tag: 'ANDROID',
+                context: {
+                    clientName: 'ANDROID',
+                    clientVersion: '20.10.38',
+                    androidSdkVersion: 34,
+                    osName: 'Android',
+                    osVersion: '14',
+                    hl: 'es',
+                    gl: 'ES'
+                }
+            },
+            {
+                id: '5',
+                tag: 'IOS',
+                context: {
+                    clientName: 'IOS',
+                    clientVersion: '20.10.4',
+                    deviceMake: 'Apple',
+                    deviceModel: 'iPhone16,2',
+                    osName: 'iPhone',
+                    osVersion: '17.5.1.21F90',
+                    hl: 'es',
+                    gl: 'ES'
+                }
+            }
+        ];
+
+        for (let i = 0; i < torrentClients.length; i++) {
+            const cli = torrentClients[i];
+            const data = await fetchPlayerAdaptiveFormatsForClient({
+                videoId,
+                clientCfg: cli,
+                apiKey,
+                visitorData,
+                origin,
+                win,
+                requestFn,
+                canBridgeProxy
+            });
+            const res = await tryBuildManifestFromFormats(data?.streamingData?.adaptiveFormats, data?.videoDetails?.lengthSeconds, cli.tag);
+            if (res?.mode === 'sidx') {
+                setBoundedCache(ctrl.torrentManifestCache, cacheKey, res, 10);
+                return res;
+            }
+            if (res?.mode === 'direct') {
+                const pcmRes = await fetchDirectAudioPcm16FromUrl(res, { videoId, win, requestFn });
+                if (pcmRes?.pcm16?.length >= 256) {
+                    const windows = buildChunkedWindowsFromPcm16(pcmRes.pcm16, pcmRes.durationSec || res.durationSec);
+                    if (windows.length) {
+                        const wrapped = { ...res, mode: 'pcm16', durationSec: pcmRes.durationSec || res.durationSec, windows };
+                        setBoundedCache(ctrl.torrentManifestCache, cacheKey, wrapped, 10);
+                        return wrapped;
+                    }
+                }
+            }
+        }
+        return null;
+    })().finally(() => {
+        ctrl.torrentManifestInflight.delete(cacheKey);
+    });
+
+    ctrl.torrentManifestInflight.set(cacheKey, work);
+    return work;
 }
 
-async function fetchDirectAudioPcm16({ videoId, player, doc, win, requestFn = gmRequest, onProgress = null } = {}) {
-    if (!videoId) return null;
+/** Fire-and-forget pre-warming of the lightweight 3 KB sidx torrent fragment index when opening a video. */
+function prefetchTorrentAudioIndex({ videoId, player, doc, win, requestFn = gmRequest } = {}) {
+    if (!videoId || typeof win?.fetch !== 'function') return null;
+    return resolveTorrentAudioManifest({ videoId, player, doc, win, requestFn }).catch(() => null);
+}
+
+async function fetchDirectAudioPcm16FromUrl(info, { videoId, win, requestFn = gmRequest, onProgress = null } = {}) {
     const ctrl = getFallbackCtrl(win);
     if (ctrl.directAudioCache?.videoId === videoId && ctrl.directAudioCache.pcm16?.length >= 256) {
         return { pcm16: ctrl.directAudioCache.pcm16, durationSec: ctrl.directAudioCache.durationSec };
     }
-    const Ctx = win?.AudioContext || win?.webkitAudioContext || win?.OfflineAudioContext;
-    if (typeof Ctx !== 'function') return null;
-
-    const info = await resolveDirectAudioUrl({ videoId, player, doc, win, requestFn }).catch(() => null);
-    if (!info?.url || (info.contentLength > 0 && info.contentLength > MAX_DIRECT_AUDIO_BYTES)) return null;
-
-    const fetchRangeBytes = async rangeUrl => {
-        if (typeof win?.fetch === 'function') {
-            try {
-                const resp = await win.fetch(rangeUrl, { credentials: 'omit' });
-                if (resp?.ok) {
-                    const ab = await resp.arrayBuffer();
-                    return new Uint8Array(ab);
-                }
-            } catch {}
-        }
-        if (typeof requestFn === 'function') {
-            const res = await requestFn(rangeUrl, { method: 'GET', responseType: 'base64', anonymous: true, timeout: 15000 });
-            if (res?.status >= 200 && res?.status < 300) {
-                if (res.base64) return decodeBase64ToBytes(res.base64);
-                if (res.buffer instanceof ArrayBuffer) return new Uint8Array(res.buffer);
-            }
-        }
-        throw new Error('No se pudo descargar rango de audio');
-    };
+    const OfflineCtx = win?.OfflineAudioContext;
+    const Ctx = OfflineCtx || win?.AudioContext || win?.webkitAudioContext;
+    if (typeof Ctx !== 'function' || !info?.url) return null;
 
     try {
         let fullBytes = null;
@@ -5611,8 +5793,7 @@ async function fetchDirectAudioPcm16({ videoId, player, doc, win, requestFn = gm
             const tasks = [];
             for (let s = 0; s < info.contentLength; s += DIRECT_RANGE_BYTES) {
                 const e = Math.min(info.contentLength - 1, s + DIRECT_RANGE_BYTES - 1);
-                const sep = info.url.includes('?') ? '&' : '?';
-                tasks.push({ index: tasks.length, url: `${info.url}${sep}range=${s}-${e}` });
+                tasks.push({ index: tasks.length, start: s, end: e });
             }
             const parts = new Array(tasks.length);
             let doneCount = 0;
@@ -5620,7 +5801,7 @@ async function fetchDirectAudioPcm16({ videoId, player, doc, win, requestFn = gm
             const runWorker = async () => {
                 while (cursor < tasks.length) {
                     const t = tasks[cursor++];
-                    parts[t.index] = await fetchRangeBytes(t.url);
+                    parts[t.index] = await fetchTorrentRangeBytes(info.url, t.start, t.end, win, requestFn);
                     doneCount++;
                     onProgress?.({ phase: 'downloading', pct: Math.min(99, Math.round((doneCount / tasks.length) * 100)) });
                 }
@@ -5635,11 +5816,11 @@ async function fetchDirectAudioPcm16({ videoId, player, doc, win, requestFn = gm
                 off += parts[i].byteLength;
             }
         } else {
-            fullBytes = await fetchRangeBytes(info.url);
+            fullBytes = await fetchTorrentRangeBytes(info.url, null, null, win, requestFn);
         }
 
         if (!isValidAudioContainerBytes(fullBytes)) return null;
-        const ctx = Ctx === win?.OfflineAudioContext ? new Ctx(1, 16000, 16000) : new Ctx();
+        const ctx = Ctx === OfflineCtx ? new OfflineCtx(1, 16000, 16000) : new Ctx();
         let audioBuf;
         try {
             const ab = fullBytes.slice().buffer;
@@ -5679,6 +5860,7 @@ function startAiPretranscribeFallback({
     asrEngine = '',
     aiAudioLang = '',
     srtKey,
+    manualForce = true,
     doc,
     win,
     requestFn = gmRequest
@@ -5702,7 +5884,7 @@ function startAiPretranscribeFallback({
     }
 
     const wantBase = normalizeBaseLang(userLang) || 'es';
-    const effectiveTargetLang = `-${wantBase}`;
+    const effectiveTargetLang = manualForce ? `-${wantBase}` : wantBase;
     const prefAudioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
     const spokenLang = inferVideoSpokenLang(player, doc, win, '', prefAudioLang);
     const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
@@ -5716,7 +5898,7 @@ function startAiPretranscribeFallback({
 
     ctrl.activeVid = videoId;
     ctrl.whisperVid = videoId;
-    ctrl.whisperManualForce = true;
+    ctrl.whisperManualForce = Boolean(manualForce);
     ctrl.manualOverlayActive = true;
     ctrl.forceOverlay = true;
     ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
@@ -5727,19 +5909,23 @@ function startAiPretranscribeFallback({
     syncAiSubtitleButtonState(doc, win);
     startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks: () => track.cues });
 
-    const durationSec = resolveVideoDurationSec(player, video, win);
-    const plan = computeAiParallelPlan(durationSec);
+    let effectiveDurationSec = resolveVideoDurationSec(player, video, win);
+    const workerCount = 2;
     const cornerLangLabel = formatAiCornerLangLabel(wantBase);
-    const WORKER_COUNT = plan.workerCount;
     let stopped = false;
     let bridgeReady = false;
     let modelReady = track.cues.length > 0;
-    let directWindows = null;
-    const pumpingByWorker = Array.from({ length: WORKER_COUNT }, () => false);
-    const inflightByWorker = Array.from({ length: WORKER_COUNT }, () => null);
-    const pendingSubWindowsByWorker = Array.from({ length: WORKER_COUNT }, () => []);
+    let torrentSegments = null;
+    const canTorrentDecode = Boolean(
+        (typeof win?.fetch === 'function' || typeof GM_xmlhttpRequest === 'function' || requestFn !== gmRequest) &&
+        (typeof win?.AudioContext === 'function' || typeof win?.webkitAudioContext === 'function' || typeof win?.OfflineAudioContext === 'function')
+    );
+    let torrentPending = canTorrentDecode;
+    const pumpingByWorker = Array.from({ length: workerCount }, () => false);
+    const inflightByWorker = Array.from({ length: workerCount }, () => null);
+    const pendingSubWindowsByWorker = Array.from({ length: workerCount }, () => []);
     const inflightSegSeqs = new Set();
-    const prevTailByWorker = Array.from({ length: WORKER_COUNT }, () => null);
+    const prevTailByWorker = Array.from({ length: workerCount }, () => null);
     let decodeFailCount = 0;
     let cornerConfigShown = false;
     const decodeCtxHolder = { ctx: null };
@@ -5803,7 +5989,7 @@ function startAiPretranscribeFallback({
             doc,
             win,
             requestFn,
-            manualForce: true,
+            manualForce: Boolean(manualForce),
             initialMessage: video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.'
         });
         syncAiSubtitleButtonState(doc, win);
@@ -5824,14 +6010,19 @@ function startAiPretranscribeFallback({
             return;
         }
 
-        const segs = directWindows || tap?.getSegments?.(videoId, video) || [];
+        const segs = torrentSegments || tap?.getSegments?.(videoId, video) || [];
         const curSec = Number(video?.currentTime) || 0;
-        const part = partitionSegmentsForParallelWorkers(segs, track.doneRanges, curSec, inflightSegSeqs, {
-            workerCount: WORKER_COUNT,
-            durationSec,
-            chunkSec: AI_CHUNK_SECONDS
+        let part = partitionSegmentsForParallelWorkers(segs, track.doneRanges, curSec, inflightSegSeqs, {
+            workerCount
         });
-        const nextSeg = part.workerNexts[workerIndex];
+        let nextSeg = part.workerNexts[workerIndex] || part.workerNexts[0];
+        if (!nextSeg && torrentSegments?.length && curSec > 0) {
+            part = partitionSegmentsForParallelWorkers(segs, track.doneRanges, curSec, inflightSegSeqs, {
+                workerCount,
+                includePast: true
+            });
+            nextSeg = part.workerNexts[workerIndex] || part.workerNexts[0];
+        }
         if (!nextSeg) return;
 
         if (nextSeg.isDirectPcm) {
@@ -5848,7 +6039,7 @@ function startAiPretranscribeFallback({
         pumpingByWorker[workerIndex] = true;
         if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
         try {
-            const mono16k = await decodeMediaSegmentTo16kPcm(nextSeg, decodeCtxHolder, win);
+            const mono16k = await materializeSegmentTo16kPcm(nextSeg, decodeCtxHolder, win, requestFn);
             if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
             decodeFailCount = 0;
 
@@ -5867,7 +6058,7 @@ function startAiPretranscribeFallback({
             decodeFailCount++;
             track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
             if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
-            if (decodeFailCount >= 2 && !track.cues.length) {
+            if (decodeFailCount >= 2 && !track.cues.length && !torrentSegments?.length) {
                 fallbackToLiveStreaming();
                 return;
             }
@@ -5883,33 +6074,18 @@ function startAiPretranscribeFallback({
     };
 
     const pumpAllWorkers = () => {
-        for (let wIdx = 0; wIdx < WORKER_COUNT; wIdx++) {
+        for (let wIdx = 0; wIdx < workerCount; wIdx++) {
             void pumpWorker(wIdx);
         }
     };
 
-    if (durationSec > AI_CHUNK_SECONDS) {
-        void fetchDirectAudioPcm16({ videoId, player, doc, win, requestFn }).then(res => {
-            if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
-            if (res?.pcm16?.length >= 256) {
-                const wins = buildChunkedWindowsFromPcm16(res.pcm16, res.durationSec || durationSec);
-                if (wins.length) {
-                    directWindows = wins;
-                    clearTimeout(mseEmptyTimer);
-                    mseEmptyTimer = null;
-                    pumpAllWorkers();
-                }
-            }
-        }).catch(() => {});
-    }
-
     const armMseEmptyWatchdog = () => {
-        if (mseEmptyTimer || stopped || video?.paused || track.cues.length > 0 || directWindows) return;
+        if (mseEmptyTimer || stopped || video?.paused || track.cues.length > 0 || torrentSegments?.length || torrentPending) return;
         const existingSegs = tap?.getSegments?.(videoId, video) || [];
         if (existingSegs.length > 0) return;
         mseEmptyTimer = setTimeout(() => {
             mseEmptyTimer = null;
-            if (stopped || ctrl.whisperVid !== videoId || track.cues.length > 0 || directWindows || inflightByWorker.some(Boolean)) return;
+            if (stopped || ctrl.whisperVid !== videoId || track.cues.length > 0 || torrentSegments?.length || torrentPending || inflightByWorker.some(Boolean)) return;
             const nowSegs = tap?.getSegments?.(videoId, video) || [];
             if (!nowSegs.length && !video?.paused) {
                 fallbackToLiveStreaming();
@@ -5917,6 +6093,28 @@ function startAiPretranscribeFallback({
         }, 1400);
         if (typeof mseEmptyTimer?.unref === 'function') mseEmptyTimer.unref();
     };
+
+    if (canTorrentDecode) {
+        void resolveTorrentAudioManifest({ videoId, player, doc, win, requestFn }).then(manifest => {
+            torrentPending = false;
+            if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
+            const segList = manifest?.mode === 'sidx' && manifest.fragments?.length
+                ? manifest.fragments
+                : (manifest?.mode === 'pcm16' && manifest.windows?.length ? manifest.windows : null);
+            if (segList) {
+                torrentSegments = segList;
+                effectiveDurationSec = Math.max(effectiveDurationSec, Number(manifest.durationSec) || 0);
+                clearTimeout(mseEmptyTimer);
+                mseEmptyTimer = null;
+                if (bridgeReady) pumpAllWorkers();
+                return;
+            }
+            armMseEmptyWatchdog();
+        }).catch(() => {
+            torrentPending = false;
+            if (!stopped) armMseEmptyWatchdog();
+        });
+    }
 
     const onAudioSeg = ev => {
         if (stopped) return;
@@ -5951,10 +6149,13 @@ function startAiPretranscribeFallback({
             }
             if (d.kind === 'lang_detected' && !ctrl.hasReceivedWhisperCaption) {
                 const langLabel = d.lang === 'es' ? 'Español' : (d.lang === 'en' ? 'Inglés' : String(d.lang || '').toUpperCase());
-                const threadDesc = plan.isMultiChunk ? `${WORKER_COUNT} hilos de 5 min` : `${WORKER_COUNT} hilos`;
-                showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo (${threadDesc})...`, 0);
+                showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo fragmentos...`, 0);
             }
             pumpAllWorkers();
+            return;
+        }
+        if (d.kind === 'same_language' && !manualForce) {
+            clearFallbackCaptions(doc, win);
             return;
         }
         if (d.kind === 'progress') {
@@ -5976,7 +6177,7 @@ function startAiPretranscribeFallback({
             track.cues = mergeSrtSegmentCues(track.cues, vStart, vEnd, d.cues || []);
             if (vEnd > vStart) track.doneRanges.push({ start: vStart, end: vEnd });
 
-            let wIdx = Number.isInteger(d.workerIndex) && d.workerIndex >= 0 && d.workerIndex < WORKER_COUNT
+            let wIdx = Number.isInteger(d.workerIndex) && d.workerIndex >= 0 && d.workerIndex < workerCount
                 ? d.workerIndex
                 : inflightByWorker.findIndex(j => j && j.segId === d.segId);
             if (wIdx < 0 || !inflightByWorker[wIdx]) {
@@ -5992,9 +6193,19 @@ function startAiPretranscribeFallback({
 
             ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
             const nowSec = Number(video?.currentTime) || 0;
-            if (!cornerConfigShown && (isTimeCovered(nowSec) || track.cues.length > 0)) {
+            if (video?.paused) {
+                const denom = effectiveDurationSec > 0 ? effectiveDurationSec : Math.max(1, vEnd);
+                const cov = computeCoveredSeconds(track.doneRanges, denom);
+                const pct = Math.min(100, Math.max(1, Math.round((cov / denom) * 100)));
+                showCorner(
+                    pct >= 100
+                        ? 'Subtítulos IA listos (reproduce el video)'
+                        : `Subtítulos IA (${pct}% en segundo plano · reproduce cuando quieras)`,
+                    0
+                );
+            } else if (!cornerConfigShown && (isTimeCovered(nowSec) || track.cues.length > 0)) {
                 cornerConfigShown = true;
-                showCorner(video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.', video?.paused ? 0 : 4200);
+                showCorner('Haz clic en ⚙ para acceder a la configuración.', 4200);
             }
             ctrl.tickFallbackLoop?.();
             syncAiSubtitleButtonState(doc, win);
@@ -6037,9 +6248,9 @@ function startAiPretranscribeFallback({
         spokenLang,
         asrEngine: engine,
         aiAudioLang: prefAudioLang,
-        manualForce: true,
+        manualForce: Boolean(manualForce),
         pretranscribeOnly: true,
-        workerCount: WORKER_COUNT
+        workerCount
     });
     return true;
 }
@@ -6344,7 +6555,7 @@ function startWhisperLiveFallback({
             const foreignBleedInEs = wantBase === 'es' && (rawTxt.match(/\b(?:the|and|that|this|with|for|you|are|was|were|have|has|what|not|but|they|your|can|will)\b/gi) || []).length >= 2;
             const alreadyInTarget = Boolean(
                 rawTxt && spokenBase && spokenBase === wantBase && !foreignBleedInEs &&
-                (d.engine === 'sherpa' || isConfirmedTargetLanguage(rawTxt, wantBase) || rawTxt.split(/\s+/).length <= 6)
+                (isConfirmedTargetLanguage(rawTxt, wantBase) || rawTxt.split(/\s+/).length <= 6)
             );
             if (alreadyTranslated || alreadyInTarget) {
                 ctrl.hasReceivedWhisperCaption = true;
@@ -6580,7 +6791,32 @@ async function runFallbackSubtitles({
         if (!segments.length) {
             if (ctrl.whisperVid === videoId && ctrl.whisperManualForce) return;
             if (allowWhisper && (forced || doc?.visibilityState !== 'hidden')) {
-                startWhisperLiveFallback({ player, video, videoId, userLang: targetBase, doc, win, requestFn, manualForce: forced });
+                const tap = win?.__supratubeAudioTap;
+                const hasBridge = doc?.documentElement?.dataset?.supratubeWhisperBridge === '1';
+                const hasTap = Boolean(tap?.installed && typeof tap.getSegments === 'function');
+                const canTorrent = Boolean(
+                    typeof win?.fetch === 'function' &&
+                    (typeof win?.AudioContext === 'function' || typeof win?.webkitAudioContext === 'function' || typeof win?.OfflineAudioContext === 'function')
+                );
+                if (hasBridge && (hasTap || canTorrent)) {
+                    const engine = resolveAsrEngineChoice(readPreferredAsrEngine(doc));
+                    const audioLang = readPreferredAiAudioLang(doc) || 'auto';
+                    startAiPretranscribeFallback({
+                        player,
+                        video,
+                        videoId,
+                        userLang: targetBase,
+                        asrEngine: engine,
+                        aiAudioLang: audioLang,
+                        srtKey: `${videoId}:${targetBase}:${engine}:${audioLang}`,
+                        manualForce: forced,
+                        doc,
+                        win,
+                        requestFn
+                    });
+                } else {
+                    startWhisperLiveFallback({ player, video, videoId, userLang: targetBase, doc, win, requestFn, manualForce: forced });
+                }
             }
             return;
         }
@@ -8388,11 +8624,13 @@ const __supratubeTdExports = (() => {
             return formatResult({ workerCount: 0, chunkCount: 1, fromCache: true });
         }
 
-        const directRes = await fetchDirectAudioPcm16({ videoId: vid, player, doc, win, requestFn, onProgress }).catch(() => null);
-        const directWindows = directRes?.pcm16?.length >= 256
-            ? buildChunkedWindowsFromPcm16(directRes.pcm16, directRes.durationSec || durationSec)
-            : [];
-        const sourceSegs = directWindows.length ? directWindows : tapSegs;
+        const torrentManifest = await resolveTorrentAudioManifest({ videoId: vid, player, doc, win, requestFn }).catch(() => null);
+        const sourceSegs =
+            (torrentManifest?.mode === 'sidx' && torrentManifest.fragments?.length)
+                ? torrentManifest.fragments
+                : (torrentManifest?.mode === 'pcm16' && torrentManifest.windows?.length
+                    ? torrentManifest.windows
+                    : tapSegs);
 
         if (!sourceSegs.length) {
             if (track.cues.length > 0) {
@@ -8404,7 +8642,7 @@ const __supratubeTdExports = (() => {
         }
 
         const maxSegEnd = sourceSegs.reduce((m, s) => Math.max(m, Number(s.endSec) || 0), 0);
-        const effectiveDur = Math.max(durationSec, directRes?.durationSec || 0, maxSegEnd);
+        const effectiveDur = Math.max(durationSec, torrentManifest?.durationSec || 0, maxSegEnd);
         const allCovered = sourceSegs.every(s => track.doneRanges.some(r => r.start <= s.startSec + 0.25 && r.end >= s.endSec - 0.25));
         if (allCovered && track.cues.length > 0) {
             return formatResult({ workerCount: 0, chunkCount: 1, fromCache: true });
@@ -8414,8 +8652,7 @@ const __supratubeTdExports = (() => {
             throw new Error('Puente de transcripción IA no disponible en esta pestaña');
         }
 
-        const plan = computeAiParallelPlan(effectiveDur);
-        const WORKER_COUNT = plan.workerCount;
+        const WORKER_COUNT = 2;
         const spokenLang = inferVideoSpokenLang(player, doc, win, '', audioLang);
 
         const hadLiveOverlay = ctrl.whisperVid === vid && ctrl.activeVid === vid && ctrl.manualOverlayActive;
@@ -8483,8 +8720,6 @@ const __supratubeTdExports = (() => {
                 if (anyActive) return;
                 const check = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
                     workerCount: WORKER_COUNT,
-                    durationSec: effectiveDur,
-                    chunkSec: AI_CHUNK_SECONDS,
                     includePast: true
                 });
                 if (check.workerNexts.every(x => !x)) {
@@ -8501,11 +8736,9 @@ const __supratubeTdExports = (() => {
                 }
                 const part = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
                     workerCount: WORKER_COUNT,
-                    durationSec: effectiveDur,
-                    chunkSec: AI_CHUNK_SECONDS,
                     includePast: true
                 });
-                const nextSeg = part.workerNexts[workerIndex];
+                const nextSeg = part.workerNexts[workerIndex] || part.workerNexts[0];
                 if (!nextSeg) {
                     checkIfDone();
                     return;
@@ -8525,7 +8758,7 @@ const __supratubeTdExports = (() => {
                 pumpingByWorker[workerIndex] = true;
                 if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
                 try {
-                    const mono16k = await decodeMediaSegmentTo16kPcm(nextSeg, decodeCtxHolder, win);
+                    const mono16k = await materializeSegmentTo16kPcm(nextSeg, decodeCtxHolder, win, requestFn);
                     if (settled) return;
                     const durSec = mono16k.length / 16000;
                     if (mono16k.length < 256 || durSec <= 0.05) {
@@ -8573,7 +8806,7 @@ const __supratubeTdExports = (() => {
                         phase: 'transcribing',
                         pct: Math.max(1, Math.round((computeCoveredSeconds(track.doneRanges, effectiveDur) / Math.max(1, effectiveDur)) * 100)),
                         workerCount: WORKER_COUNT,
-                        chunkCount: plan.chunks.length || 1
+                        chunkCount: 1
                     });
                     pumpAllWorkers();
                     return;
@@ -8584,7 +8817,7 @@ const __supratubeTdExports = (() => {
                         phase: 'loading_model',
                         pct: Math.min(99, Number(d.pct) || 0),
                         workerCount: WORKER_COUNT,
-                        chunkCount: plan.chunks.length || 1
+                        chunkCount: 1
                     });
                     return;
                 }
@@ -8622,7 +8855,7 @@ const __supratubeTdExports = (() => {
                         phase: 'transcribing',
                         pct,
                         workerCount: WORKER_COUNT,
-                        chunkCount: plan.chunks.length || 1
+                        chunkCount: 1
                     });
                     pumpAllWorkers();
                     return;
@@ -8642,7 +8875,7 @@ const __supratubeTdExports = (() => {
             if (typeof ackTimer?.unref === 'function') ackTimer.unref();
             armIdle();
 
-            onProgress?.({ phase: 'starting', pct: 0, workerCount: WORKER_COUNT, chunkCount: plan.chunks.length || 1 });
+            onProgress?.({ phase: 'starting', pct: 0, workerCount: WORKER_COUNT, chunkCount: 1 });
             dispatchWhisperCmd(win, {
                 action: 'start',
                 videoId: vid,
@@ -8656,7 +8889,7 @@ const __supratubeTdExports = (() => {
             });
         });
 
-        return formatResult({ workerCount: WORKER_COUNT, chunkCount: plan.chunks.length || 1, fromCache: false });
+        return formatResult({ workerCount: WORKER_COUNT, chunkCount: 1, fromCache: false });
     }
 
     function tdBuildDownloadMenuItem(doc, kind, attrName, defaultLabel, siblingHeight, siblingColor, isDark, onActivate) {
@@ -9743,7 +9976,7 @@ function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
         player: p,
         videoId: targetVid,
         userLang: lang,
-        asrEngine: S.settings?.asrEngine || 'sherpa',
+        asrEngine: S.settings?.asrEngine || 'turbo',
         aiAudioLang: S.settings?.aiAudioLang || 'auto',
         doc: document,
         win: window,
@@ -9804,6 +10037,9 @@ async function runSubtitlesForCurrentVideo() {
         });
         const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
+        if (S.settings.transcriptDownload !== false || S.settings.autoSubtitles) {
+            prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
+        }
         if (applied) {
             S.subsAppliedForVideo = vid;
         }
@@ -9975,6 +10211,9 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
+            if (S.settings.autoSubtitles || S.settings.transcriptDownload !== false) {
+                prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
+            }
             [500, 1500, 3000].forEach(delay => {
                 const tid = setTimeout(() => {
                     if (S._tornDown || S.videoId !== vid) return;

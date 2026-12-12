@@ -15,7 +15,8 @@ import {
     ensureAiSubtitleButton,
     removeAiSubtitleButtons,
     startManualAiCaptions,
-    restartActiveAiCaptionsIfRunning
+    restartActiveAiCaptionsIfRunning,
+    prefetchTorrentAudioIndex
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
@@ -172,7 +173,7 @@ function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
         player: p,
         videoId: targetVid,
         userLang: lang,
-        asrEngine: S.settings?.asrEngine || 'sherpa',
+        asrEngine: S.settings?.asrEngine || 'turbo',
         aiAudioLang: S.settings?.aiAudioLang || 'auto',
         doc: document,
         win: window,
@@ -233,6 +234,9 @@ async function runSubtitlesForCurrentVideo() {
         });
         const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
+        if (S.settings.transcriptDownload !== false || S.settings.autoSubtitles) {
+            prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
+        }
         if (applied) {
             S.subsAppliedForVideo = vid;
         }
@@ -404,6 +408,9 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
+            if (S.settings.autoSubtitles || S.settings.transcriptDownload !== false) {
+                prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
+            }
             [500, 1500, 3000].forEach(delay => {
                 const tid = setTimeout(() => {
                     if (S._tornDown || S.videoId !== vid) return;

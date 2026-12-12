@@ -29,7 +29,7 @@ const DEFAULT_SETTINGS_SYNC = {
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,
-    asrEngine: 'sherpa',
+    asrEngine: 'turbo',
     aiAudioLang: 'auto',
     aiSummary: true,
     transcriptDownload: true
@@ -605,10 +605,10 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
             videoId: activeWhisperVideoId,
             targetLang: mensaje.targetLang || 'es',
             spokenLang: mensaje.spokenLang || '',
-            asrEngine: mensaje.asrEngine || 'sherpa',
+            asrEngine: mensaje.asrEngine || 'turbo',
             aiAudioLang: mensaje.aiAudioLang || 'auto',
             manualForce: Boolean(mensaje.manualForce),
-            workerCount: Math.max(1, Math.min(6, Number(mensaje.workerCount) || 2))
+            workerCount: Math.max(1, Math.min(2, Number(mensaje.workerCount) || 2))
         })
             .then(() => enviarRespuesta({ ok: true }))
             .catch(err => enviarRespuesta({ ok: false, error: err?.message || 'Error iniciando Whisper' }));

@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,
-    asrEngine: 'sherpa',
+    asrEngine: 'turbo',
     aiAudioLang: 'auto',
     aiSummary: true,
     transcriptDownload: true

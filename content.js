@@ -28,7 +28,7 @@
         greenBar: true,
         auto1080p: true,
         autoSubtitles: true,
-        asrEngine: 'sherpa',
+        asrEngine: 'turbo',
         aiAudioLang: 'auto',
         aiSummary: true,
         transcriptDownload: true
@@ -258,7 +258,7 @@
         return out;
     }
 
-    async function startWhisperCapture({ videoId, targetLang = 'es', spokenLang = '', asrEngine = 'sherpa', aiAudioLang = 'auto', manualForce = false, pretranscribeOnly = false, workerCount = 2 }) {
+    async function startWhisperCapture({ videoId, targetLang = 'es', spokenLang = '', asrEngine = 'turbo', aiAudioLang = 'auto', manualForce = false, pretranscribeOnly = false, workerCount = 2 }) {
         if (!videoId) return;
         const vidEl =
             document.querySelector(`video[data-supratube-whisper-target="${videoId}"]`) ||
@@ -268,8 +268,8 @@
             document.querySelector('video');
         if (!vidEl) return;
 
-        const effWorkers = Math.max(1, Math.min(6, Number(workerCount) || 2));
-        const sig = `${videoId}:${targetLang}:${String(spokenLang || '')}:${String(asrEngine || 'sherpa')}:${String(aiAudioLang || 'auto')}:${Boolean(manualForce)}:${Boolean(pretranscribeOnly)}:${effWorkers}`;
+        const effWorkers = Math.max(1, Math.min(2, Number(workerCount) || 2));
+        const sig = `${videoId}:${targetLang}:${String(spokenLang || '')}:${String(asrEngine || 'turbo')}:${String(aiAudioLang || 'auto')}:${Boolean(manualForce)}:${Boolean(pretranscribeOnly)}:${effWorkers}`;
         if (
             ((whisperSession.active && whisperSession.videoId === videoId) || whisperSession.pendingVideoId === videoId) &&
             whisperSession.sig === sig &&
@@ -295,7 +295,7 @@
                         videoId,
                         targetLang,
                         spokenLang: String(spokenLang || ''),
-                        asrEngine: String(asrEngine || 'sherpa'),
+                        asrEngine: String(asrEngine || 'turbo'),
                         aiAudioLang: String(aiAudioLang || 'auto'),
                         manualForce: Boolean(manualForce),
                         workerCount: effWorkers

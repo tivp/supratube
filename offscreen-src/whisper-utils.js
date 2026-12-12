@@ -29,13 +29,15 @@ function normWord(word) {
     return String(word || '').toLowerCase().replace(/[\p{P}\p{S}]/gu, '');
 }
 
-/** Collapse zero-width noise and detached spaces before sentence/clause punctuation ("cayo anoche ." -> "cayo anoche."). */
+/** Collapse zero-width noise, detached spaces before punctuation, and missing spaces after sentence marks. */
 export function normalizePunctuationSpacing(txt = '') {
     return String(txt ?? '')
         .replace(/[\u200b-\u200d\ufeff]/g, '')
         .replace(/\s+/g, ' ')
         .replace(/\s+([.,;:!?…])/g, '$1')
         .replace(/([¿¡])\s+/g, '$1')
+        .replace(/([!?…])(?=[¿¡\p{L}\p{N}])/gu, '$1 ')
+        .replace(/([a-z]{2,})\$(?=\d)/g, '$1 $')
         .replace(/\.{2,}/g, '…')
         .replace(/([,;:])\s*\1+/g, '$1')
         .trim();
@@ -650,32 +652,20 @@ export class LanguageVoter {
     }
 }
 
-const SHERPA_KROKO_REPOS = Object.freeze({
-    en: {
-        id: 'csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06',
-        files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt']
-    },
-    es: {
-        id: 'csukuangfj/sherpa-onnx-streaming-zipformer-es-kroko-2025-08-06',
-        files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt']
-    },
-    fr: {
-        id: 'csukuangfj/sherpa-onnx-streaming-zipformer-fr-kroko-2025-08-06',
-        files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt']
-    },
-    de: {
-        id: 'csukuangfj/sherpa-onnx-streaming-zipformer-de-kroko-2025-08-06',
-        files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt']
-    }
+const PARAKEET_V3_REPO = Object.freeze({
+    id: 'ysdede/parakeet-tdt-0.6b-v3-onnx',
+    files: ['encoder-model.int8.onnx', 'decoder_joint-model.int8.onnx', 'vocab.txt']
 });
 
 const SUPPORTED_AI_AUDIO_LANGS = new Set(['auto', 'es', 'en', 'fr', 'de']);
+const DEFAULT_ASR_ENGINE = 'turbo';
 
-/** Normalize user-selected ASR engine name ('sherpa' streaming, 'turbo' WebGPU Pro, or 'whisper' base fallback). */
-export function normalizeAsrEngine(engine = 'sherpa') {
+/** Normalize user-selected ASR engine name ('turbo' WebGPU Pro, 'parakeet' WASM ES/EN Pro, or 'small' lightweight). */
+export function normalizeAsrEngine(engine = DEFAULT_ASR_ENGINE) {
     const clean = String(engine || '').trim().toLowerCase();
-    if (clean === 'turbo') return 'turbo';
-    return clean === 'whisper' ? 'whisper' : 'sherpa';
+    if (clean === 'parakeet') return 'parakeet';
+    if (clean === 'small' || clean === 'whisper') return 'small';
+    return 'turbo';
 }
 
 /** Normalize user-selected spoken audio language override ('auto' or ISO code supported for forced transcription). */
@@ -684,20 +674,36 @@ export function normalizeAiAudioLang(lang = 'auto') {
     return SUPPORTED_AI_AUDIO_LANGS.has(clean) ? clean : 'auto';
 }
 
-/** Whether a base language has a dedicated Sherpa Kroko streaming model. */
+/** Whether a base language uses dedicated streaming Sherpa resources (deprecated in favor of multilingual Top-3). */
 export function hasSherpaLanguageModel(lang = '') {
-    return Boolean(SHERPA_KROKO_REPOS[normBase(lang)]);
+    return Boolean(normBase(lang) && ['en', 'es', 'fr', 'de'].includes(normBase(lang)));
 }
 
-/** Select the optimal real-time ASR spec (Sherpa Kroko, Whisper-Large-v3-Turbo WebGPU, or Whisper-Base fallback). */
-export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferredEngine = 'sherpa', hasShaderF16 = true) {
+/** Infer primary ISO language code from transcribed text output (used when Parakeet auto-detects speech). */
+export function detectTranscriptTextLang(text = '', fallback = '') {
+    const t = String(text || '').trim();
+    if (!t) return normBase(fallback);
+    if (/[áéíóúñü¿¡]/i.test(t)) return 'es';
+    const esScore = (t.match(/\b(?:el|la|los|las|de|del|en|con|para|por|una|uno|que|pero|como|aquí|está|están|son|hay|más|muy|vamos|tengo|sí|no)\b/gi) || []).length;
+    const enScore = (t.match(/\b(?:the|and|for|that|this|with|you|are|was|have|has|not|but|they|your|what|here|there|we|i'm|it's|don't|got)\b/gi) || []).length;
+    if (esScore > enScore && esScore >= 1) return 'es';
+    if (enScore > esScore && enScore >= 1) return 'en';
+    const frScore = (t.match(/[àâçèêëîïôùûÿœ]|\b(?:le|les|des|une|dans|pour|avec|vous|nous|est|sont|mais)\b/gi) || []).length;
+    if (frScore >= 2) return 'fr';
+    const deScore = (t.match(/[äöüß]|\b(?:der|die|das|und|mit|für|nicht|ist|sind|ich|wir)\b/gi) || []).length;
+    if (deScore >= 2) return 'de';
+    return normBase(fallback);
+}
+
+/** Select the optimal real-time ASR spec among the 3 verified MrBeast 10/10 models (turbo, parakeet, small). */
+export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferredEngine = DEFAULT_ASR_ENGINE, hasShaderF16 = true) {
     const engine = normalizeAsrEngine(preferredEngine);
     const base = normBase(spokenLang);
-    const gpuDtype = { encoder_model: 'fp32', decoder_model_merged: 'q4' };
 
     const whisperTurboGpu = hasWebGpu
         ? {
             engine: 'whisper',
+            key: 'turbo',
             id: 'onnx-community/whisper-large-v3-turbo',
             device: 'webgpu',
             dtype: hasShaderF16
@@ -707,62 +713,73 @@ export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferr
             session_options: {}
         }
         : null;
-    const whisperBaseGpu = hasWebGpu
+
+    const parakeetWasm = {
+        engine: 'parakeet',
+        key: 'parakeet',
+        id: PARAKEET_V3_REPO.id,
+        device: 'wasm',
+        dtype: 'int8',
+        backend: 'wasm',
+        lang: base || 'auto',
+        files: PARAKEET_V3_REPO.files
+    };
+
+    const whisperSmallGpu = hasWebGpu
         ? {
             engine: 'whisper',
-            id: 'onnx-community/whisper-base',
+            key: 'small',
+            id: 'onnx-community/whisper-small',
             device: 'webgpu',
-            dtype: gpuDtype,
+            dtype: hasShaderF16
+                ? { encoder_model: 'fp16', decoder_model_merged: 'q4' }
+                : { encoder_model: 'fp32', decoder_model_merged: 'q4' },
             lang: base || null,
             session_options: {}
         }
         : null;
-    const whisperTinyWasm = {
+
+    const whisperSmallWasm = {
         engine: 'whisper',
-        id: 'onnx-community/whisper-tiny',
+        key: 'small',
+        id: 'onnx-community/whisper-small',
         device: 'wasm',
         dtype: 'q8',
         lang: base || null,
         session_options: { graphOptimizationLevel: 'basic' }
     };
-    const whisperCandidates = whisperBaseGpu ? [whisperBaseGpu, whisperTinyWasm] : [whisperTinyWasm];
+
+    const whisperBaseWasm = {
+        engine: 'whisper',
+        key: 'small',
+        id: 'onnx-community/whisper-base',
+        device: 'wasm',
+        dtype: 'q8',
+        lang: base || null,
+        session_options: { graphOptimizationLevel: 'basic' }
+    };
 
     const candidates = [];
-    let lidAutoPromote = false;
-    if (engine === 'turbo') {
-        if (whisperTurboGpu) candidates.push(whisperTurboGpu);
-        candidates.push(...whisperCandidates);
-    } else if (engine === 'sherpa') {
-        const kroko = base ? SHERPA_KROKO_REPOS[base] : null;
-        if (kroko) {
-            candidates.push({
-                engine: 'sherpa',
-                id: kroko.id,
-                device: 'wasm',
-                dtype: 'int8',
-                lang: base,
-                files: kroko.files,
-                modelingUnit: 'cjkchar'
-            });
-            candidates.push(...whisperCandidates);
-        } else if (!base) {
-            // Unknown spoken language: start lightweight 39MB Whisper-Tiny Acoustic LID to detect Spanish/English/etc.
-            // directly from audio waveform before promoting to Sherpa Kroko.
-            lidAutoPromote = true;
-            candidates.push(whisperTinyWasm);
-            if (whisperBaseGpu) candidates.push(whisperBaseGpu);
-        } else {
-            candidates.push(...whisperCandidates);
-        }
+    if (engine === 'parakeet') {
+        candidates.push(parakeetWasm);
+        if (whisperSmallGpu) candidates.push(whisperSmallGpu);
+        candidates.push(whisperSmallWasm);
+    } else if (engine === 'small') {
+        if (whisperSmallGpu) candidates.push(whisperSmallGpu);
+        candidates.push(whisperSmallWasm, whisperBaseWasm);
     } else {
-        candidates.push(...whisperCandidates);
+        // Default: #1 Whisper Large-v3-Turbo (WebGPU) -> Parakeet v3 (WASM) -> Whisper Small
+        if (whisperTurboGpu) candidates.push(whisperTurboGpu);
+        candidates.push(parakeetWasm);
+        if (whisperSmallGpu) candidates.push(whisperSmallGpu);
+        candidates.push(whisperSmallWasm);
     }
 
     return {
         primaryEngine: candidates[0].engine,
         requestedEngine: engine,
-        lidAutoPromote,
-        lang: candidates[0].engine === 'sherpa' ? candidates[0].lang : (base || 'auto'),
+        lidAutoPromote: false,
+        lang: base || 'auto',
         candidates
     };
 }

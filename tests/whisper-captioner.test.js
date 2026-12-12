@@ -9,6 +9,7 @@ import {
     selectRealtimeAsrSpec,
     normalizeAsrEngine,
     normalizeAiAudioLang,
+    detectTranscriptTextLang,
     hasSherpaLanguageModel,
     formatStreamingTailText,
     formatTraditionalTwoLines,
@@ -128,45 +129,58 @@ test('leading dash targetLang (-es) bypasses legacy v1.0.9 shouldAbortForSameLan
     assert.equal(voter.shouldAbortForSameLanguage('-es', false), false);
 });
 
-test('selectRealtimeAsrSpec routes known languages to Sherpa Kroko, uses Acoustic LID when unknown, and honors Whisper choice', () => {
-    assert.equal(normalizeAsrEngine('moonshine'), 'sherpa');
-    assert.equal(normalizeAsrEngine('whisper'), 'whisper');
+test('selectRealtimeAsrSpec routes the Top-3 MrBeast 10/10 engines (turbo, parakeet, small) with safe WebGPU and WASM fallbacks', () => {
+    assert.equal(normalizeAsrEngine(''), 'turbo');
+    assert.equal(normalizeAsrEngine('moonshine'), 'turbo');
+    assert.equal(normalizeAsrEngine('sherpa'), 'turbo');
+    assert.equal(normalizeAsrEngine('parakeet'), 'parakeet');
+    assert.equal(normalizeAsrEngine('small'), 'small');
+    assert.equal(normalizeAsrEngine('whisper'), 'small');
     assert.equal(normalizeAiAudioLang('es-419'), 'es');
     assert.equal(normalizeAiAudioLang('pt'), 'auto');
     assert.equal(hasSherpaLanguageModel('es'), true);
     assert.equal(hasSherpaLanguageModel('ja'), false);
+    assert.equal(detectTranscriptTextLang('¿Cómo están todos aquí en el reto?', ''), 'es');
+    assert.equal(detectTranscriptTextLang('We built this massive obstacle course and you will not believe what happened.', ''), 'en');
 
-    const enSherpa = selectRealtimeAsrSpec('en', true, 'sherpa');
-    assert.equal(enSherpa.primaryEngine, 'sherpa');
-    assert.equal(enSherpa.lidAutoPromote, false);
-    assert.equal(enSherpa.candidates[0].id, 'csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06');
-    assert.equal(enSherpa.candidates[0].device, 'wasm');
-    assert.equal(enSherpa.candidates[1].id, 'onnx-community/whisper-base');
-    assert.equal(enSherpa.candidates[2].id, 'onnx-community/whisper-tiny');
+    // #1 Whisper Large-v3-Turbo (WebGPU f16 / no-f16) -> Parakeet v3 -> Whisper Small
+    const turboF16 = selectRealtimeAsrSpec('es-419', true, 'turbo', true);
+    assert.equal(turboF16.primaryEngine, 'whisper');
+    assert.equal(turboF16.requestedEngine, 'turbo');
+    assert.equal(turboF16.lidAutoPromote, false);
+    assert.equal(turboF16.candidates[0].id, 'onnx-community/whisper-large-v3-turbo');
+    assert.equal(turboF16.candidates[0].device, 'webgpu');
+    assert.deepEqual(turboF16.candidates[0].dtype, { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' });
+    assert.equal(turboF16.candidates[1].id, 'ysdede/parakeet-tdt-0.6b-v3-onnx');
+    assert.equal(turboF16.candidates[2].id, 'onnx-community/whisper-small');
 
-    const esSherpa = selectRealtimeAsrSpec('es-419', true, 'sherpa');
-    assert.equal(esSherpa.primaryEngine, 'sherpa');
-    assert.equal(esSherpa.lidAutoPromote, false);
-    assert.equal(esSherpa.candidates[0].id, 'csukuangfj/sherpa-onnx-streaming-zipformer-es-kroko-2025-08-06');
+    const turboNoF16 = selectRealtimeAsrSpec('en', true, 'turbo', false);
+    assert.deepEqual(turboNoF16.candidates[0].dtype, { encoder_model: 'q4', decoder_model_merged: 'q4' });
 
-    // Unknown spokenLang MUST NOT force English — uses 39MB Whisper-Tiny Acoustic LID then auto-promotes:
-    const autoSherpa = selectRealtimeAsrSpec('', true, 'sherpa');
-    assert.equal(autoSherpa.primaryEngine, 'whisper');
-    assert.equal(autoSherpa.lidAutoPromote, true);
-    assert.equal(autoSherpa.candidates[0].id, 'onnx-community/whisper-tiny');
-    assert.equal(autoSherpa.candidates[0].device, 'wasm');
+    const turboNoWebGpu = selectRealtimeAsrSpec('', false, 'turbo', false);
+    assert.equal(turboNoWebGpu.primaryEngine, 'parakeet');
+    assert.equal(turboNoWebGpu.candidates[0].id, 'ysdede/parakeet-tdt-0.6b-v3-onnx');
+    assert.equal(turboNoWebGpu.candidates[0].device, 'wasm');
 
-    const jaSherpa = selectRealtimeAsrSpec('ja', true, 'sherpa');
-    assert.equal(jaSherpa.primaryEngine, 'whisper');
-    assert.equal(jaSherpa.lidAutoPromote, false);
-    assert.equal(jaSherpa.candidates[0].id, 'onnx-community/whisper-base');
+    // #2 NVIDIA Parakeet v3 INT8 WASM -> Whisper Small
+    const parakeetSpec = selectRealtimeAsrSpec('es-419', true, 'parakeet', true);
+    assert.equal(parakeetSpec.primaryEngine, 'parakeet');
+    assert.equal(parakeetSpec.candidates[0].id, 'ysdede/parakeet-tdt-0.6b-v3-onnx');
+    assert.equal(parakeetSpec.candidates[0].device, 'wasm');
+    assert.equal(parakeetSpec.candidates[0].dtype, 'int8');
+    assert.equal(parakeetSpec.candidates[1].id, 'onnx-community/whisper-small');
 
-    const whisperChoice = selectRealtimeAsrSpec('es-419', true, 'whisper');
-    assert.equal(whisperChoice.primaryEngine, 'whisper');
-    assert.equal(whisperChoice.candidates[0].id, 'onnx-community/whisper-base');
-    assert.deepEqual(whisperChoice.candidates[0].dtype, { encoder_model: 'fp32', decoder_model_merged: 'q4' });
-    assert.equal(whisperChoice.candidates[1].id, 'onnx-community/whisper-tiny');
-    assert.ok(whisperChoice.candidates.every(c => !/moonshine/i.test(c.engine) && !/moonshine/i.test(c.id)));
+    // #3 Whisper Small (WebGPU fp16/q4 & fp32/q4 + WASM q8 fallback)
+    const smallGpuF16 = selectRealtimeAsrSpec('en', true, 'small', true);
+    assert.equal(smallGpuF16.primaryEngine, 'whisper');
+    assert.equal(smallGpuF16.candidates[0].id, 'onnx-community/whisper-small');
+    assert.deepEqual(smallGpuF16.candidates[0].dtype, { encoder_model: 'fp16', decoder_model_merged: 'q4' });
+    assert.equal(smallGpuF16.candidates[1].device, 'wasm');
+    assert.equal(smallGpuF16.candidates[1].dtype, 'q8');
+
+    const smallGpuNoF16 = selectRealtimeAsrSpec('en', true, 'small', false);
+    assert.deepEqual(smallGpuNoF16.candidates[0].dtype, { encoder_model: 'fp32', decoder_model_merged: 'q4' });
+    assert.ok(smallGpuNoF16.candidates.every(c => !/moonshine|sherpa/i.test(c.id)));
 });
 
 test('formatStreamingTailText truncates cleanly on word boundaries without losing trailing speech', () => {
@@ -258,17 +272,11 @@ test('filterWhisperText suppresses empirical onomatopoeias, filler hallucination
     assert.equal(filterWhisperText('Para entender cómo medimos el ritmo.', 'es'), 'Para entender cómo medimos el ritmo.');
 });
 
-test('selectRealtimeAsrSpec routes turbo engine to Whisper Large-v3-Turbo WebGPU q4f16 with safe fallbacks', () => {
-    assert.equal(normalizeAsrEngine('turbo'), 'turbo');
-    const turboSpec = selectRealtimeAsrSpec('es', true, 'turbo', true);
-    assert.equal(turboSpec.primaryEngine, 'whisper');
-    assert.equal(turboSpec.candidates[0].id, 'onnx-community/whisper-large-v3-turbo');
-    assert.deepEqual(turboSpec.candidates[0].dtype, { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' });
-    assert.equal(turboSpec.candidates[1].id, 'onnx-community/whisper-base');
-    assert.equal(turboSpec.candidates[2].id, 'onnx-community/whisper-tiny');
-
-    const turboNoF16 = selectRealtimeAsrSpec('en', true, 'turbo', false);
-    assert.deepEqual(turboNoF16.candidates[0].dtype, { encoder_model: 'q4', decoder_model_merged: 'q4' });
+test('selectRealtimeAsrSpec routes turbo without WebGPU gracefully to Parakeet v3 WASM then Whisper Small WASM', () => {
+    const turboWasm = selectRealtimeAsrSpec('es', false, 'turbo', false);
+    assert.equal(turboWasm.candidates[0].id, 'ysdede/parakeet-tdt-0.6b-v3-onnx');
+    assert.equal(turboWasm.candidates[1].id, 'onnx-community/whisper-small');
+    assert.equal(turboWasm.candidates[1].device, 'wasm');
 });
 
 test('stripCaptionOverlap heals split leading edge words across cuts and removes partial-word seam overlaps', () => {
@@ -403,6 +411,8 @@ test('decodePcm16Base64ToFloat32 and extractSpeechSpansFromProbs decode PCM16 cl
 
 test('10/10 punctuation normalization and MrBeast clause segmentation eliminate detached dots and screaming onomatopoeias', () => {
     assert.equal(normalizePunctuationSpacing('cayo anoche .   Entonces ,  sí'), 'cayo anoche. Entonces, sí');
+    assert.equal(normalizePunctuationSpacing('¡Vamos!¡Venga!'), '¡Vamos! ¡Venga!');
+    assert.equal(normalizePunctuationSpacing('that$250,000 prize'), 'that $250,000 prize');
     for (const scream of ['WoOOoO!', 'YeaAHHhH!', 'Ohh…', 'Ugh!', 'Whoa!', 'Argh!']) {
         assert.equal(filterWhisperText(scream, 'en'), '', `expected empty for onomatopoeia: ${scream}`);
     }
