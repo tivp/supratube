@@ -22,6 +22,7 @@ import {
     SileroStreamingVadState,
     decodePcm16Base64ToFloat32,
     extractSpeechSpansFromProbs,
+    splitParakeetWordsToSpans,
     normalizePunctuationSpacing
 } from '../offscreen-src/whisper-utils.js';
 
@@ -407,11 +408,20 @@ test('decodePcm16Base64ToFloat32 and extractSpeechSpansFromProbs decode PCM16 cl
         const durSec = (sp.endSample - sp.startSample) / sr;
         assert.ok(durSec <= 6.6 && durSec >= 0.5, `unexpected span duration ${durSec}`);
     }
+
+    // Default VAD thresholds catch BGM-masked quiet opening speech (~0.25 prob) without dropping words:
+    const bgmProbs = new Float32Array(120).fill(0.05);
+    for (let f = 20; f < 45; f++) bgmProbs[f] = 0.25;
+    const bgmSpans = extractSpeechSpansFromProbs(bgmProbs, new Float32Array(120 * frameSize), { sampleRate: sr, frameSize });
+    assert.equal(bgmSpans.length, 1);
+    assert.ok(bgmSpans[0].startSample < 20 * frameSize);
+    assert.ok(bgmSpans[0].endSample > 44 * frameSize);
 });
 
 test('10/10 punctuation normalization and MrBeast clause segmentation eliminate detached dots and screaming onomatopoeias', () => {
     assert.equal(normalizePunctuationSpacing('cayo anoche .   Entonces ,  sí'), 'cayo anoche. Entonces, sí');
     assert.equal(normalizePunctuationSpacing('¡Vamos!¡Venga!'), '¡Vamos! ¡Venga!');
+    assert.equal(normalizePunctuationSpacing('morir.¿Soy el primero? Oigan,¿qué pasa?'), 'morir. ¿Soy el primero? Oigan, ¿qué pasa?');
     assert.equal(normalizePunctuationSpacing('that$250,000 prize'), 'that $250,000 prize');
     for (const scream of ['WoOOoO!', 'YeaAHHhH!', 'Ohh…', 'Ugh!', 'Whoa!', 'Argh!']) {
         assert.equal(filterWhisperText(scream, 'en'), '', `expected empty for onomatopoeia: ${scream}`);
@@ -425,4 +435,14 @@ test('10/10 punctuation normalization and MrBeast clause segmentation eliminate 
     assert.equal(mrSegs.length, 1);
     assert.equal(mrSegs[0].text, 'Pepito se cayo anoche. Entonces fue');
     assert.equal(/\s+[.,;:!?…]/.test(mrSegs[0].text), false);
+
+    const pkSpans = splitParakeetWordsToSpans([
+        { text: 'Hola.', start_time: 0.1, end_time: 0.5 },
+        { text: '¿Cómo', start_time: 1.1, end_time: 1.4 },
+        { text: 'estás?', start_time: 1.45, end_time: 1.9 }
+    ], 'Hola. ¿Cómo estás?', 10.0, 12.5, 'es');
+    assert.equal(pkSpans.length, 2);
+    assert.equal(pkSpans[0].text, 'Hola.');
+    assert.equal(pkSpans[1].text, '¿Cómo estás?');
+    assert.equal(pkSpans[1].startSec, 11.1);
 });

@@ -3809,21 +3809,57 @@ export function normalizeWebmSegmentSize(u8) {
     return buf;
 }
 
+function dedupeBoundaryCueText(prevText = '', nextText = '') {
+    const prev = String(prevText || '').trim();
+    const next = String(nextText || '').trim();
+    if (!prev || !next) return next;
+    const prevWords = prev.split(/\s+/).filter(Boolean);
+    const nextWords = next.split(/\s+/).filter(Boolean);
+    if (!prevWords.length || !nextWords.length) return next;
+    const norm = w => String(w || '').toLowerCase().replace(/[\p{P}\p{S}]/gu, '');
+
+    const maxK = Math.min(8, prevWords.length, nextWords.length);
+    for (let k = maxK; k >= 1; k--) {
+        let match = true;
+        for (let i = 0; i < k; i++) {
+            if (norm(prevWords[prevWords.length - k + i]) !== norm(nextWords[i])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return nextWords.slice(k).join(' ').trim();
+        }
+    }
+
+    const lastPrev = norm(prevWords[prevWords.length - 1]);
+    const firstNext = norm(nextWords[0]);
+    if (firstNext.length >= 3 && lastPrev.length > firstNext.length && lastPrev.endsWith(firstNext)) {
+        return nextWords.slice(1).join(' ').trim();
+    }
+    return next;
+}
+
 /** Merge newly decoded timed cues for [validStartSec, validEndSec] cleanly into an existing sorted SRT cue array. */
 export function mergeSrtSegmentCues(existingCues = [], validStartSec = 0, validEndSec = 0, newCues = []) {
-    const kept = [];
+    const before = [];
+    const after = [];
     for (let i = 0; i < existingCues.length; i++) {
         const c = existingCues[i];
         if (!c || !String(c.text || '').trim()) continue;
-        const mid = (Number(c.start) + Number(c.end)) / 2;
-        if (mid < validStartSec - 0.05 || mid > validEndSec + 0.05) {
-            kept.push({
-                start: +Math.max(0, Number(c.start) || 0).toFixed(2),
-                end: +Math.max(0.05, Number(c.end) || 0.05).toFixed(2),
-                text: String(c.text).trim()
-            });
+        const start = +Math.max(0, Number(c.start) || 0).toFixed(2);
+        const end = +Math.max(start + 0.05, Number(c.end) || 0.05).toFixed(2);
+        const mid = (start + end) / 2;
+        if (mid < validStartSec - 0.05) {
+            before.push({ start, end, text: String(c.text).trim() });
+        } else if (mid > validEndSec + 0.05) {
+            after.push({ start, end, text: String(c.text).trim() });
         }
     }
+    before.sort((a, b) => a.start - b.start || a.end - b.end);
+    after.sort((a, b) => a.start - b.start || a.end - b.end);
+
+    const incoming = [];
     for (let i = 0; i < newCues.length; i++) {
         const c = newCues[i];
         const txt = String(c?.text || '').trim();
@@ -3831,8 +3867,39 @@ export function mergeSrtSegmentCues(existingCues = [], validStartSec = 0, validE
         const start = +Math.max(0, Number(c.start ?? c.startSec) || 0).toFixed(2);
         const rawEnd = Number(c.end ?? c.endSec);
         const end = +(rawEnd > start ? rawEnd : start + 1.5).toFixed(2);
-        kept.push({ start, end, text: txt });
+        incoming.push({ start, end, text: txt });
     }
+    incoming.sort((a, b) => a.start - b.start || a.end - b.end);
+
+    if (before.length && incoming.length) {
+        const prevCue = before[before.length - 1];
+        const firstNew = incoming[0];
+        if (prevCue.end >= firstNew.start - 0.6) {
+            const deduped = dedupeBoundaryCueText(prevCue.text, firstNew.text);
+            if (!deduped) {
+                incoming.shift();
+            } else if (deduped !== firstNew.text) {
+                firstNew.text = deduped;
+                firstNew.start = +Math.max(firstNew.start, Math.min(firstNew.end - 0.15, prevCue.end)).toFixed(2);
+            }
+        }
+    }
+
+    if (incoming.length && after.length) {
+        const lastNew = incoming[incoming.length - 1];
+        const nextOld = after[0];
+        if (lastNew.end >= nextOld.start - 0.6) {
+            const deduped = dedupeBoundaryCueText(lastNew.text, nextOld.text);
+            if (!deduped) {
+                after.shift();
+            } else if (deduped !== nextOld.text) {
+                nextOld.text = deduped;
+                nextOld.start = +Math.max(nextOld.start, Math.min(nextOld.end - 0.15, lastNew.end)).toFixed(2);
+            }
+        }
+    }
+
+    const kept = [...before, ...incoming, ...after];
     kept.sort((a, b) => a.start - b.start || a.end - b.end);
     for (let i = 0; i < kept.length - 1; i++) {
         if (kept[i].end > kept[i + 1].start && kept[i + 1].start > kept[i].start) {
@@ -4324,27 +4391,34 @@ async function decodeMediaSegmentTo16kPcm(seg, ctxHolder, win) {
     return downsampleFloat32To16k(monoSrc, audioBuf.sampleRate || 16000);
 }
 
-function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTail, queue, focusSec = -1) {
+function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTails, queue, focusSec = -1) {
     const durSec = mono16k.length / 16000;
     const decodedEndSec = +(nextSeg.startSec + durSec).toFixed(3);
     const segValidEndSec = Math.min(nextSeg.endSec > nextSeg.startSec ? nextSeg.endSec : decodedEndSec, decodedEndSec);
 
+    const matchedTail = Array.isArray(prevTails)
+        ? prevTails.find(t => t && Math.abs(nextSeg.startSec - t.endSec) <= 0.35 && t.pcm?.length)
+        : (prevTails && Math.abs(nextSeg.startSec - prevTails.endSec) <= 0.35 ? prevTails : null);
+
     let fullPcm = mono16k;
     let fullStartSec = nextSeg.startSec;
-    if (prevTail && Math.abs(nextSeg.startSec - prevTail.endSec) <= 0.35 && prevTail.pcm?.length) {
-        const stitched = new Float32Array(prevTail.pcm.length + mono16k.length);
-        stitched.set(prevTail.pcm, 0);
-        stitched.set(mono16k, prevTail.pcm.length);
+    if (matchedTail?.pcm?.length) {
+        const stitched = new Float32Array(matchedTail.pcm.length + mono16k.length);
+        stitched.set(matchedTail.pcm, 0);
+        stitched.set(mono16k, matchedTail.pcm.length);
         fullPcm = stitched;
-        fullStartSec = Math.max(0, +(nextSeg.startSec - prevTail.pcm.length / 16000).toFixed(3));
+        fullStartSec = Math.max(0, +(nextSeg.startSec - matchedTail.pcm.length / 16000).toFixed(3));
     }
-    const nextPrevTail = mono16k.length >= 3200
-        ? { endSec: decodedEndSec, pcm: mono16k.slice(Math.max(0, mono16k.length - 14400)) }
+    const nextTail = mono16k.length >= 3200
+        ? { endSec: decodedEndSec, pcm: mono16k.slice(Math.max(0, mono16k.length - 19200)) }
         : null;
+    if (nextTail && Array.isArray(prevTails)) {
+        prevTails.push(nextTail);
+        while (prevTails.length > 16) prevTails.shift();
+    }
 
-    const MAX_WIN_SEC = 10;
-    const FAST_WIN_SEC = 3.4;
-    const OVERLAP_SEC = 0.8;
+    const MAX_WIN_SEC = 14;
+    const OVERLAP_SEC = 1.0;
 
     const pushSubWindow = (vStart, vEnd, markEndOverride = null, fastFirst = false) => {
         if (vEnd - vStart < 0.15) return;
@@ -4370,33 +4444,28 @@ function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTail, queue, focusSec
         }
     };
 
-    const sliceSequentialRange = (rangeStart, rangeEnd, isFinalEnd) => {
+    const sliceSequentialRange = (rangeStart, rangeEnd, isFinalEnd, tagFirstFast = false) => {
         let vCursor = rangeStart;
+        let first = true;
         while (vCursor < rangeEnd - 0.15) {
             const vEnd = Math.min(rangeEnd, +(vCursor + MAX_WIN_SEC).toFixed(3));
             const markEnd = (isFinalEnd && vEnd >= rangeEnd - 0.05) ? Math.max(nextSeg.endSec, vEnd) : vEnd;
-            pushSubWindow(vCursor, vEnd, markEnd, false);
+            pushSubWindow(vCursor, vEnd, markEnd, tagFirstFast && first);
+            first = false;
             vCursor = vEnd;
         }
     };
 
-    if (durSec > 6.5 && focusSec >= nextSeg.startSec && focusSec < segValidEndSec - 0.3) {
-        if (focusSec < nextSeg.startSec + FAST_WIN_SEC) {
-            const fastEnd = Math.min(segValidEndSec, +(nextSeg.startSec + FAST_WIN_SEC).toFixed(3));
-            pushSubWindow(nextSeg.startSec, fastEnd, null, true);
-            sliceSequentialRange(fastEnd, segValidEndSec, true);
-        } else {
-            const fastStart = Math.max(nextSeg.startSec, +(focusSec - 0.2).toFixed(3));
-            const fastEnd = Math.min(segValidEndSec, +(fastStart + FAST_WIN_SEC).toFixed(3));
-            pushSubWindow(fastStart, fastEnd, null, true);
-            sliceSequentialRange(nextSeg.startSec, fastStart, false);
-            sliceSequentialRange(fastEnd, segValidEndSec, true);
-        }
-        return nextPrevTail;
+    if (durSec > 7.5 && focusSec >= nextSeg.startSec + 4.5 && focusSec < segValidEndSec - 0.4) {
+        const fastStart = Math.max(nextSeg.startSec, +(focusSec - 0.4).toFixed(3));
+        sliceSequentialRange(fastStart, segValidEndSec, true, true);
+        sliceSequentialRange(nextSeg.startSec, fastStart, false, false);
+        return nextTail;
     }
 
-    sliceSequentialRange(nextSeg.startSec, segValidEndSec, true);
-    return nextPrevTail;
+    const wantFast = focusSec >= nextSeg.startSec && focusSec < segValidEndSec - 0.3;
+    sliceSequentialRange(nextSeg.startSec, segValidEndSec, true, wantFast);
+    return nextTail;
 }
 
 function buildDirectWindowJob(seg) {
@@ -4961,7 +5030,7 @@ function startAiPretranscribeFallback({
     const inflightByWorker = Array.from({ length: workerCount }, () => null);
     const pendingSubWindowsByWorker = Array.from({ length: workerCount }, () => []);
     const inflightSegSeqs = new Set();
-    const prevTailByWorker = Array.from({ length: workerCount }, () => null);
+    const sharedDecodedTails = [];
     let decodeFailCount = 0;
     let cornerConfigShown = false;
     const decodeCtxHolder = { ctx: null };
@@ -5130,7 +5199,7 @@ function startAiPretranscribeFallback({
                 return;
             }
             const focusSec = (!silentBackground && workerIndex === 0) ? (Number(video?.currentTime) || 0) : -1;
-            prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue, focusSec);
+            enqueueDecodedMseSubWindows(mono16k, nextSeg, sharedDecodedTails, queue, focusSec);
             if (!queue.length && nextSeg.seq != null) {
                 track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
                 inflightSegSeqs.delete(nextSeg.seq);
@@ -7970,7 +8039,7 @@ export const __supratubeTdExports = (() => {
                 const inflightByWorker = Array.from({ length: WORKER_COUNT }, () => null);
                 const pendingSubWindowsByWorker = Array.from({ length: WORKER_COUNT }, () => []);
                 const inflightSegSeqs = new Set();
-                const prevTailByWorker = Array.from({ length: WORKER_COUNT }, () => null);
+                const sharedDecodedTails = [];
                 const decodeCtxHolder = { ctx: null };
                 let ackTimer = null;
                 let idleTimer = null;
@@ -8059,7 +8128,7 @@ export const __supratubeTdExports = (() => {
                             track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
                             if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
                         } else {
-                            prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue);
+                            enqueueDecodedMseSubWindows(mono16k, nextSeg, sharedDecodedTails, queue);
                             if (!queue.length && nextSeg.seq != null) {
                                 track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
                                 inflightSegSeqs.delete(nextSeg.seq);

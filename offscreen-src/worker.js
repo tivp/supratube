@@ -17,7 +17,8 @@ import {
     SileroStreamingVadState,
     segmentTraditionalYouTubeCues,
     decodePcm16Base64ToFloat32,
-    extractSpeechSpansFromProbs
+    extractSpeechSpansFromProbs,
+    splitParakeetWordsToSpans
 } from './whisper-utils.js';
 
 const VENDOR = new URL('./vendor/', self.location.href).href;
@@ -112,7 +113,7 @@ let sileroInitPromise = null;
 let sileroState = new Float32Array(2 * 1 * 128);
 let sileroContext = new Float32Array(64);
 let sileroSr = null;
-const sileroVad = new SileroStreamingVadState({ onset: 0.36, offset: 0.22, minSpeechFrames: 7, minSilenceFrames: 20 });
+const sileroVad = new SileroStreamingVadState({ onset: 0.24, offset: 0.14, minSpeechFrames: 4, minSilenceFrames: 18 });
 let vadResidual = new Float32Array(0);
 let utteranceConfirmedByVad = false;
 let pcmChain = Promise.resolve();
@@ -556,13 +557,15 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
 async function inferSamples(samples, forced) {
     if (activeEngine === 'parakeet' && parakeetModel) {
         const out = await parakeetModel.transcribe(samples, SR, {
-            returnConfidences: true,
+            returnTimestamps: true,
+            returnConfidences: false,
             enableProfiling: false
         });
         const text = String(out?.utterance_text || '').trim();
         const detected = forced || detectTranscriptTextLang(text, requestedSpokenLang || activeModelLang || 'en') || 'en';
         return {
             text,
+            words: Array.isArray(out?.words) ? out.words : [],
             avgTokenProb: 0.95,
             lang: detected,
             detected,
@@ -578,9 +581,9 @@ async function inferSamples(samples, forced) {
         inputs: feats.input_features,
         decoder_input_ids: [model.generation_config.decoder_start_token_id],
         logits_processor: list,
-        max_new_tokens: 112,
-        no_repeat_ngram_size: 3,
-        repetition_penalty: 1.15
+        max_new_tokens: 192,
+        no_repeat_ngram_size: 4,
+        repetition_penalty: 1.06
     });
     const text = (tokenizer.batch_decode(out, { skip_special_tokens: true })[0] || '').trim();
     return { text, avgTokenProb: lp.avgTokenProb, ...(lp.result || { lang: 'en', detected: 'en', conf: 0 }) };
@@ -744,10 +747,12 @@ async function transcribeAudioSegment(msg) {
 
     const rawSpans = [];
     let detectedLang = voter.locked || (requestedAiAudioLang !== 'auto' ? requestedAiAudioLang : requestedSpokenLang) || '';
+    let prevSpanClean = '';
+    let prevEndSample = -1;
 
     for (let i = 0; i < spans.length; i++) {
         if (stopped || runVid !== activeVideoId) return;
-        const { startSample, endSample } = spans[i];
+        const { startSample, endSample, continuedFromPrev } = spans[i];
         const spanPcm = gentleConditionPcm(pcm.subarray(startSample, endSample));
         const absStartSec = +(segStartSec + startSample / SR).toFixed(2);
         const absEndSec = +(segStartSec + endSample / SR).toFixed(2);
@@ -758,7 +763,7 @@ async function transcribeAudioSegment(msg) {
         const res = await inferSamples(spanPcm, forced);
         if (stopped || runVid !== activeVideoId) return;
 
-        const confident = (res.avgTokenProb ?? 1) >= 0.42;
+        const confident = (res.avgTokenProb ?? 1) >= 0.22;
         if (confident && res.detected) {
             voter.observe({
                 lang: res.detected,
@@ -775,15 +780,21 @@ async function transcribeAudioSegment(msg) {
             self.postMessage({ kind: 'same_language', videoId: runVid, lang: voter.locked, manualForce });
             return;
         }
-        const clean = confident ? filterWhisperText(res.text, res.lang || forced || requestedSpokenLang || '') : '';
+        const expectedSpanLang = res.lang || forced || requestedSpokenLang || '';
+        const filtered = confident ? filterWhisperText(res.text, expectedSpanLang) : '';
+        const overlapsPrev = Boolean(prevSpanClean && (continuedFromPrev || startSample < prevEndSample));
+        const clean = overlapsPrev ? (stripCaptionOverlap(prevSpanClean, filtered) || filtered) : filtered;
         if (clean) {
-            rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean });
+            if (Array.isArray(res.words) && res.words.length > 1 && !overlapsPrev) {
+                rawSpans.push(...splitParakeetWordsToSpans(res.words, clean, absStartSec, absEndSec, expectedSpanLang));
+            } else {
+                rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean });
+            }
+            prevSpanClean = clean;
+            prevEndSample = endSample;
             if (i === 0 && spans.length > 1 && msg.fastFirst) {
                 const firstCues = segmentTraditionalYouTubeCues(rawSpans, { maxCueChars: 74, maxLineChars: 42 })
-                    .filter(c => {
-                        const mid = (c.startSec + c.endSec) / 2;
-                        return mid >= validStartSec - 0.15 && mid <= validEndSec + 0.35;
-                    })
+                    .filter(c => c.endSec > validStartSec + 0.12 && c.startSec < validEndSec + 0.25)
                     .map(c => ({
                         ...c,
                         startSec: +Math.max(0, c.startSec).toFixed(2),
@@ -819,10 +830,7 @@ async function transcribeAudioSegment(msg) {
 
     const cues = segmentTraditionalYouTubeCues(rawSpans, { maxCueChars: 74, maxLineChars: 42 });
     const keptCues = cues
-        .filter(c => {
-            const mid = (c.startSec + c.endSec) / 2;
-            return mid >= validStartSec - 0.15 && mid <= validEndSec + 0.35;
-        })
+        .filter(c => c.endSec > validStartSec + 0.12 && c.startSec < validEndSec + 0.25)
         .map(c => ({
             ...c,
             startSec: +Math.max(0, c.startSec).toFixed(2),
@@ -893,7 +901,7 @@ async function maybeInfer(videoTime, runVid) {
 
         const inferMs = Math.round(performance.now() - t0);
         lastInferEnd = now;
-        const confident = (res.avgTokenProb ?? 1) >= 0.45;
+        const confident = (res.avgTokenProb ?? 1) >= 0.22;
         if (confident && res.detected) {
             const silMs = ((utteranceStart - prevUtteranceEnd) / SR) * 1000;
             voter.observe({ lang: res.detected, conf: res.conf, lockedConf: res.lockedConf, ts: Date.now(), silenceMs: silMs });

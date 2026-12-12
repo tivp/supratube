@@ -2989,6 +2989,17 @@ test('MP4/WebM container timestamp parsers, SRT cue merger, and priority segment
     assert.match(buildSrtTextFromCues(merged), /1\n00:00:00,000 --> 00:00:04,800\nPrimera vieja/);
     assert.equal(formatSrtTimestamp(65.125), '00:01:05,125');
 
+    // Seam overlap deduplication keeps trailing new words without duplicating shared boundary words:
+    const seamMerged = mergeSrtSegmentCues(
+        [{ start: 6.0, end: 10.1, text: 'Todo lo que necesitamos' }],
+        10.0,
+        20.0,
+        [{ start: 9.2, end: 13.0, text: 'necesitamos para sobrevivir está aquí' }]
+    );
+    assert.equal(seamMerged.length, 2);
+    assert.equal(seamMerged[1].text, 'para sobrevivir está aquí');
+    assert.equal(seamMerged[1].start, 10.1);
+
     const segs = [
         { seq: 1, startSec: 0, endSec: 10 },
         { seq: 2, startSec: 10, endSec: 20 },

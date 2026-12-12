@@ -37,6 +37,7 @@ export function normalizePunctuationSpacing(txt = '') {
         .replace(/\s+([.,;:!?…])/g, '$1')
         .replace(/([¿¡])\s+/g, '$1')
         .replace(/([!?…])(?=[¿¡\p{L}\p{N}])/gu, '$1 ')
+        .replace(/([.,;:])([¿¡])/g, '$1 $2')
         .replace(/([a-z]{2,})\$(?=\d)/g, '$1 $')
         .replace(/\.{2,}/g, '…')
         .replace(/([,;:])\s*\1+/g, '$1')
@@ -887,7 +888,7 @@ export function gentleConditionPcm(rawPcm, state = null) {
     let maxAbs = 0;
     for (let i = 0; i < len; i++) {
         const x = rawPcm[i];
-        const y = x - prevIn + 0.96 * prevOut;
+        const y = x - prevIn + 0.975 * prevOut;
         prevIn = x;
         prevOut = y;
         out[i] = y;
@@ -1011,14 +1012,14 @@ export function extractSpeechSpansFromProbs(
     {
         sampleRate = 16000,
         frameSize = 512,
-        onset = 0.34,
-        offset = 0.20,
-        minSpeechFrames = 5,
-        minSilenceFrames = 14,
-        preRollSec = 0.22,
-        postRollSec = 0.24,
-        mergeGapSec = 0.28,
-        maxSpanSec = 6.5
+        onset = 0.22,
+        offset = 0.12,
+        minSpeechFrames = 3,
+        minSilenceFrames = 11,
+        preRollSec = 0.42,
+        postRollSec = 0.48,
+        mergeGapSec = 0.34,
+        maxSpanSec = 11.5
     } = {}
 ) {
     const totalSamples = pcm?.length ?? (probs?.length || 0) * frameSize;
@@ -1081,28 +1082,90 @@ export function extractSpeechSpansFromProbs(
 
     const out = [];
     const chunks = pcm ? [{ start: 0, end: pcm.length, pcm }] : [];
-    const minCutAdvance = Math.round(sampleRate * 3.8);
-    const targetCutOffset = Math.round(sampleRate * 5.2);
+    const useSplitOverlap = maxSpanSec >= 10;
+    const tailPad = useSplitOverlap ? Math.round(sampleRate * 0.16) : 0;
+    const headOverlap = useSplitOverlap ? Math.round(sampleRate * 0.24) : 0;
+    const minCutAdvance = Math.max(Math.round(sampleRate * 1.5), Math.round(maxSpan * 0.54));
+    const targetCutOffset = Math.max(minCutAdvance, Math.round(maxSpan * 0.78));
 
     for (let i = 0; i < merged.length; i++) {
         let cur = merged[i].startSample;
         const end = merged[i].endSample;
+        let continuedFromPrev = false;
         while (end - cur > maxSpan) {
             const minCut = cur + minCutAdvance;
-            const maxCut = Math.min(end, cur + maxSpan);
-            const fallbackCut = Math.min(end, cur + targetCutOffset);
+            const maxCut = Math.min(end, cur + maxSpan - tailPad);
+            const fallbackCut = Math.min(maxCut, cur + targetCutOffset);
             let cut = chunks.length
                 ? findBestSilenceCutSample(chunks, minCut, maxCut, fallbackCut)
                 : fallbackCut;
             if (!Number.isFinite(cut) || cut <= cur + Math.round(sampleRate * 1.0)) {
                 cut = fallbackCut;
             }
-            out.push({ startSample: cur, endSample: cut });
-            cur = cut;
+            const segEnd = Math.min(end, cut + tailPad);
+            out.push({ startSample: cur, endSample: segEnd, continuedFromPrev });
+            cur = Math.max(cur + Math.round(sampleRate * 1.0), cut - headOverlap);
+            continuedFromPrev = useSplitOverlap;
         }
         if (end - cur >= Math.round(sampleRate * 0.15)) {
-            out.push({ startSample: cur, endSample: end });
+            out.push({ startSample: cur, endSample: end, continuedFromPrev });
         }
     }
     return out;
+}
+
+/** Group word-timed Parakeet output into clause spans at punctuation or >=0.45s pauses. */
+export function splitParakeetWordsToSpans(words, fallbackText, absStartSec, absEndSec, expectedLang = '') {
+    const startBase = Number(absStartSec) || 0;
+    const endLimit = Number.isFinite(Number(absEndSec)) ? Number(absEndSec) : startBase;
+    if (!Array.isArray(words) || !words.length) {
+        const clean = filterWhisperText(fallbackText, expectedLang);
+        return clean ? [{ startSec: +startBase.toFixed(2), endSec: +endLimit.toFixed(2), text: clean }] : [];
+    }
+
+    const groups = [];
+    let curWords = [];
+    let groupStart = null;
+    let prevWordEnd = 0;
+
+    for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        const tok = String(w?.text || '').trim();
+        if (!tok) continue;
+        const wStart = Number.isFinite(Number(w?.start_time)) ? Number(w.start_time) : prevWordEnd;
+        const wEnd = Number.isFinite(Number(w?.end_time)) ? Math.max(wStart, Number(w.end_time)) : wStart;
+
+        if (curWords.length >= 3 && wStart - prevWordEnd >= 0.45) {
+            groups.push({ words: curWords, start: groupStart ?? 0, end: prevWordEnd });
+            curWords = [];
+            groupStart = null;
+        }
+
+        if (groupStart === null) groupStart = wStart;
+        curWords.push(tok);
+        prevWordEnd = wEnd;
+
+        if (/[.!?…]["')\]»]*$/u.test(tok)) {
+            groups.push({ words: curWords, start: groupStart, end: wEnd });
+            curWords = [];
+            groupStart = null;
+        }
+    }
+    if (curWords.length) {
+        groups.push({ words: curWords, start: groupStart ?? 0, end: prevWordEnd });
+    }
+
+    const out = [];
+    for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        const clean = filterWhisperText(g.words.join(' '), expectedLang);
+        if (!clean) continue;
+        const s = +(startBase + Math.max(0, g.start)).toFixed(2);
+        const rawE = +(startBase + Math.max(g.start, g.end)).toFixed(2);
+        const e = +Math.min(Math.max(s + 0.05, endLimit), Math.max(s + 0.05, rawE)).toFixed(2);
+        out.push({ startSec: s, endSec: e, text: clean });
+    }
+    if (out.length) return out;
+    const cleanFallback = filterWhisperText(fallbackText, expectedLang);
+    return cleanFallback ? [{ startSec: +startBase.toFixed(2), endSec: +endLimit.toFixed(2), text: cleanFallback }] : [];
 }

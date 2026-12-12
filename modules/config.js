@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.15',
+    version: '1.0.16',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
