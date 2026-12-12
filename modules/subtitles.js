@@ -1481,7 +1481,7 @@ function configureSegWrapperStyle(segEl, { isShorts = false, fontPx = 20, fontWe
     });
 }
 
-/** Render multiline caption text as flush stacked <span> rows with YouTube-style rounded outer corners and zero overlap. */
+/** Render multiline caption text as flush stacked <span> rows with YouTube-style rounded outer corners and upward roll-up support. */
 export function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
     if (!segEl) return segEl;
     const prev = segEl.__supratubeLineStyle || {};
@@ -1493,18 +1493,48 @@ export function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
     };
     configureSegWrapperStyle(segEl, cfg);
 
-    while (segEl.firstChild && typeof segEl.removeChild === 'function') {
-        segEl.removeChild(segEl.firstChild);
-    }
-    if (Array.isArray(segEl.children)) segEl.children.length = 0;
-
     const lines = String(text ?? '')
         .split(/\r?\n/)
         .map(s => s.trim())
         .filter(Boolean);
     if (!lines.length) {
+        while (segEl.firstChild && typeof segEl.removeChild === 'function') {
+            segEl.removeChild(segEl.firstChild);
+        }
+        if (Array.isArray(segEl.children)) segEl.children.length = 0;
         if (segEl.nodeType !== 1) segEl.textContent = '';
+        segEl.__supratubePrevLines = [];
+        segEl.__supratubeRollKey = '';
         return segEl;
+    }
+
+    const prevLines = Array.isArray(segEl.__supratubePrevLines) ? segEl.__supratubePrevLines : [];
+    const prevRollKey = String(segEl.__supratubeRollKey || '');
+    const nextRollKey = String(opts.rollKey || '');
+    const promotedFromPrev = Boolean(
+        prevLines.length >= 1 &&
+        ((prevLines.length === 1 && lines[0] === prevLines[0]) ||
+            (prevLines.length >= 2 &&
+                lines[0] !== prevLines[0] &&
+                prevLines[prevLines.length - 1] &&
+                lines[0].startsWith(prevLines[prevLines.length - 1].slice(0, Math.min(10, prevLines[prevLines.length - 1].length)))))
+    );
+    const shouldAnimateRollUp = Boolean(
+        !cfg.isShorts &&
+        lines.length >= 2 &&
+        ((nextRollKey && prevRollKey && nextRollKey !== prevRollKey) || (!nextRollKey && promotedFromPrev))
+    );
+
+    const canReuseSpans = Boolean(
+        segEl.nodeType === 1 &&
+        segEl.children?.length === lines.length &&
+        Array.from(segEl.children).every(c => c?.className === 'supratube-caption-line')
+    );
+    if (!canReuseSpans) {
+        while (segEl.firstChild && typeof segEl.removeChild === 'function') {
+            segEl.removeChild(segEl.firstChild);
+        }
+        if (Array.isArray(segEl.children)) segEl.children.length = 0;
     }
 
     const createEl = typeof doc?.createElement === 'function' ? tag => doc.createElement(tag) : null;
@@ -1531,7 +1561,15 @@ export function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
             }
         }
 
-        if (createEl) {
+        if (canReuseSpans) {
+            const lineSpan = segEl.children[i];
+            if (lineSpan.textContent !== lineText) lineSpan.textContent = lineText;
+            if (lineSpan.style) {
+                lineSpan.style.fontSize = `${cfg.fontPx}px`;
+                lineSpan.style.fontWeight = cfg.fontWeight;
+                lineSpan.style.borderRadius = radius;
+            }
+        } else if (createEl) {
             const lineSpan = createEl('span');
             lineSpan.className = 'supratube-caption-line';
             if (lineSpan.style) {
@@ -1560,6 +1598,16 @@ export function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
 
     if (segEl.nodeType !== 1) {
         segEl.textContent = lines.join('\n');
+    }
+    segEl.__supratubePrevLines = lines;
+    segEl.__supratubeRollKey = nextRollKey;
+    if (shouldAnimateRollUp && typeof segEl.animate === 'function') {
+        try {
+            segEl.animate(
+                [{ transform: 'translateY(1.24em)' }, { transform: 'translateY(0)' }],
+                { duration: 155, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+            );
+        } catch {}
     }
     return segEl;
 }
@@ -1615,13 +1663,12 @@ function showAiCornerBanner(player, doc, win, { langLabel, subLine = 'Haz clic e
     box.style.display = 'block';
     clearTimeout(ctrl.cornerTimer);
     ctrl.cornerTimer = null;
-    if (autoFadeMs > 0) {
-        ctrl.cornerTimer = setTimeout(() => {
-            const el = doc?.getElementById?.(CORNER_BOX_ID);
-            if (el?.style) el.style.display = 'none';
-        }, autoFadeMs);
-        if (typeof ctrl.cornerTimer?.unref === 'function') ctrl.cornerTimer.unref();
-    }
+    const effectiveFadeMs = autoFadeMs > 0 ? autoFadeMs : 8000;
+    ctrl.cornerTimer = setTimeout(() => {
+        const el = doc?.getElementById?.(CORNER_BOX_ID);
+        if (el?.style) el.style.display = 'none';
+    }, effectiveFadeMs);
+    if (typeof ctrl.cornerTimer?.unref === 'function') ctrl.cornerTimer.unref();
     return box;
 }
 
@@ -1721,10 +1768,17 @@ function applyBoxPositionStyle(box, player, isShorts, savedPos) {
         box.setAttribute?.('data-supratube-custom-pos', '1');
         return;
     }
-    box.style.left = '50%';
-    box.style.top = 'auto';
-    box.style.bottom = isShorts ? '18%' : '9.5%';
-    box.style.transform = 'translateX(-50%)';
+    if (isShorts) {
+        box.style.left = '50%';
+        box.style.top = 'auto';
+        box.style.bottom = '18%';
+        box.style.transform = 'translateX(-50%)';
+    } else {
+        box.style.left = '20%';
+        box.style.top = 'auto';
+        box.style.bottom = '9.5%';
+        box.style.transform = 'none';
+    }
     box.removeAttribute?.('data-supratube-custom-pos');
 }
 
@@ -1900,7 +1954,8 @@ function ensureFallbackBox(player, doc, win) {
     Object.assign(box.style, {
         position: 'absolute',
         width: 'max-content',
-        maxWidth: isShorts ? '90%' : '84%',
+        maxWidth: isShorts ? '90%' : '64%',
+        overflow: 'hidden',
         zIndex: '200',
         pointerEvents: 'auto',
         cursor: 'grab',
@@ -2679,6 +2734,112 @@ export function clearFallbackCaptions(doc = typeof document !== 'undefined' ? do
     syncAiSubtitleButtonState(doc, win);
 }
 
+const ROLLUP_TIMELINE_CACHE = new WeakMap();
+
+/** Greedily wrap text into YouTube rollup rows of at most maxLineChars characters. */
+export function wrapIntoRollupLines(text = '', maxLineChars = 40) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return [];
+    const limit = Math.max(18, Number(maxLineChars) || 40);
+    if (raw.includes('\n')) {
+        const explicit = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        if (explicit.length && explicit.every(l => l.length <= limit)) return explicit;
+    }
+    const clean = raw.replace(/\s*\n\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    const words = clean.split(' ');
+    const lines = [];
+    let cur = '';
+    for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        const candidate = cur ? `${cur} ${w}` : w;
+        if (candidate.length <= limit) {
+            cur = candidate;
+            continue;
+        }
+        if (cur) lines.push(cur);
+        cur = w;
+    }
+    if (cur) lines.push(cur);
+    return lines;
+}
+
+/** Resolve the native-style 2-row left-aligned upward roll-up display for timestamp timeSec. */
+export function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, progressive = true } = {}) {
+    if (!Array.isArray(cues) || !cues.length) return { text: '', rollKey: '' };
+    const limit = Math.max(18, Number(maxLineChars) || 40);
+    let cached = ROLLUP_TIMELINE_CACHE.get(cues);
+    if (!cached || cached.maxLineChars !== limit || cached.len !== cues.length) {
+        const lines = [];
+        for (let i = 0; i < cues.length; i++) {
+            const c = cues[i];
+            const txt = String(c?.text || '').trim();
+            if (!txt) continue;
+            const cStart = Math.max(0, Number(c.start) || 0);
+            const cEnd = Math.max(cStart + 0.1, Number(c.end) || cStart + 1.5);
+            const cDur = cEnd - cStart;
+            const wrapped = wrapIntoRollupLines(txt, limit);
+            if (!wrapped.length) continue;
+            const totalWeight = wrapped.reduce((s, l) => s + Math.max(4, l.length), 0);
+            let cursor = cStart;
+            for (let k = 0; k < wrapped.length; k++) {
+                const lTxt = wrapped[k];
+                const lEnd = k === wrapped.length - 1
+                    ? cEnd
+                    : +(cursor + (cDur * Math.max(4, lTxt.length)) / totalWeight).toFixed(3);
+                lines.push({
+                    index: lines.length,
+                    start: cursor,
+                    end: Math.max(cursor + 0.08, lEnd),
+                    text: lTxt,
+                    words: lTxt.split(' ').filter(Boolean)
+                });
+                cursor = lEnd;
+            }
+        }
+        cached = { maxLineChars: limit, len: cues.length, lines };
+        ROLLUP_TIMELINE_CACHE.set(cues, cached);
+    }
+
+    const lines = cached.lines;
+    if (!lines.length) return { text: '', rollKey: '' };
+    const t = Number(timeSec) || 0;
+    let lo = 0;
+    let hi = lines.length - 1;
+    let activeIdx = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const row = lines[mid];
+        if (t < row.start) hi = mid - 1;
+        else if (t >= row.end) lo = mid + 1;
+        else {
+            activeIdx = mid;
+            break;
+        }
+    }
+    if (activeIdx < 0 && lo > 0 && lo < lines.length && lines[lo].start - lines[lo - 1].end <= 0.28) {
+        activeIdx = lo - 1;
+    }
+    if (activeIdx < 0) return { text: '', rollKey: '' };
+
+    const cur = lines[activeIdx];
+    const prev = activeIdx > 0 ? lines[activeIdx - 1] : null;
+    const hasTopPrev = Boolean(prev && (cur.start - prev.end <= 1.6));
+    if (!hasTopPrev) {
+        return { text: cur.text, rollKey: `r:${activeIdx}` };
+    }
+
+    let bottomText = cur.text;
+    const dur = Math.max(0.1, cur.end - cur.start);
+    if (progressive && cur.words.length > 1 && dur >= 0.35) {
+        const revealDur = Math.max(0.2, dur * 0.78);
+        const ratio = Math.max(0, Math.min(1, (t - cur.start) / revealDur));
+        const count = Math.min(cur.words.length, Math.max(1, Math.floor(ratio * cur.words.length) + 1));
+        bottomText = cur.words.slice(0, count).join(' ');
+    }
+    return { text: `${prev.text}\n${bottomText}`, rollKey: `r:${activeIdx}` };
+}
+
 function findActiveChunkText(chunks, timeSec) {
     if (!chunks.length) return '';
     let lo = 0;
@@ -2707,6 +2868,7 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks }) 
 
     let lastRenderedTxt = null;
     let lastRenderedFont = 0;
+    let lastRenderedRollKey = '';
     const renderTick = () => {
         if (ctrl.activeVid !== videoId) return;
         if (!isVideoStillActive(player, win, videoId)) {
@@ -2731,15 +2893,25 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks }) 
             return;
         }
         const t = Number(video?.currentTime) || 0;
-        const txt = findActiveChunkText(getChunks(), t);
+        const activeList = getChunks();
         const isShorts = Boolean(player?.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
         const segEl = box.children?.[0];
-        const formatted = txt ? formatTraditionalTwoLines(txt, isShorts ? 32 : 42) : '';
+        let formatted = '';
+        let rollKey = '';
+        if (isShorts) {
+            const txt = findActiveChunkText(activeList, t);
+            formatted = txt ? formatTraditionalTwoLines(txt, 32) : '';
+        } else {
+            const roll = resolveRollupCueDisplay(activeList, t, { maxLineChars: 40, progressive: true });
+            formatted = roll.text;
+            rollKey = roll.rollKey;
+        }
         const curFont = segEl?.__supratubeLineStyle?.fontPx || 0;
-        if (segEl && (formatted !== lastRenderedTxt || curFont !== lastRenderedFont || (formatted && !segEl.children?.length))) {
+        if (segEl && (formatted !== lastRenderedTxt || rollKey !== lastRenderedRollKey || curFont !== lastRenderedFont || (formatted && !segEl.children?.length))) {
             lastRenderedTxt = formatted;
+            lastRenderedRollKey = rollKey;
             lastRenderedFont = curFont;
-            renderOverlayCaptionLines(segEl, formatted, doc, { isShorts, align: isShorts ? 'center' : 'left' });
+            renderOverlayCaptionLines(segEl, formatted, doc, { isShorts, align: isShorts ? 'center' : 'left', rollKey });
         }
         box.style.display = formatted ? 'block' : 'none';
         if (formatted) reclampFallbackBoxPosition(box, player, doc, win);
@@ -2751,7 +2923,7 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks }) 
     video.addEventListener?.('seeked', onTime, { passive: true });
     const timer = typeof setInterval === 'function' ? setInterval(() => {
         if (ctrl.activeVid === videoId && !video.paused) renderTick();
-    }, 180) : null;
+    }, 65) : null;
     if (timer && typeof timer.unref === 'function') timer.unref();
 
     ctrl.stopLoop = () => {
@@ -3934,7 +4106,7 @@ export function selectNextPretranscribeSegment(segments = [], doneRanges = [], c
 }
 
 export const MAX_AI_PARALLEL_WORKERS = 2;
-const MAX_DIRECT_AUDIO_BYTES = 65 * 1024 * 1024;
+const MAX_DIRECT_AUDIO_BYTES = 5 * 1024 * 1024;
 const DIRECT_RANGE_BYTES = 1572864;
 
 /** Resolve active video duration in seconds from DOM <video>, player API, or playerResponse metadata. */
@@ -4089,7 +4261,10 @@ export function partitionSegmentsForParallelWorkers(segments = [], doneRanges = 
     if (!pending.length) return emptyResult();
 
     const isBusy = seg => Boolean(inflightSeqs && typeof inflightSeqs.has === 'function' && seg.seq != null && inflightSeqs.has(seg.seq));
-    const mid = Math.ceil(pending.length / 2);
+    const playheadIdx = Math.max(0, pending.findIndex(s => s.endSec > cur));
+    const mid = (pending.length > 8 && !opts?.fullSpread)
+        ? Math.min(pending.length - 1, Math.max(1, playheadIdx + 1))
+        : Math.ceil(pending.length / 2);
     const firstHalf = pending.slice(0, mid);
     const secondHalf = pending.slice(mid);
     const freeAll = pending.filter(s => !isBusy(s));
@@ -4525,7 +4700,13 @@ async function resolveVisitorData(player, win, requestFn = gmRequest) {
     try {
         const origin = win?.location?.origin || 'https://www.youtube.com';
         if (typeof win?.fetch === 'function') {
-            const resp = await win.fetch(`${origin}/sw.js_data`, { credentials: 'include' });
+            const resp = await Promise.race([
+                win.fetch(`${origin}/sw.js_data`, { credentials: 'include' }),
+                new Promise(resolve => {
+                    const tid = setTimeout(() => resolve(null), 1200);
+                    if (typeof tid?.unref === 'function') tid.unref();
+                })
+            ]);
             if (resp?.ok) {
                 const txt = await resp.text();
                 const m = txt.match(/["'](Cg[A-Za-z0-9_-]{10,})["']/);
@@ -4715,7 +4896,7 @@ export async function resolveTorrentAudioManifest({
                 }
             }
 
-            if (contentLength > 0 && contentLength <= MAX_DIRECT_AUDIO_BYTES && clientTag === 'VISIONOS') {
+            if (contentLength > 0 && contentLength <= MAX_DIRECT_AUDIO_BYTES && (!durSec || durSec <= 360) && clientTag === 'VISIONOS') {
                 return {
                     videoId,
                     mode: 'direct',
@@ -4991,6 +5172,7 @@ function startAiPretranscribeFallback({
     let modelReady = track.cues.length > 0;
     let torrentSegments = null;
     let provisionalCues = [];
+    let provisionalRawSource = null;
 
     const activeAudioForManifest = prefAudioLang && prefAudioLang !== 'auto'
         ? prefAudioLang
@@ -5037,6 +5219,7 @@ function startAiPretranscribeFallback({
     let ackTimer = null;
     let mseEmptyTimer = null;
     let provisionalFallbackTimer = null;
+    let loadingCapTimer = null;
 
     const isStillRunningSession = () => {
         if (stopped) return false;
@@ -5068,6 +5251,13 @@ function startAiPretranscribeFallback({
             getChunks: () => {
                 const t = Number(video?.currentTime) || 0;
                 if (!provisionalCues.length || isTimeCovered(t)) return track.cues;
+                if (
+                    provisionalRawSource &&
+                    !provisionalRawSource.inflight &&
+                    t >= provisionalRawSource.coveredUntilSec - 15
+                ) {
+                    void translateProvisionalWindowNear(t);
+                }
                 return provisionalCues;
             }
         });
@@ -5076,9 +5266,17 @@ function startAiPretranscribeFallback({
         const curSecInit = Number(video?.currentTime) || 0;
         if (isTimeCovered(curSecInit)) {
             cornerConfigShown = true;
-            showCorner(video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.', video?.paused ? 0 : 4200);
+            showCorner(video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.', video?.paused ? 5000 : 4200);
         } else {
             showCorner(`Cargando ${formatAsrEngineLabel(engine)}...`, 0);
+            loadingCapTimer = setTimeout(() => {
+                loadingCapTimer = null;
+                if (isStillRunningSession() && !cornerConfigShown) {
+                    cornerConfigShown = true;
+                    showCorner('Haz clic en ⚙ para acceder a la configuración.', 3800);
+                }
+            }, 12000);
+            if (typeof loadingCapTimer?.unref === 'function') loadingCapTimer.unref();
         }
     }
 
@@ -5088,9 +5286,11 @@ function startAiPretranscribeFallback({
         clearTimeout(ackTimer);
         clearTimeout(mseEmptyTimer);
         clearTimeout(provisionalFallbackTimer);
+        clearTimeout(loadingCapTimer);
         ackTimer = null;
         mseEmptyTimer = null;
         provisionalFallbackTimer = null;
+        loadingCapTimer = null;
         win?.removeEventListener?.('supratube-whisper-evt', onEvt);
         win?.removeEventListener?.('supratube-audio-segment', onAudioSeg);
         video?.removeEventListener?.('seeked', onSeek);
@@ -5229,78 +5429,80 @@ function startAiPretranscribeFallback({
         }
     };
 
-    const applyProvisionalCueSource = async (srcCues, srcLang = '', alreadyTranslated = false) => {
-        if (!Array.isArray(srcCues) || !srcCues.length || !isStillRunningSession()) return false;
-        if (isTimeCovered(Number(video?.currentTime) || 0)) return false;
-        const srcBase = normalizeBaseLang(srcLang);
-        const needsTrans = !alreadyTranslated && (!srcBase || srcBase !== wantBase);
-        if (!needsTrans) {
-            provisionalCues = srcCues.map(c => ({
-                start: c.start,
-                end: c.end,
-                text: formatTraditionalTwoLines(c.text, 42)
-            }));
-            ctrl.tickFallbackLoop?.();
-            return true;
-        }
-
-        const liveSec = Number(video?.currentTime) || 0;
+    const translateProvisionalWindowNear = async centerSec => {
+        const src = provisionalRawSource;
+        if (!src || src.inflight || !isStillRunningSession()) return false;
+        const { cues: srcCues, srcBase, translatedMap } = src;
+        const winStart = Math.max(0, (Number(centerSec) || 0) - 5);
+        const winEnd = winStart + 75;
         const windowIdxs = [];
         for (let i = 0; i < srcCues.length; i++) {
-            if (srcCues[i].end >= liveSec - 2 && srcCues[i].start <= liveSec + 45) {
+            const c = srcCues[i];
+            if (c.end >= winStart && c.start <= winEnd && !translatedMap.has(i)) {
                 windowIdxs.push(i);
-                if (windowIdxs.length >= 14) break;
+                if (windowIdxs.length >= 18) break;
             }
         }
         if (!windowIdxs.length) {
-            for (let i = 0; i < Math.min(12, srcCues.length); i++) windowIdxs.push(i);
+            src.coveredUntilSec = Math.max(src.coveredUntilSec, winEnd);
+            return false;
         }
-
-        const fastOut = await translateCueBatch({
-            texts: windowIdxs.map(idx => srcCues[idx].text),
-            sourceLang: srcBase || 'auto',
-            targetLang: wantBase,
-            requestFn
-        });
-        if (!isStillRunningSession() || isTimeCovered(Number(video?.currentTime) || 0)) return false;
-
-        const translatedMap = new Map();
-        for (let k = 0; k < windowIdxs.length; k++) {
-            const tTxt = fastOut?.[k] || srcCues[windowIdxs[k]].text;
-            translatedMap.set(windowIdxs[k], formatTraditionalTwoLines(tTxt, 42));
-        }
-        provisionalCues = windowIdxs.map(idx => ({
-            start: srcCues[idx].start,
-            end: srcCues[idx].end,
-            text: translatedMap.get(idx)
-        }));
-        ctrl.tickFallbackLoop?.();
-
-        for (let startIdx = 0; startIdx < srcCues.length; startIdx += 25) {
-            if (!isStillRunningSession()) return true;
-            const batchIndices = [];
-            for (let j = startIdx; j < Math.min(srcCues.length, startIdx + 25); j++) {
-                if (!translatedMap.has(j)) batchIndices.push(j);
-            }
-            if (!batchIndices.length) continue;
-            const trBatch = await translateCueBatch({
-                texts: batchIndices.map(idx => srcCues[idx].text),
+        src.inflight = true;
+        try {
+            const fastOut = await translateCueBatch({
+                texts: windowIdxs.map(idx => srcCues[idx].text),
                 sourceLang: srcBase || 'auto',
                 targetLang: wantBase,
                 requestFn
-            }).catch(() => []);
-            for (let k = 0; k < batchIndices.length; k++) {
-                const idx = batchIndices[k];
-                translatedMap.set(idx, formatTraditionalTwoLines(trBatch?.[k] || srcCues[idx].text, 42));
+            });
+            if (!isStillRunningSession()) return false;
+            for (let k = 0; k < windowIdxs.length; k++) {
+                const idx = windowIdxs[k];
+                const tTxt = fastOut?.[k] || srcCues[idx].text;
+                translatedMap.set(idx, String(tTxt || '').replace(/\s+/g, ' ').trim());
+                src.coveredUntilSec = Math.max(src.coveredUntilSec, Number(srcCues[idx].end) || 0);
             }
+            src.coveredUntilSec = Math.max(src.coveredUntilSec, winEnd - 10);
             provisionalCues = srcCues
                 .map((c, idx) => (translatedMap.has(idx) ? { start: c.start, end: c.end, text: translatedMap.get(idx) } : null))
                 .filter(Boolean);
             if (!isTimeCovered(Number(video?.currentTime) || 0)) {
                 ctrl.tickFallbackLoop?.();
             }
+            return true;
+        } finally {
+            src.inflight = false;
         }
-        return true;
+    };
+
+    const applyProvisionalCueSource = async (srcCues, srcLang = '', alreadyTranslated = false) => {
+        if (!Array.isArray(srcCues) || !srcCues.length || !isStillRunningSession()) return false;
+        if (isTimeCovered(Number(video?.currentTime) || 0)) return false;
+        const srcBase = normalizeBaseLang(srcLang);
+        const needsTrans = !alreadyTranslated && (!srcBase || srcBase !== wantBase);
+        if (!needsTrans) {
+            provisionalRawSource = null;
+            provisionalCues = srcCues.map(c => ({
+                start: c.start,
+                end: c.end,
+                text: String(c.text || '').replace(/\s+/g, ' ').trim()
+            }));
+            ctrl.tickFallbackLoop?.();
+            return true;
+        }
+
+        provisionalRawSource = {
+            cues: srcCues,
+            srcBase,
+            translatedMap: new Map(),
+            coveredUntilSec: 0,
+            inflight: false
+        };
+        const liveSec = Number(video?.currentTime) || 0;
+        const ok = await translateProvisionalWindowNear(liveSec);
+        if (ok) return true;
+        if (!isStillRunningSession() || !srcCues.length) return false;
+        return await translateProvisionalWindowNear(srcCues[0].start);
     };
 
     const hydrateProvisionalPlayheadCues = async () => {
@@ -5437,10 +5639,21 @@ function startAiPretranscribeFallback({
         pumpAllWorkers();
     };
     const onSeek = () => {
-        if (!stopped) pumpAllWorkers();
+        if (stopped) return;
+        const seekSec = Number(video?.currentTime) || 0;
+        if (provisionalRawSource && !isTimeCovered(seekSec)) {
+            void translateProvisionalWindowNear(seekSec);
+        }
+        pumpAllWorkers();
     };
     const onPlay = () => {
         if (stopped) return;
+        if (!silentBackground && !cornerConfigShown && modelReady) {
+            clearTimeout(loadingCapTimer);
+            loadingCapTimer = null;
+            cornerConfigShown = true;
+            showCorner('Haz clic en ⚙ para acceder a la configuración.', 4000);
+        }
         armMseEmptyWatchdog();
         pumpAllWorkers();
     };
@@ -5457,9 +5670,17 @@ function startAiPretranscribeFallback({
             bridgeReady = true;
             if (d.kind === 'ready') {
                 modelReady = true;
-                if (!silentBackground) ctrl.lastWhisperPct = 100;
+                clearTimeout(loadingCapTimer);
+                loadingCapTimer = null;
+                if (!silentBackground) {
+                    ctrl.lastWhisperPct = 100;
+                    if (!cornerConfigShown) {
+                        cornerConfigShown = true;
+                        showCorner('Haz clic en ⚙ para acceder a la configuración.', 4000);
+                    }
+                }
             }
-            if (d.kind === 'lang_detected' && !silentBackground && !ctrl.hasReceivedWhisperCaption) {
+            if (d.kind === 'lang_detected' && !silentBackground && !ctrl.hasReceivedWhisperCaption && !cornerConfigShown) {
                 const langLabel = d.lang === 'es' ? 'Español' : (d.lang === 'en' ? 'Inglés' : String(d.lang || '').toUpperCase());
                 showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo fragmentos...`, 0);
             }
@@ -5471,7 +5692,7 @@ function startAiPretranscribeFallback({
             return;
         }
         if (d.kind === 'progress') {
-            if (silentBackground || ctrl.hasReceivedWhisperCaption || modelReady || ctrl.lastWhisperPct >= 100) return;
+            if (silentBackground || ctrl.hasReceivedWhisperCaption || modelReady || cornerConfigShown || ctrl.lastWhisperPct >= 100) return;
             ctrl.lastWhisperPct = Number(d.pct) || 0;
             if (d.phase === 'compiling') {
                 showCorner(`Compilando ${formatAsrEngineLabel(engine)}...`, 0);
@@ -5483,8 +5704,10 @@ function startAiPretranscribeFallback({
         if (d.kind === 'srt_segment') {
             clearTimeout(ackTimer);
             clearTimeout(mseEmptyTimer);
+            clearTimeout(loadingCapTimer);
             ackTimer = null;
             mseEmptyTimer = null;
+            loadingCapTimer = null;
             modelReady = true;
             if (!silentBackground) ctrl.lastWhisperPct = 100;
 
@@ -5497,9 +5720,9 @@ function startAiPretranscribeFallback({
                 }
                 if (!silentBackground) {
                     ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
-                    if (!video?.paused && !cornerConfigShown && track.cues.length > 0) {
+                    if (!cornerConfigShown) {
                         cornerConfigShown = true;
-                        showCorner('Haz clic en ⚙ para acceder a la configuración.', 4200);
+                        showCorner('Haz clic en ⚙ para acceder a la configuración.', 4000);
                     }
                     ctrl.tickFallbackLoop?.();
                     syncAiSubtitleButtonState(doc, win);
@@ -5528,20 +5751,21 @@ function startAiPretranscribeFallback({
 
             if (!silentBackground) {
                 ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
-                const nowSec = Number(video?.currentTime) || 0;
-                if (video?.paused) {
-                    const denom = effectiveDurationSec > 0 ? effectiveDurationSec : Math.max(1, vEnd);
-                    const cov = computeCoveredSeconds(track.doneRanges, denom);
-                    const pct = Math.min(100, Math.max(1, Math.round((cov / denom) * 100)));
-                    showCorner(
-                        pct >= 100
-                            ? 'Subtítulos IA listos (reproduce el video)'
-                            : `Subtítulos IA (${pct}% en segundo plano · reproduce cuando quieras)`,
-                        0
-                    );
-                } else if (!cornerConfigShown && (isTimeCovered(nowSec) || track.cues.length > 0)) {
+                if (!cornerConfigShown) {
                     cornerConfigShown = true;
-                    showCorner('Haz clic en ⚙ para acceder a la configuración.', 4200);
+                    if (video?.paused) {
+                        const denom = effectiveDurationSec > 0 ? effectiveDurationSec : Math.max(1, vEnd);
+                        const cov = computeCoveredSeconds(track.doneRanges, denom);
+                        const pct = Math.min(100, Math.max(1, Math.round((cov / denom) * 100)));
+                        showCorner(
+                            pct >= 100
+                                ? 'Subtítulos IA listos (reproduce el video)'
+                                : `Subtítulos IA (${pct}% en segundo plano · reproduce cuando quieras)`,
+                            5000
+                        );
+                    } else {
+                        showCorner('Haz clic en ⚙ para acceder a la configuración.', 4000);
+                    }
                 }
                 ctrl.tickFallbackLoop?.();
                 syncAiSubtitleButtonState(doc, win);

@@ -29,6 +29,8 @@ import {
     formatTraditionalTwoLines,
     createLiveTraditionalSegmenter,
     renderOverlayCaptionLines,
+    wrapIntoRollupLines,
+    resolveRollupCueDisplay,
     parseMp4Timescale,
     parseMp4TfdtSec,
     parseWebmTimecodeScale,
@@ -2038,9 +2040,9 @@ test('manual [IA] survives in-flight auto fallback, keeps paused readiness banne
     await new Promise(r => setTimeout(r, 30));
     assert.ok(translateRequests.some(u => u.includes('translate.googleapis.com')));
     assert.equal(box?.children[0]?.textContent, 'Soy Iron Man.');
-    assert.equal(box?.style.left, '50%');
+    assert.equal(box?.style.left, '20%');
     assert.equal(box?.style.bottom, '9.5%');
-    assert.equal(box?.style.transform, 'translateX(-50%)');
+    assert.equal(box?.style.transform, 'none');
     assert.equal(box?.style.textAlign, 'left');
     assert.equal(box?.children[0]?.style.display, 'inline-flex');
     assert.equal(box?.children[0]?.style.flexDirection, 'column');
@@ -2541,7 +2543,7 @@ test('fallback caption overlay is draggable inside Watch and Shorts players, per
 
         nextBox.emit('dblclick', { stopPropagation: () => {}, preventDefault: () => {} });
         assert.equal(nextBox.getAttribute('data-supratube-custom-pos'), null);
-        assert.equal(nextBox.style.left, '50%');
+        assert.equal(nextBox.style.left, pathname === '/watch' ? '20%' : '50%');
 
         clearFallbackCaptions(doc, win);
     }
@@ -2869,9 +2871,9 @@ test('AI mode purges stale v1 corner drag position, places corner notice top-lef
     assert.equal(cornerBox?.style.left, '5.5%');
     assert.equal(cornerBox?.style.top, '7.5%');
     assert.equal(cornerBox?.children[0]?.textContent, 'Español (generado automáticamente)\nHaz clic en ⚙ para acceder a la configuración.');
-    assert.equal(box?.style.left, '50%');
+    assert.equal(box?.style.left, '20%');
     assert.equal(box?.style.bottom, '9.5%');
-    assert.equal(box?.style.transform, 'translateX(-50%)');
+    assert.equal(box?.style.transform, 'none');
     assert.equal(box?.style.textAlign, 'left');
     assert.equal(box?.children[0]?.style.display, 'inline-flex');
     assert.equal(box?.children[0]?.style.flexDirection, 'column');
@@ -3631,6 +3633,157 @@ test('instant AI captions show provisional cues immediately while local model lo
     }));
     assert.equal(elements.get('supratube-fallback-captions')?.children[0]?.textContent, 'Primer tramo local con Whisper Small.');
     assert.equal(win.__supratubeFallbackCtrl.aiSrtByVid.get(`${coldVid}:es:small:auto`)?.doneRanges?.length, 0);
+
+    clearFallbackCaptions(doc, win);
+});
+
+test('Watch left-aligned upward roll-up carousel, finite loading banner, and long-video playhead priority work cleanly', async () => {
+    // 1. wrapIntoRollupLines & resolveRollupCueDisplay roll Line 0 -> top and reveal Line 1 progressively word-by-word:
+    const cues = [
+        { start: 0.0, end: 2.0, text: 'un sentido y hoy lo puedes descubrir' },
+        { start: 2.0, end: 4.0, text: 'por eso cantamos fuerte ahora' },
+        { start: 4.0, end: 6.0, text: 'en este gran concierto' }
+    ];
+    assert.deepEqual(wrapIntoRollupLines('un sentido y hoy lo puedes descubrir', 40), ['un sentido y hoy lo puedes descubrir']);
+    const d0 = resolveRollupCueDisplay(cues, 0.5, { maxLineChars: 40, progressive: true });
+    assert.equal(d0.text, 'un sentido y hoy lo puedes descubrir');
+    const d1Start = resolveRollupCueDisplay(cues, 2.05, { maxLineChars: 40, progressive: true });
+    assert.equal(d1Start.text, 'un sentido y hoy lo puedes descubrir\npor');
+    assert.notEqual(d1Start.rollKey, d0.rollKey);
+    const d1Mid = resolveRollupCueDisplay(cues, 2.9, { maxLineChars: 40, progressive: true });
+    assert.match(d1Mid.text, /^un sentido y hoy lo puedes descubrir\npor eso cantamos/);
+    assert.equal(d1Mid.rollKey, d1Start.rollKey);
+    const d2Start = resolveRollupCueDisplay(cues, 4.05, { maxLineChars: 40, progressive: true });
+    assert.equal(d2Start.text, 'por eso cantamos fuerte ahora\nen');
+    assert.notEqual(d2Start.rollKey, d1Start.rollKey);
+
+    // 2. renderOverlayCaptionLines triggers upward roll-up animation ONLY when rollKey advances (not on word growth within row 1):
+    const animCalls = [];
+    const mkSpan = tag => ({
+        tagName: String(tag).toUpperCase(),
+        nodeType: 1,
+        className: '',
+        textContent: '',
+        style: {},
+        children: [],
+        get firstChild() { return this.children[0] || null; },
+        appendChild(c) { if (c && !c.isText) this.children.push(c); return c; },
+        removeChild(c) { const idx = this.children.indexOf(c); if (idx >= 0) this.children.splice(idx, 1); },
+        animate(kf, opts) { animCalls.push({ kf, opts }); }
+    });
+    const fakeDoc = { createElement: t => mkSpan(t), createTextNode: txt => ({ isText: true, textContent: txt }) };
+    const segNode = mkSpan('span');
+    renderOverlayCaptionLines(segNode, d0.text, fakeDoc, { isShorts: false, align: 'left', rollKey: d0.rollKey });
+    assert.equal(animCalls.length, 0);
+    renderOverlayCaptionLines(segNode, d1Start.text, fakeDoc, { isShorts: false, align: 'left', rollKey: d1Start.rollKey });
+    assert.equal(animCalls.length, 1);
+    assert.equal(animCalls[0].kf[0].transform, 'translateY(1.24em)');
+    renderOverlayCaptionLines(segNode, d1Mid.text, fakeDoc, { isShorts: false, align: 'left', rollKey: d1Mid.rollKey });
+    assert.equal(animCalls.length, 1); // no redundant bounce during progressive word reveal!
+    renderOverlayCaptionLines(segNode, d2Start.text, fakeDoc, { isShorts: false, align: 'left', rollKey: d2Start.rollKey });
+    assert.equal(animCalls.length, 2);
+
+    // 3. Long video (120 segments = 20m) pairs Worker 0 & Worker 1 adjacent to playhead instead of jumping 10 minutes ahead:
+    const longSegs = Array.from({ length: 120 }, (_, i) => ({ seq: i + 1, startSec: i * 10, endSec: (i + 1) * 10 }));
+    const longPart = partitionSegmentsForParallelWorkers(longSegs, [], 35, new Set(), { workerCount: 2 });
+    assert.equal(longPart.workerNexts[0]?.seq, 4); // 30..40s
+    assert.equal(longPart.workerNexts[1]?.seq, 5); // 40..50s (right next to playhead!)
+
+    // 4. Long-video provisional transcript translates ONLY 1 playhead batch (never 20+ sequential batches) and terminates loading notice on ready/empty srt_segment:
+    const elements = new Map();
+    const listeners = new Map();
+    const mk = tag => ({
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        children: [],
+        style: {},
+        appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elements.set(c.id, c); return c; },
+        remove() { if (this.id) elements.delete(this.id); },
+        setAttribute() {},
+        getAttribute: () => null,
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {}
+    });
+    const videoEl = { ...mk('video'), currentTime: 10, duration: 2213, paused: false, ended: false };
+    const player = {
+        ...mk('div'),
+        id: 'movie_player',
+        clientWidth: 960,
+        clientHeight: 540,
+        getDuration: () => 2213,
+        getVideoData: () => ({ video_id: 'longVid001' }),
+        querySelector: sel => {
+            if (sel === 'video') return videoEl;
+            if (sel === '#supratube-fallback-captions') return elements.get('supratube-fallback-captions') || null;
+            if (sel === '#supratube-ai-corner-box') return elements.get('supratube-ai-corner-box') || null;
+            return null;
+        },
+        querySelectorAll: () => []
+    };
+    const doc = {
+        documentElement: { dataset: { supratubeWhisperBridge: '1', supratubeSettings: JSON.stringify({ asrEngine: 'turbo' }) }, setAttribute() {}, removeAttribute() {} },
+        head: mk('head'),
+        createElement: tag => mk(tag),
+        getElementById: id => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
+    const longCues = Array.from({ length: 500 }, (_, i) => ({ start: i * 4, end: i * 4 + 3.5, text: `English lyric line ${i}` }));
+    let gtxCalls = 0;
+    const win = {
+        location: { href: 'https://www.youtube.com/watch?v=longVid001', pathname: '/watch' },
+        CustomEvent: FakeCustomEvent,
+        __supratubeTtState: {
+            originCuesByVid: new Map([['longVid001', { lang: 'en', cues: longCues }]]),
+            cuesByVid: new Map(),
+            onFailureCallbacks: new Map()
+        },
+        __supratubeAudioTap: { installed: true, getSegments: () => [] },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) { for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev); },
+        setTimeout,
+        clearTimeout
+    };
+
+    startManualAiCaptions({
+        player,
+        videoId: 'longVid001',
+        userLang: 'es',
+        doc,
+        win,
+        requestFn: async (url, opts) => {
+            if (String(url).includes('translate.googleapis.com')) {
+                gtxCalls++;
+                const rawBody = String(opts?.body || '');
+                const q = decodeURIComponent((rawBody.match(/q=([^&]*)/)?.[1] || '').replace(/\+/g, ' '));
+                const lines = q.split('\n');
+                return {
+                    status: 200,
+                    text: JSON.stringify({
+                        sentences: lines.map((l, idx) => ({ trans: `Trad: ${l}${idx < lines.length - 1 ? '\n' : ''}` }))
+                    })
+                };
+            }
+            return { status: 404, text: '' };
+        }
+    });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(gtxCalls, 1, `expected only 1 playhead translation batch on 500-cue video, got ${gtxCalls}`);
+
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'progress', videoId: 'longVid001', pct: 80 } }));
+    assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Whisper Turbo \(80%\)/);
+
+    // Even an instrumental intro emitting empty cues transitions loading banner cleanly to the config hint (with finite cornerTimer):
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
+        detail: { kind: 'srt_segment', videoId: 'longVid001', segId: '100001:0.00', validStartSec: 0, validEndSec: 10, cues: [] }
+    }));
+    assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Haz clic en ⚙ para acceder a la configuración\./);
+    assert.ok(win.__supratubeFallbackCtrl.cornerTimer !== null);
 
     clearFallbackCaptions(doc, win);
 });

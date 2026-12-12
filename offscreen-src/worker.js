@@ -750,6 +750,37 @@ async function transcribeAudioSegment(msg) {
     let prevSpanClean = '';
     let prevEndSample = -1;
 
+    const emitPartialPreview = async spanList => {
+        const firstCues = segmentTraditionalYouTubeCues(spanList, { maxCueChars: 74, maxLineChars: 42 })
+            .filter(c => c.endSec > validStartSec + 0.12 && c.startSec < validEndSec + 0.25)
+            .map(c => ({
+                ...c,
+                startSec: +Math.max(0, c.startSec).toFixed(2),
+                endSec: +Math.max(0.05, c.endSec).toFixed(2)
+            }));
+        if (!firstCues.length) return;
+        const firstText = firstCues.map(c => c.text).join(' ');
+        const firstLang = requestedAiAudioLang !== 'auto'
+            ? requestedAiAudioLang
+            : (activeEngine === 'parakeet' ? detectTranscriptTextLang(firstText, detectedLang || 'en') : (voter.locked || detectedLang || 'en'));
+        const firstTranslated = await translateCueListCached(firstCues, firstLang, targetLang);
+        if (stopped || runVid !== activeVideoId || !firstTranslated.length) return;
+        hasEmittedCaptionForVid = true;
+        self.postMessage({
+            kind: 'srt_segment',
+            partial: true,
+            videoId: runVid,
+            segId: String(msg.segId || ''),
+            startSec: segStartSec,
+            endSec: segEndSec,
+            validStartSec,
+            validEndSec,
+            lang: firstLang,
+            engine: activeEngine,
+            cues: firstTranslated.map(c => ({ start: c.startSec, end: c.endSec, text: c.text }))
+        });
+    };
+
     for (let i = 0; i < spans.length; i++) {
         if (stopped || runVid !== activeVideoId) return;
         const { startSample, endSample, continuedFromPrev } = spans[i];
@@ -760,6 +791,30 @@ async function transcribeAudioSegment(msg) {
         const forced = requestedAiAudioLang !== 'auto'
             ? requestedAiAudioLang
             : voter.forcedLanguage();
+
+        if (i === 0 && msg.fastFirst && spans.length === 1 && (endSample - startSample) > Math.round(SR * 5.2)) {
+            const previewCut = findBestSilenceCutSample(
+                [{ start: 0, end: pcm.length, pcm }],
+                startSample + Math.round(SR * 2.6),
+                Math.min(endSample - Math.round(SR * 1.0), startSample + Math.round(SR * 4.2)),
+                startSample + Math.round(SR * 3.5)
+            );
+            const prevRes = await inferSamples(gentleConditionPcm(pcm.subarray(startSample, previewCut)), forced);
+            if (stopped || runVid !== activeVideoId) return;
+            if ((prevRes.avgTokenProb ?? 1) >= 0.22) {
+                const pExpected = prevRes.lang || forced || requestedSpokenLang || '';
+                const pClean = filterWhisperText(prevRes.text, pExpected);
+                if (pClean) {
+                    const pAbsEnd = +(segStartSec + previewCut / SR).toFixed(2);
+                    const previewSpans = Array.isArray(prevRes.words) && prevRes.words.length > 1
+                        ? splitParakeetWordsToSpans(prevRes.words, pClean, absStartSec, pAbsEnd, pExpected)
+                        : [{ startSec: absStartSec, endSec: pAbsEnd, text: pClean }];
+                    await emitPartialPreview(previewSpans);
+                    if (stopped || runVid !== activeVideoId) return;
+                }
+            }
+        }
+
         const res = await inferSamples(spanPcm, forced);
         if (stopped || runVid !== activeVideoId) return;
 
@@ -793,37 +848,8 @@ async function transcribeAudioSegment(msg) {
             prevSpanClean = clean;
             prevEndSample = endSample;
             if (i === 0 && spans.length > 1 && msg.fastFirst) {
-                const firstCues = segmentTraditionalYouTubeCues(rawSpans, { maxCueChars: 74, maxLineChars: 42 })
-                    .filter(c => c.endSec > validStartSec + 0.12 && c.startSec < validEndSec + 0.25)
-                    .map(c => ({
-                        ...c,
-                        startSec: +Math.max(0, c.startSec).toFixed(2),
-                        endSec: +Math.max(0.05, c.endSec).toFixed(2)
-                    }));
-                if (firstCues.length) {
-                    const firstText = firstCues.map(c => c.text).join(' ');
-                    const firstLang = requestedAiAudioLang !== 'auto'
-                        ? requestedAiAudioLang
-                        : (activeEngine === 'parakeet' ? detectTranscriptTextLang(firstText, detectedLang || 'en') : (voter.locked || detectedLang || 'en'));
-                    const firstTranslated = await translateCueListCached(firstCues, firstLang, targetLang);
-                    if (stopped || runVid !== activeVideoId) return;
-                    if (firstTranslated.length) {
-                        hasEmittedCaptionForVid = true;
-                        self.postMessage({
-                            kind: 'srt_segment',
-                            partial: true,
-                            videoId: runVid,
-                            segId: String(msg.segId || ''),
-                            startSec: segStartSec,
-                            endSec: segEndSec,
-                            validStartSec,
-                            validEndSec,
-                            lang: firstLang,
-                            engine: activeEngine,
-                            cues: firstTranslated.map(c => ({ start: c.startSec, end: c.endSec, text: c.text }))
-                        });
-                    }
-                }
+                await emitPartialPreview(rawSpans);
+                if (stopped || runVid !== activeVideoId) return;
             }
         }
     }
