@@ -940,7 +940,7 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
     assert.equal(downloads.length, 1);
     assert.equal(downloads[0].filename, '2026-11-22 MrBeast Epico (IA).txt');
     assert.match(copied, /Hola desde hilo 1\./);
-    assert.match(doc.getElementById('supratube-td-toast')?.textContent || '', /Transcripción IA descargada/);
+    assert.match(doc.getElementById('supratube-td-toast')?.textContent || '', /Transcripción IA .*descargada/);
     await new Promise(r => setTimeout(r, 480));
     ctrl.destroy();
 
@@ -1102,4 +1102,84 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
     assert.match(batchRes.text, /Mitad fragmento uno/);
     assert.match(batchRes.text, /Final fragmento dos/);
     assert.ok(progressEvents.some(p => p.phase === 'transcribing' && p.workerCount === 2));
+
+    // Part D: Switching selected model (turbo cached -> parakeet selected) ignores turbo cache and transcribes with Parakeet v3
+    const switchVid = 'modelSwitch01';
+    const { doc: docSw, win: winSw } = createMenuFakeDom({ pathname: '/watch', search: `?v=${switchVid}`, videoTitle: 'Modelo Elegido' });
+    docSw.documentElement.dataset.supratubeWhisperBridge = '1';
+    docSw.documentElement.dataset.supratubeSettings = JSON.stringify({ asrEngine: 'parakeet', aiAudioLang: 'auto' });
+    const swPlayer = docSw.createElement('div');
+    swPlayer.id = 'movie_player';
+    swPlayer.getDuration = () => 120;
+    swPlayer.getVideoData = () => ({ video_id: switchVid });
+    swPlayer.getPlayerResponse = () => ({
+        videoDetails: { videoId: switchVid, title: 'Modelo Elegido', lengthSeconds: '120' },
+        microformat: { playerMicroformatRenderer: { publishDate: '2026-12-12' } }
+    });
+    const swVidEl = docSw.createElement('video');
+    swVidEl.duration = 120;
+    swPlayer.appendChild(swVidEl);
+    docSw.body.appendChild(swPlayer);
+    winSw.__supratubeAudioTap = {
+        installed: true,
+        getSegments: vid => (vid === switchVid ? [{ seq: 1, videoId: switchVid, startSec: 0, endSec: 5, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) }] : [])
+    };
+    winSw.AudioContext = winBatch.AudioContext;
+    winSw.__supratubeFallbackCtrl = {
+        sameLangVideos: new Set(),
+        manualAudioByVid: new Set(),
+        autoAudioAppliedByVid: new Map(),
+        autoAudioConfirmedByVid: new Set(),
+        autoAudioAttemptsByVid: new Map(),
+        cache: new Map(),
+        aiSrtByVid: new Map([
+            [`${switchVid}:es:turbo:auto`, {
+                doneRanges: [{ start: 0, end: 118 }],
+                cues: [{ start: 0, end: 5, text: 'Caché vieja de Whisper Turbo.' }]
+            }]
+        ])
+    };
+    const swListeners = new Map();
+    const swCmds = [];
+    winSw.CustomEvent = class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } };
+    winSw.addEventListener = (t, fn) => {
+        if (!swListeners.has(t)) swListeners.set(t, new Set());
+        swListeners.get(t).add(fn);
+    };
+    winSw.removeEventListener = (t, fn) => swListeners.get(t)?.delete(fn);
+    winSw.dispatchEvent = ev => {
+        const d = ev?.detail;
+        if (ev?.type === 'supratube-whisper-cmd') {
+            swCmds.push(d);
+            if (d.action === 'start') {
+                setTimeout(() => {
+                    winSw.dispatchEvent(new winSw.CustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: switchVid } }));
+                }, 5);
+            } else if (d.action === 'transcribe_segment') {
+                setTimeout(() => {
+                    winSw.dispatchEvent(new winSw.CustomEvent('supratube-whisper-evt', {
+                        detail: {
+                            kind: 'srt_segment',
+                            videoId: switchVid,
+                            workerIndex: d.workerIndex,
+                            segId: d.segId,
+                            validStartSec: d.validStartSec,
+                            validEndSec: d.validEndSec,
+                            cues: [{ start: d.validStartSec, end: d.validEndSec, text: 'Transcrito nuevo con Parakeet v3 elegido.' }]
+                        }
+                    }));
+                }, 10);
+            }
+            return;
+        }
+        for (const fn of [...(swListeners.get(ev?.type) || [])]) fn(ev);
+    };
+
+    const swRes = await extractAiVideoTranscript({ videoId: switchVid, userLang: 'es', doc: docSw, win: winSw });
+    assert.equal(swRes.fromCache, false);
+    assert.equal(swRes.engine, 'parakeet');
+    assert.equal(swRes.modelLabel, 'Parakeet v3');
+    assert.equal(swCmds.find(c => c.action === 'start')?.asrEngine, 'parakeet');
+    assert.match(swRes.text, /Transcrito nuevo con Parakeet v3 elegido\./);
+    assert.doesNotMatch(swRes.text, /Caché vieja de Whisper Turbo/);
 });

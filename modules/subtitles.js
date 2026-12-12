@@ -446,6 +446,10 @@ function getFallbackCtrl(win) {
             autoAudioAttemptsByVid: new Map(),
             stopLoop: null,
             watchdogTimer: null,
+            bgPreVid: null,
+            bgPreKey: null,
+            stopBgPretranscribe: null,
+            iaDownloadInFlightVid: null,
             cache: new Map(),
             aiSrtByVid: new Map(),
             directAudioCache: null,
@@ -1628,6 +1632,14 @@ function resolveAsrEngineChoice(raw) {
     return 'turbo';
 }
 
+/** Human-readable display label for the selected local ASR engine. */
+export function formatAsrEngineLabel(raw) {
+    const engine = resolveAsrEngineChoice(raw);
+    if (engine === 'parakeet') return 'Parakeet v3';
+    if (engine === 'small') return 'Whisper Small';
+    return 'Whisper Turbo';
+}
+
 function readPreferredAsrEngine(doc) {
     try {
         const raw = doc?.documentElement?.dataset?.supratubeSettings;
@@ -2205,6 +2217,9 @@ export function startManualAiCaptions({
     );
     const hasTap = Boolean(tap?.installed && typeof tap.getSegments === 'function');
     const srtKey = `${videoId}:${baseUser}:${engine}:${audioLang}`;
+    if (typeof ctrl.stopBgPretranscribe === 'function') {
+        try { ctrl.stopBgPretranscribe({ keepWhisper: ctrl.bgPreVid === videoId && ctrl.bgPreKey === srtKey }); } catch {}
+    }
     const ok = (hasBridge && (hasTap || canTorrent))
         ? startAiPretranscribeFallback({
             player,
@@ -2239,6 +2254,70 @@ export function startManualAiCaptions({
     }
     syncAiSubtitleButtonState(doc, win);
     return ok;
+}
+
+/** Silently warm the local AI model and pre-transcribe fragments before the user clicks [IA]. */
+export function startBackgroundAiPretranscribe({
+    player,
+    videoId,
+    userLang = 'es',
+    asrEngine = '',
+    aiAudioLang = '',
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    requestFn = gmRequest
+} = {}) {
+    if (!player || !videoId || !doc || !win) return false;
+    if (doc?.documentElement?.dataset?.supratubeWhisperBridge !== '1') return false;
+    if (isFallbackCaptionsActive(win, videoId)) return false;
+
+    const ctrl = getFallbackCtrl(win);
+    if (ctrl.iaDownloadInFlightVid === videoId || ctrl.whisperVid === videoId) return false;
+
+    const video = resolveActiveVideoElement(player, doc);
+    if (!video) return false;
+
+    const baseUser = normalizeBaseLang(userLang) || 'es';
+    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
+    const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
+    const srtKey = `${videoId}:${baseUser}:${engine}:${audioLang}`;
+    if (ctrl.bgPreVid === videoId && ctrl.bgPreKey === srtKey) return true;
+
+    const tap = win.__supratubeAudioTap;
+    const hasTap = Boolean(tap?.installed && typeof tap.getSegments === 'function');
+    const canTorrent = Boolean(
+        (typeof win?.fetch === 'function' || typeof GM_xmlhttpRequest === 'function' || requestFn !== gmRequest) &&
+        (typeof win?.AudioContext === 'function' || typeof win?.webkitAudioContext === 'function' || typeof win?.OfflineAudioContext === 'function')
+    );
+    if (!hasTap && !canTorrent) return false;
+
+    return startAiPretranscribeFallback({
+        player,
+        video,
+        videoId,
+        userLang: baseUser,
+        asrEngine: engine,
+        aiAudioLang: audioLang,
+        srtKey,
+        manualForce: true,
+        silentBackground: true,
+        doc,
+        win,
+        requestFn
+    });
+}
+
+/** Stop silent background pre-transcription without disturbing any active subtitle UI. */
+export function stopBackgroundAiPretranscribe(win = typeof window !== 'undefined' ? window : null, opts = {}) {
+    const ctrl = getFallbackCtrl(win);
+    if (typeof ctrl.stopBgPretranscribe === 'function') {
+        try { ctrl.stopBgPretranscribe(opts); } catch {}
+        ctrl.stopBgPretranscribe = null;
+    }
+    if (!opts?.keepWhisper) {
+        ctrl.bgPreVid = null;
+        ctrl.bgPreKey = null;
+    }
 }
 
 /** Restart active AI live subtitles when the user switches ASR motor or voice language in the popup menu. */
@@ -4245,7 +4324,7 @@ async function decodeMediaSegmentTo16kPcm(seg, ctxHolder, win) {
     return downsampleFloat32To16k(monoSrc, audioBuf.sampleRate || 16000);
 }
 
-function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTail, queue) {
+function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTail, queue, focusSec = -1) {
     const durSec = mono16k.length / 16000;
     const decodedEndSec = +(nextSeg.startSec + durSec).toFixed(3);
     const segValidEndSec = Math.min(nextSeg.endSec > nextSeg.startSec ? nextSeg.endSec : decodedEndSec, decodedEndSec);
@@ -4264,29 +4343,59 @@ function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTail, queue) {
         : null;
 
     const MAX_WIN_SEC = 10;
+    const FAST_WIN_SEC = 3.4;
     const OVERLAP_SEC = 0.8;
-    let vCursor = nextSeg.startSec;
-    while (vCursor < segValidEndSec - 0.15) {
-        const vEnd = Math.min(segValidEndSec, +(vCursor + MAX_WIN_SEC).toFixed(3));
+
+    const pushSubWindow = (vStart, vEnd, markEndOverride = null, fastFirst = false) => {
+        if (vEnd - vStart < 0.15) return;
         const isLastWin = vEnd >= segValidEndSec - 0.05;
-        const markEnd = isLastWin ? Math.max(nextSeg.endSec, vEnd) : vEnd;
-        const wStart = Math.max(fullStartSec, +(vCursor - OVERLAP_SEC).toFixed(3));
+        const markEnd = markEndOverride != null
+            ? markEndOverride
+            : (isLastWin ? Math.max(nextSeg.endSec, vEnd) : vEnd);
+        const wStart = Math.max(fullStartSec, +(vStart - OVERLAP_SEC).toFixed(3));
         const sOff = Math.max(0, Math.round((wStart - fullStartSec) * 16000));
         const eOff = Math.min(fullPcm.length, Math.round((vEnd - fullStartSec) * 16000));
         const slice = fullPcm.subarray(sOff, eOff);
         if (slice.length >= 256) {
             queue.push({
                 seq: nextSeg.seq,
-                segId: `${nextSeg.seq}:${vCursor.toFixed(2)}`,
+                segId: `${nextSeg.seq}:${vStart.toFixed(2)}`,
                 startSec: +wStart.toFixed(3),
                 endSec: +vEnd.toFixed(3),
-                validStartSec: +vCursor.toFixed(3),
+                validStartSec: +vStart.toFixed(3),
                 validEndSec: +markEnd.toFixed(3),
+                ...(fastFirst ? { fastFirst: true } : {}),
                 pcm16B64: pcm16ToBase64(float32ToPcm16(slice))
             });
         }
-        vCursor = vEnd;
+    };
+
+    const sliceSequentialRange = (rangeStart, rangeEnd, isFinalEnd) => {
+        let vCursor = rangeStart;
+        while (vCursor < rangeEnd - 0.15) {
+            const vEnd = Math.min(rangeEnd, +(vCursor + MAX_WIN_SEC).toFixed(3));
+            const markEnd = (isFinalEnd && vEnd >= rangeEnd - 0.05) ? Math.max(nextSeg.endSec, vEnd) : vEnd;
+            pushSubWindow(vCursor, vEnd, markEnd, false);
+            vCursor = vEnd;
+        }
+    };
+
+    if (durSec > 6.5 && focusSec >= nextSeg.startSec && focusSec < segValidEndSec - 0.3) {
+        if (focusSec < nextSeg.startSec + FAST_WIN_SEC) {
+            const fastEnd = Math.min(segValidEndSec, +(nextSeg.startSec + FAST_WIN_SEC).toFixed(3));
+            pushSubWindow(nextSeg.startSec, fastEnd, null, true);
+            sliceSequentialRange(fastEnd, segValidEndSec, true);
+        } else {
+            const fastStart = Math.max(nextSeg.startSec, +(focusSec - 0.2).toFixed(3));
+            const fastEnd = Math.min(segValidEndSec, +(fastStart + FAST_WIN_SEC).toFixed(3));
+            pushSubWindow(fastStart, fastEnd, null, true);
+            sliceSequentialRange(nextSeg.startSec, fastStart, false);
+            sliceSequentialRange(fastEnd, segValidEndSec, true);
+        }
+        return nextPrevTail;
     }
+
+    sliceSequentialRange(nextSeg.startSec, segValidEndSec, true);
     return nextPrevTail;
 }
 
@@ -4741,26 +4850,38 @@ function startAiPretranscribeFallback({
     aiAudioLang = '',
     srtKey,
     manualForce = true,
+    silentBackground = false,
     doc,
     win,
     requestFn = gmRequest
 }) {
     const ctrl = getFallbackCtrl(win);
-    if (typeof ctrl.stopWhisper === 'function') {
-        try { ctrl.stopWhisper(); } catch {}
-        ctrl.stopWhisper = null;
-    }
-    if (typeof ctrl.stopLoop === 'function') {
-        try { ctrl.stopLoop(); } catch {}
-        ctrl.stopLoop = null;
-    }
-    if (typeof ctrl.stopInPageStt === 'function') {
-        try { ctrl.stopInPageStt(); } catch {}
-        ctrl.stopInPageStt = null;
-    }
-    if (typeof ctrl.stopPretranscribe === 'function') {
-        try { ctrl.stopPretranscribe(); } catch {}
-        ctrl.stopPretranscribe = null;
+    if (silentBackground) {
+        if (typeof ctrl.stopBgPretranscribe === 'function') {
+            try { ctrl.stopBgPretranscribe({ keepWhisper: false }); } catch {}
+            ctrl.stopBgPretranscribe = null;
+        }
+    } else {
+        if (typeof ctrl.stopBgPretranscribe === 'function') {
+            try { ctrl.stopBgPretranscribe({ keepWhisper: ctrl.bgPreVid === videoId && ctrl.bgPreKey === srtKey }); } catch {}
+            ctrl.stopBgPretranscribe = null;
+        }
+        if (typeof ctrl.stopWhisper === 'function') {
+            try { ctrl.stopWhisper(); } catch {}
+            ctrl.stopWhisper = null;
+        }
+        if (typeof ctrl.stopLoop === 'function') {
+            try { ctrl.stopLoop(); } catch {}
+            ctrl.stopLoop = null;
+        }
+        if (typeof ctrl.stopInPageStt === 'function') {
+            try { ctrl.stopInPageStt(); } catch {}
+            ctrl.stopInPageStt = null;
+        }
+        if (typeof ctrl.stopPretranscribe === 'function') {
+            try { ctrl.stopPretranscribe(); } catch {}
+            ctrl.stopPretranscribe = null;
+        }
     }
 
     const wantBase = normalizeBaseLang(userLang) || 'es';
@@ -4776,27 +4897,62 @@ function startAiPretranscribeFallback({
         setBoundedCache(ctrl.aiSrtByVid, srtKey, track, 10);
     }
 
-    ctrl.activeVid = videoId;
-    ctrl.whisperVid = videoId;
-    ctrl.whisperManualForce = Boolean(manualForce);
-    ctrl.manualOverlayActive = true;
-    ctrl.forceOverlay = true;
-    ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
-    ctrl.lastWhisperPct = track.cues.length > 0 ? 100 : 0;
+    if (silentBackground) {
+        ctrl.bgPreVid = videoId;
+        ctrl.bgPreKey = srtKey;
+    } else {
+        ctrl.activeVid = videoId;
+        ctrl.whisperVid = videoId;
+        ctrl.whisperManualForce = Boolean(manualForce);
+        ctrl.manualOverlayActive = true;
+        ctrl.forceOverlay = true;
+        ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
+        ctrl.lastWhisperPct = track.cues.length > 0 ? 100 : 0;
 
-    video?.setAttribute?.('data-supratube-whisper-target', videoId);
-    deactivateNativeCcButtonVisual(player, doc, win);
-    syncAiSubtitleButtonState(doc, win);
-    startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks: () => track.cues });
+        video?.setAttribute?.('data-supratube-whisper-target', videoId);
+        deactivateNativeCcButtonVisual(player, doc, win);
+        syncAiSubtitleButtonState(doc, win);
+    }
 
     let effectiveDurationSec = resolveVideoDurationSec(player, video, win);
-    const workerCount = 2;
+    const workerCount = silentBackground ? 1 : 2;
     const cornerLangLabel = formatAiCornerLangLabel(wantBase);
     let stopped = false;
     let bridgeReady = false;
     let modelReady = track.cues.length > 0;
     let torrentSegments = null;
+    let provisionalCues = [];
+
+    const activeAudioForManifest = prefAudioLang && prefAudioLang !== 'auto'
+        ? prefAudioLang
+        : detectVideoAudioLang({
+            activeAudioTrack: player?.getAudioTrack?.(),
+            availableAudioTracks: player?.getAvailableAudioTracks?.(),
+            playerResponse: player?.getPlayerResponse?.()
+        });
+    if (ctrl.torrentManifestCache?.size) {
+        let cachedManifest = ctrl.torrentManifestCache.get(`${videoId}:${activeAudioForManifest || 'default'}`);
+        if (!cachedManifest) {
+            for (const [k, v] of ctrl.torrentManifestCache.entries()) {
+                if (k.startsWith(`${videoId}:`)) {
+                    cachedManifest = v;
+                    break;
+                }
+            }
+        }
+        if (cachedManifest && (Date.now() - cachedManifest.createdAt < 10 * 60 * 1000)) {
+            const cachedList = cachedManifest.mode === 'sidx' && cachedManifest.fragments?.length
+                ? cachedManifest.fragments
+                : (cachedManifest.mode === 'pcm16' && cachedManifest.windows?.length ? cachedManifest.windows : null);
+            if (cachedList) {
+                torrentSegments = cachedList;
+                effectiveDurationSec = Math.max(effectiveDurationSec, Number(cachedManifest.durationSec) || 0);
+            }
+        }
+    }
+
     const canTorrentDecode = Boolean(
+        !torrentSegments &&
         (typeof win?.fetch === 'function' || typeof GM_xmlhttpRequest === 'function' || requestFn !== gmRequest) &&
         (typeof win?.AudioContext === 'function' || typeof win?.webkitAudioContext === 'function' || typeof win?.OfflineAudioContext === 'function')
     );
@@ -4811,9 +4967,18 @@ function startAiPretranscribeFallback({
     const decodeCtxHolder = { ctx: null };
     let ackTimer = null;
     let mseEmptyTimer = null;
+    let provisionalFallbackTimer = null;
+
+    const isStillRunningSession = () => {
+        if (stopped) return false;
+        if (silentBackground) {
+            return ctrl.bgPreVid === videoId && !ctrl.whisperVid && !ctrl.iaDownloadInFlightVid;
+        }
+        return ctrl.whisperVid === videoId && ctrl.activeVid === videoId;
+    };
 
     const showCorner = (subLine, autoFadeMs = 4200) => {
-        if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
+        if (silentBackground || !isStillRunningSession()) return;
         showAiCornerBanner(player, doc, win, { langLabel: cornerLangLabel, subLine, autoFadeMs });
     };
 
@@ -4824,12 +4989,28 @@ function startAiPretranscribeFallback({
         return Boolean(findActiveChunkText(track.cues, sec));
     };
 
-    const curSecInit = Number(video?.currentTime) || 0;
-    if (isTimeCovered(curSecInit)) {
-        cornerConfigShown = true;
-        showCorner(video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.', video?.paused ? 0 : 4200);
-    } else {
-        showCorner('Pre-transcribiendo subtítulos IA...', 0);
+    if (!silentBackground) {
+        startFallbackSyncLoop({
+            player,
+            video,
+            videoId,
+            doc,
+            win,
+            getChunks: () => {
+                const t = Number(video?.currentTime) || 0;
+                if (!provisionalCues.length || isTimeCovered(t)) return track.cues;
+                return provisionalCues;
+            }
+        });
+        ctrl.tickFallbackLoop?.();
+
+        const curSecInit = Number(video?.currentTime) || 0;
+        if (isTimeCovered(curSecInit)) {
+            cornerConfigShown = true;
+            showCorner(video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.', video?.paused ? 0 : 4200);
+        } else {
+            showCorner(`Cargando ${formatAsrEngineLabel(engine)}...`, 0);
+        }
     }
 
     const cleanupLocalOnly = () => {
@@ -4837,8 +5018,10 @@ function startAiPretranscribeFallback({
         stopped = true;
         clearTimeout(ackTimer);
         clearTimeout(mseEmptyTimer);
+        clearTimeout(provisionalFallbackTimer);
         ackTimer = null;
         mseEmptyTimer = null;
+        provisionalFallbackTimer = null;
         win?.removeEventListener?.('supratube-whisper-evt', onEvt);
         win?.removeEventListener?.('supratube-audio-segment', onAudioSeg);
         video?.removeEventListener?.('seeked', onSeek);
@@ -4851,6 +5034,15 @@ function startAiPretranscribeFallback({
 
     const fallbackToLiveStreaming = () => {
         if (stopped) return;
+        if (silentBackground) {
+            cleanupLocalOnly();
+            if (ctrl.bgPreVid === videoId) {
+                ctrl.bgPreVid = null;
+                ctrl.bgPreKey = null;
+                ctrl.stopBgPretranscribe = null;
+            }
+            return;
+        }
         cleanupLocalOnly();
         if (ctrl.stopPretranscribe) ctrl.stopPretranscribe = null;
         if (typeof ctrl.stopLoop === 'function') {
@@ -4876,13 +5068,17 @@ function startAiPretranscribeFallback({
     };
 
     const dispatchJob = (workerIndex, winJob) => {
+        if (!silentBackground && workerIndex === 0 && winJob && !winJob.fastFirst) {
+            const curSecNow = Number(video?.currentTime) || 0;
+            if (!isTimeCovered(curSecNow)) winJob.fastFirst = true;
+        }
         inflightByWorker[workerIndex] = winJob;
         dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId, workerIndex, ...winJob });
     };
 
     const pumpWorker = async (workerIndex = 0) => {
-        if (stopped || !bridgeReady || pumpingByWorker[workerIndex] || inflightByWorker[workerIndex]) return;
-        if (ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
+        if (!bridgeReady || pumpingByWorker[workerIndex] || inflightByWorker[workerIndex]) return;
+        if (!isStillRunningSession()) return;
 
         const queue = pendingSubWindowsByWorker[workerIndex];
         if (queue.length > 0) {
@@ -4912,7 +5108,11 @@ function startAiPretranscribeFallback({
                 return;
             }
             if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
-            dispatchJob(workerIndex, buildDirectWindowJob(nextSeg));
+            const directJob = buildDirectWindowJob(nextSeg);
+            if (!silentBackground && workerIndex === 0 && !isTimeCovered(curSec)) {
+                directJob.fastFirst = true;
+            }
+            dispatchJob(workerIndex, directJob);
             return;
         }
 
@@ -4920,7 +5120,7 @@ function startAiPretranscribeFallback({
         if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
         try {
             const mono16k = await materializeSegmentTo16kPcm(nextSeg, decodeCtxHolder, win, requestFn);
-            if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
+            if (!isStillRunningSession()) return;
             decodeFailCount = 0;
 
             const durSec = mono16k.length / 16000;
@@ -4929,7 +5129,8 @@ function startAiPretranscribeFallback({
                 if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
                 return;
             }
-            prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue);
+            const focusSec = (!silentBackground && workerIndex === 0) ? (Number(video?.currentTime) || 0) : -1;
+            prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue, focusSec);
             if (!queue.length && nextSeg.seq != null) {
                 track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
                 inflightSegSeqs.delete(nextSeg.seq);
@@ -4946,9 +5147,9 @@ function startAiPretranscribeFallback({
             pumpingByWorker[workerIndex] = false;
         }
 
-        if (!stopped && queue.length > 0 && !inflightByWorker[workerIndex]) {
+        if (isStillRunningSession() && queue.length > 0 && !inflightByWorker[workerIndex]) {
             dispatchJob(workerIndex, queue.shift());
-        } else if (!stopped && !inflightByWorker[workerIndex]) {
+        } else if (isStillRunningSession() && !inflightByWorker[workerIndex]) {
             void pumpWorker(workerIndex);
         }
     };
@@ -4959,13 +5160,175 @@ function startAiPretranscribeFallback({
         }
     };
 
+    const applyProvisionalCueSource = async (srcCues, srcLang = '', alreadyTranslated = false) => {
+        if (!Array.isArray(srcCues) || !srcCues.length || !isStillRunningSession()) return false;
+        if (isTimeCovered(Number(video?.currentTime) || 0)) return false;
+        const srcBase = normalizeBaseLang(srcLang);
+        const needsTrans = !alreadyTranslated && (!srcBase || srcBase !== wantBase);
+        if (!needsTrans) {
+            provisionalCues = srcCues.map(c => ({
+                start: c.start,
+                end: c.end,
+                text: formatTraditionalTwoLines(c.text, 42)
+            }));
+            ctrl.tickFallbackLoop?.();
+            return true;
+        }
+
+        const liveSec = Number(video?.currentTime) || 0;
+        const windowIdxs = [];
+        for (let i = 0; i < srcCues.length; i++) {
+            if (srcCues[i].end >= liveSec - 2 && srcCues[i].start <= liveSec + 45) {
+                windowIdxs.push(i);
+                if (windowIdxs.length >= 14) break;
+            }
+        }
+        if (!windowIdxs.length) {
+            for (let i = 0; i < Math.min(12, srcCues.length); i++) windowIdxs.push(i);
+        }
+
+        const fastOut = await translateCueBatch({
+            texts: windowIdxs.map(idx => srcCues[idx].text),
+            sourceLang: srcBase || 'auto',
+            targetLang: wantBase,
+            requestFn
+        });
+        if (!isStillRunningSession() || isTimeCovered(Number(video?.currentTime) || 0)) return false;
+
+        const translatedMap = new Map();
+        for (let k = 0; k < windowIdxs.length; k++) {
+            const tTxt = fastOut?.[k] || srcCues[windowIdxs[k]].text;
+            translatedMap.set(windowIdxs[k], formatTraditionalTwoLines(tTxt, 42));
+        }
+        provisionalCues = windowIdxs.map(idx => ({
+            start: srcCues[idx].start,
+            end: srcCues[idx].end,
+            text: translatedMap.get(idx)
+        }));
+        ctrl.tickFallbackLoop?.();
+
+        for (let startIdx = 0; startIdx < srcCues.length; startIdx += 25) {
+            if (!isStillRunningSession()) return true;
+            const batchIndices = [];
+            for (let j = startIdx; j < Math.min(srcCues.length, startIdx + 25); j++) {
+                if (!translatedMap.has(j)) batchIndices.push(j);
+            }
+            if (!batchIndices.length) continue;
+            const trBatch = await translateCueBatch({
+                texts: batchIndices.map(idx => srcCues[idx].text),
+                sourceLang: srcBase || 'auto',
+                targetLang: wantBase,
+                requestFn
+            }).catch(() => []);
+            for (let k = 0; k < batchIndices.length; k++) {
+                const idx = batchIndices[k];
+                translatedMap.set(idx, formatTraditionalTwoLines(trBatch?.[k] || srcCues[idx].text, 42));
+            }
+            provisionalCues = srcCues
+                .map((c, idx) => (translatedMap.has(idx) ? { start: c.start, end: c.end, text: translatedMap.get(idx) } : null))
+                .filter(Boolean);
+            if (!isTimeCovered(Number(video?.currentTime) || 0)) {
+                ctrl.tickFallbackLoop?.();
+            }
+        }
+        return true;
+    };
+
+    const hydrateProvisionalPlayheadCues = async () => {
+        if (silentBackground || !isStillRunningSession()) return;
+        const curSecNow = Number(video?.currentTime) || 0;
+        if (isTimeCovered(curSecNow)) return;
+
+        const ttState = getTtState(win);
+        const fastTarget = ttState.cuesByVid?.get(videoId);
+        if (fastTarget?.cues?.length && normalizeBaseLang(fastTarget.lang) === wantBase) {
+            if (await applyProvisionalCueSource(fastTarget.cues, fastTarget.lang, true)) return;
+        }
+        const fastOrigin = ttState.originCuesByVid?.get(videoId);
+        if (fastOrigin?.cues?.length) {
+            if (await applyProvisionalCueSource(fastOrigin.cues, fastOrigin.lang, false)) return;
+        }
+
+        const hasKnownCaptionMeta = Boolean(
+            fastTarget?.cues?.length ||
+            fastOrigin?.cues?.length ||
+            player?.getPlayerResponse?.()?.captions ||
+            win?.ytInitialPlayerResponse?.captions ||
+            (Array.isArray(player?.getOption?.('captions', 'tracklist')) && player.getOption('captions', 'tracklist').length) ||
+            typeof win?.fetch === 'function'
+        );
+
+        if (hasKnownCaptionMeta && typeof __supratubeTdExports?.tdRecoverRawSubtitleCues === 'function') {
+            try {
+                const tracklist = player?.getOption?.('captions', 'tracklist');
+                const raw = await __supratubeTdExports.tdRecoverRawSubtitleCues({
+                    videoId,
+                    userLang: wantBase,
+                    captionTracksHint: Array.isArray(tracklist) ? tracklist : [],
+                    doc,
+                    win,
+                    requestFn
+                });
+                if (raw?.cues?.length && await applyProvisionalCueSource(raw.cues, raw.lang, raw.alreadyTranslated)) {
+                    return;
+                }
+            } catch {}
+        }
+
+        if (!isStillRunningSession() || typeof win?.fetch !== 'function') return;
+        provisionalFallbackTimer = setTimeout(async () => {
+            provisionalFallbackTimer = null;
+            if (!isStillRunningSession() || provisionalCues.length) return;
+            const liveSec = Number(video?.currentTime) || 0;
+            if (isTimeCovered(liveSec)) return;
+            const segs = torrentSegments || tap?.getSegments?.(videoId, video) || [];
+            const activeSeg = segs.find(s => s && s.startSec <= liveSec + 0.5 && s.endSec > liveSec) || segs[0];
+            if (!activeSeg) return;
+            try {
+                let pcm16Slice = null;
+                let sliceStartSec = Math.max(0, liveSec - 0.2);
+                let sliceEndSec = sliceStartSec + 3.4;
+                if (activeSeg.isDirectPcm && activeSeg.pcm16Slice?.length >= 256) {
+                    pcm16Slice = activeSeg.pcm16Slice;
+                    sliceStartSec = Number(activeSeg.validStartSec ?? activeSeg.startSec) || 0;
+                    sliceEndSec = Number(activeSeg.validEndSec ?? activeSeg.endSec) || (sliceStartSec + 3.4);
+                } else {
+                    const mono16k = await materializeSegmentTo16kPcm(activeSeg, decodeCtxHolder, win, requestFn);
+                    if (!isStillRunningSession() || isTimeCovered(Number(video?.currentTime) || 0)) return;
+                    const offStart = Math.max(0, Math.round((sliceStartSec - activeSeg.startSec) * 16000));
+                    const offEnd = Math.min(mono16k.length, offStart + Math.round(3.4 * 16000));
+                    if (offEnd - offStart < 4000) return;
+                    pcm16Slice = float32ToPcm16(mono16k.subarray(offStart, offEnd));
+                    sliceEndSec = +(sliceStartSec + (offEnd - offStart) / 16000).toFixed(2);
+                }
+                const hfRes = await transcribePcm16ViaHfSpace(pcm16Slice, requestFn, win);
+                if (!hfRes?.ok || !isStillRunningSession() || isTimeCovered(Number(video?.currentTime) || 0)) return;
+                const cleaned = cleanInPageWhisperText(hfRes.text || '');
+                if (!cleaned) return;
+                const finalLine = await translateAiTextImmediate(cleaned, wantBase, requestFn, spokenLang);
+                if (!finalLine || !isStillRunningSession() || isTimeCovered(Number(video?.currentTime) || 0)) return;
+                provisionalCues = [{
+                    start: sliceStartSec,
+                    end: Math.max(sliceEndSec, sliceStartSec + 3.5),
+                    text: formatTraditionalTwoLines(finalLine, 42)
+                }];
+                ctrl.tickFallbackLoop?.();
+            } catch {}
+        }, 650);
+        if (typeof provisionalFallbackTimer?.unref === 'function') provisionalFallbackTimer.unref();
+    };
+
+    if (!silentBackground && !isTimeCovered(Number(video?.currentTime) || 0)) {
+        void hydrateProvisionalPlayheadCues();
+    }
+
     const armMseEmptyWatchdog = () => {
-        if (mseEmptyTimer || stopped || video?.paused || track.cues.length > 0 || torrentSegments?.length || torrentPending) return;
+        if (silentBackground || mseEmptyTimer || stopped || video?.paused || track.cues.length > 0 || torrentSegments?.length || torrentPending) return;
         const existingSegs = tap?.getSegments?.(videoId, video) || [];
         if (existingSegs.length > 0) return;
         mseEmptyTimer = setTimeout(() => {
             mseEmptyTimer = null;
-            if (stopped || ctrl.whisperVid !== videoId || track.cues.length > 0 || torrentSegments?.length || torrentPending || inflightByWorker.some(Boolean)) return;
+            if (!isStillRunningSession() || track.cues.length > 0 || torrentSegments?.length || torrentPending || inflightByWorker.some(Boolean)) return;
             const nowSegs = tap?.getSegments?.(videoId, video) || [];
             if (!nowSegs.length && !video?.paused) {
                 fallbackToLiveStreaming();
@@ -4977,7 +5340,7 @@ function startAiPretranscribeFallback({
     if (canTorrentDecode) {
         void resolveTorrentAudioManifest({ videoId, player, doc, win, requestFn }).then(manifest => {
             torrentPending = false;
-            if (stopped || ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return;
+            if (!isStillRunningSession()) return;
             const segList = manifest?.mode === 'sidx' && manifest.fragments?.length
                 ? manifest.fragments
                 : (manifest?.mode === 'pcm16' && manifest.windows?.length ? manifest.windows : null);
@@ -5017,7 +5380,7 @@ function startAiPretranscribeFallback({
         const d = ev?.detail;
         if (!d || typeof d !== 'object') return;
         if (d.videoId && d.videoId !== videoId) return;
-        if (stopped || ctrl.whisperVid !== videoId) return;
+        if (!isStillRunningSession()) return;
 
         if (d.kind === 'ack' || d.kind === 'ready' || d.kind === 'lang_detected') {
             clearTimeout(ackTimer);
@@ -5025,23 +5388,27 @@ function startAiPretranscribeFallback({
             bridgeReady = true;
             if (d.kind === 'ready') {
                 modelReady = true;
-                ctrl.lastWhisperPct = 100;
+                if (!silentBackground) ctrl.lastWhisperPct = 100;
             }
-            if (d.kind === 'lang_detected' && !ctrl.hasReceivedWhisperCaption) {
+            if (d.kind === 'lang_detected' && !silentBackground && !ctrl.hasReceivedWhisperCaption) {
                 const langLabel = d.lang === 'es' ? 'Español' : (d.lang === 'en' ? 'Inglés' : String(d.lang || '').toUpperCase());
                 showCorner(`Voz detectada (${langLabel}) · pre-transcribiendo fragmentos...`, 0);
             }
             pumpAllWorkers();
             return;
         }
-        if (d.kind === 'same_language' && !manualForce) {
+        if (d.kind === 'same_language' && !manualForce && !silentBackground) {
             clearFallbackCaptions(doc, win);
             return;
         }
         if (d.kind === 'progress') {
-            if (ctrl.hasReceivedWhisperCaption || modelReady || ctrl.lastWhisperPct >= 100) return;
+            if (silentBackground || ctrl.hasReceivedWhisperCaption || modelReady || ctrl.lastWhisperPct >= 100) return;
             ctrl.lastWhisperPct = Number(d.pct) || 0;
-            if (d.pct > 0 && d.pct < 100) showCorner(`Subtítulos IA (${d.pct}%)...`, 0);
+            if (d.phase === 'compiling') {
+                showCorner(`Compilando ${formatAsrEngineLabel(engine)}...`, 0);
+            } else if (d.pct > 0 && d.pct < 100) {
+                showCorner(`Cargando ${formatAsrEngineLabel(engine)} (${d.pct}%)...`, 0);
+            }
             return;
         }
         if (d.kind === 'srt_segment') {
@@ -5050,7 +5417,26 @@ function startAiPretranscribeFallback({
             ackTimer = null;
             mseEmptyTimer = null;
             modelReady = true;
-            ctrl.lastWhisperPct = 100;
+            if (!silentBackground) ctrl.lastWhisperPct = 100;
+
+            if (d.partial) {
+                const pCues = Array.isArray(d.cues) ? d.cues.filter(c => c && String(c.text || '').trim()) : [];
+                if (pCues.length) {
+                    const pStart = Math.max(0, Number(pCues[0].start) || 0);
+                    const pEnd = Math.max(pStart + 0.05, Number(pCues[pCues.length - 1].end) || (pStart + 0.5));
+                    track.cues = mergeSrtSegmentCues(track.cues, pStart, pEnd, pCues);
+                }
+                if (!silentBackground) {
+                    ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
+                    if (!video?.paused && !cornerConfigShown && track.cues.length > 0) {
+                        cornerConfigShown = true;
+                        showCorner('Haz clic en ⚙ para acceder a la configuración.', 4200);
+                    }
+                    ctrl.tickFallbackLoop?.();
+                    syncAiSubtitleButtonState(doc, win);
+                }
+                return;
+            }
 
             const vStart = Number(d.validStartSec ?? d.startSec) || 0;
             const vEnd = Number(d.validEndSec ?? d.endSec) || vStart;
@@ -5071,29 +5457,40 @@ function startAiPretranscribeFallback({
                 if (!stillQueued) inflightSegSeqs.delete(finishedJob.seq);
             }
 
-            ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
-            const nowSec = Number(video?.currentTime) || 0;
-            if (video?.paused) {
-                const denom = effectiveDurationSec > 0 ? effectiveDurationSec : Math.max(1, vEnd);
-                const cov = computeCoveredSeconds(track.doneRanges, denom);
-                const pct = Math.min(100, Math.max(1, Math.round((cov / denom) * 100)));
-                showCorner(
-                    pct >= 100
-                        ? 'Subtítulos IA listos (reproduce el video)'
-                        : `Subtítulos IA (${pct}% en segundo plano · reproduce cuando quieras)`,
-                    0
-                );
-            } else if (!cornerConfigShown && (isTimeCovered(nowSec) || track.cues.length > 0)) {
-                cornerConfigShown = true;
-                showCorner('Haz clic en ⚙ para acceder a la configuración.', 4200);
+            if (!silentBackground) {
+                ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
+                const nowSec = Number(video?.currentTime) || 0;
+                if (video?.paused) {
+                    const denom = effectiveDurationSec > 0 ? effectiveDurationSec : Math.max(1, vEnd);
+                    const cov = computeCoveredSeconds(track.doneRanges, denom);
+                    const pct = Math.min(100, Math.max(1, Math.round((cov / denom) * 100)));
+                    showCorner(
+                        pct >= 100
+                            ? 'Subtítulos IA listos (reproduce el video)'
+                            : `Subtítulos IA (${pct}% en segundo plano · reproduce cuando quieras)`,
+                        0
+                    );
+                } else if (!cornerConfigShown && (isTimeCovered(nowSec) || track.cues.length > 0)) {
+                    cornerConfigShown = true;
+                    showCorner('Haz clic en ⚙ para acceder a la configuración.', 4200);
+                }
+                ctrl.tickFallbackLoop?.();
+                syncAiSubtitleButtonState(doc, win);
             }
-            ctrl.tickFallbackLoop?.();
-            syncAiSubtitleButtonState(doc, win);
             pumpAllWorkers();
             return;
         }
         if (d.kind === 'preempted') {
-            clearFallbackCaptions(doc, win);
+            if (silentBackground) {
+                cleanupLocalOnly();
+                if (ctrl.bgPreVid === videoId) {
+                    ctrl.bgPreVid = null;
+                    ctrl.bgPreKey = null;
+                    ctrl.stopBgPretranscribe = null;
+                }
+            } else {
+                clearFallbackCaptions(doc, win);
+            }
             return;
         }
         if (d.kind === 'error') {
@@ -5106,18 +5503,32 @@ function startAiPretranscribeFallback({
     video?.addEventListener?.('seeked', onSeek, { passive: true });
     video?.addEventListener?.('play', onPlay, { passive: true });
 
-    ctrl.stopPretranscribe = () => {
-        cleanupLocalOnly();
-        video?.removeAttribute?.('data-supratube-whisper-target');
-        dispatchWhisperCmd(win, { action: 'stop', videoId });
-    };
+    if (silentBackground) {
+        ctrl.stopBgPretranscribe = ({ keepWhisper = false } = {}) => {
+            cleanupLocalOnly();
+            if (ctrl.bgPreVid === videoId) {
+                ctrl.bgPreVid = null;
+                ctrl.bgPreKey = null;
+                ctrl.stopBgPretranscribe = null;
+            }
+            if (!keepWhisper && !ctrl.whisperVid && !ctrl.iaDownloadInFlightVid) {
+                dispatchWhisperCmd(win, { action: 'stop', videoId });
+            }
+        };
+    } else {
+        ctrl.stopPretranscribe = () => {
+            cleanupLocalOnly();
+            video?.removeAttribute?.('data-supratube-whisper-target');
+            dispatchWhisperCmd(win, { action: 'stop', videoId });
+        };
+    }
 
     ackTimer = setTimeout(() => {
         ackTimer = null;
-        if (!stopped && !bridgeReady && ctrl.whisperVid === videoId) {
+        if (!stopped && !bridgeReady && isStillRunningSession()) {
             fallbackToLiveStreaming();
         }
-    }, 1800);
+    }, 8000);
     if (typeof ackTimer?.unref === 'function') ackTimer.unref();
 
     armMseEmptyWatchdog();
@@ -7419,10 +7830,12 @@ export const __supratubeTdExports = (() => {
         }).catch(() => ({ title: title || vid, publishDate: publishDate || '0000-00-00', player }));
     }
 
-    /** Generate (or export cached) full AI transcript using 5-minute parallel worker threads on long videos. */
+    /** Generate (or export cached) full AI transcript using the currently selected local ASR engine. */
     async function extractAiVideoTranscript({
         videoId,
         userLang = 'es',
+        asrEngine = '',
+        aiAudioLang = '',
         titleHint = '',
         dateHint = '0000-00-00',
         doc = typeof document !== 'undefined' ? document : null,
@@ -7438,8 +7851,9 @@ export const __supratubeTdExports = (() => {
         }
 
         const baseUser = normalizeBaseLang(userLang) || 'es';
-        const engine = resolveAsrEngineChoice(readPreferredAsrEngine(doc));
-        const audioLang = readPreferredAiAudioLang(doc) || 'auto';
+        const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
+        const modelLabel = formatAsrEngineLabel(engine);
+        const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
         const srtKey = `${vid}:${baseUser}:${engine}:${audioLang}`;
         const ctrl = getFallbackCtrl(win);
 
@@ -7451,15 +7865,6 @@ export const __supratubeTdExports = (() => {
         const durationSec = resolveVideoDurationSec(player, video, win);
 
         let track = ctrl.aiSrtByVid.get(srtKey);
-        if (!track) {
-            const prefix = `${vid}:${baseUser}:`;
-            for (const [k, v] of ctrl.aiSrtByVid.entries()) {
-                if (k.startsWith(prefix) && v?.cues?.length) {
-                    track = v;
-                    break;
-                }
-            }
-        }
         if (!track) {
             track = { cues: [], doneRanges: [] };
             setBoundedCache(ctrl.aiSrtByVid, srtKey, track, 10);
@@ -7481,6 +7886,8 @@ export const __supratubeTdExports = (() => {
                 title,
                 publishDate,
                 lang: baseUser,
+                engine,
+                modelLabel,
                 cueCount: track.cues.length,
                 workerCount,
                 chunkCount,
@@ -7536,6 +7943,10 @@ export const __supratubeTdExports = (() => {
         const spokenLang = inferVideoSpokenLang(player, doc, win, '', audioLang);
 
         const hadLiveOverlay = ctrl.whisperVid === vid && ctrl.activeVid === vid && ctrl.manualOverlayActive;
+        if (typeof ctrl.stopBgPretranscribe === 'function') {
+            try { ctrl.stopBgPretranscribe({ keepWhisper: ctrl.bgPreVid === vid && ctrl.bgPreKey === srtKey }); } catch {}
+            ctrl.stopBgPretranscribe = null;
+        }
         if (typeof ctrl.stopPretranscribe === 'function') {
             try { ctrl.stopPretranscribe(); } catch {}
             ctrl.stopPretranscribe = null;
@@ -7549,225 +7960,254 @@ export const __supratubeTdExports = (() => {
             ctrl.stopInPageStt = null;
         }
 
-        await new Promise((resolve, reject) => {
-            let settled = false;
-            let bridgeReady = false;
-            const pumpingByWorker = Array.from({ length: WORKER_COUNT }, () => false);
-            const inflightByWorker = Array.from({ length: WORKER_COUNT }, () => null);
-            const pendingSubWindowsByWorker = Array.from({ length: WORKER_COUNT }, () => []);
-            const inflightSegSeqs = new Set();
-            const prevTailByWorker = Array.from({ length: WORKER_COUNT }, () => null);
-            const decodeCtxHolder = { ctx: null };
-            let ackTimer = null;
-            let idleTimer = null;
+        ctrl.iaDownloadInFlightVid = vid;
+        try {
+            await new Promise((resolve, reject) => {
+                let settled = false;
+                let bridgeReady = false;
+                let modelReadyReached = false;
+                const pumpingByWorker = Array.from({ length: WORKER_COUNT }, () => false);
+                const inflightByWorker = Array.from({ length: WORKER_COUNT }, () => null);
+                const pendingSubWindowsByWorker = Array.from({ length: WORKER_COUNT }, () => []);
+                const inflightSegSeqs = new Set();
+                const prevTailByWorker = Array.from({ length: WORKER_COUNT }, () => null);
+                const decodeCtxHolder = { ctx: null };
+                let ackTimer = null;
+                let idleTimer = null;
 
-            const finish = err => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(ackTimer);
-                clearTimeout(idleTimer);
-                win?.removeEventListener?.('supratube-whisper-evt', onEvt);
-                if (decodeCtxHolder.ctx && typeof decodeCtxHolder.ctx.close === 'function') {
-                    try { decodeCtxHolder.ctx.close(); } catch {}
-                    decodeCtxHolder.ctx = null;
-                }
-                if (!hadLiveOverlay) {
-                    dispatchWhisperCmd(win, { action: 'stop', videoId: vid });
-                }
-                if (err) reject(err);
-                else resolve();
-            };
+                const finish = err => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(ackTimer);
+                    clearTimeout(idleTimer);
+                    win?.removeEventListener?.('supratube-whisper-evt', onEvt);
+                    if (decodeCtxHolder.ctx && typeof decodeCtxHolder.ctx.close === 'function') {
+                        try { decodeCtxHolder.ctx.close(); } catch {}
+                        decodeCtxHolder.ctx = null;
+                    }
+                    if (!hadLiveOverlay) {
+                        dispatchWhisperCmd(win, { action: 'stop', videoId: vid });
+                    }
+                    if (err) reject(err);
+                    else resolve();
+                };
 
-            const armIdle = () => {
-                clearTimeout(idleTimer);
-                idleTimer = setTimeout(() => {
-                    if (track.cues.length > 0) finish(null);
-                    else finish(new Error('Tiempo agotado esperando la transcripción IA'));
-                }, 45000);
-                if (typeof idleTimer?.unref === 'function') idleTimer.unref();
-            };
+                const armIdle = (isReady = modelReadyReached) => {
+                    clearTimeout(idleTimer);
+                    const timeoutMs = isReady ? 120000 : 300000;
+                    idleTimer = setTimeout(() => {
+                        finish(new Error('Tiempo agotado esperando la transcripción IA'));
+                    }, timeoutMs);
+                    if (typeof idleTimer?.unref === 'function') idleTimer.unref();
+                };
 
-            const dispatchJob = (workerIndex, winJob) => {
-                inflightByWorker[workerIndex] = winJob;
-                dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId: vid, workerIndex, ...winJob });
-            };
+                const dispatchJob = (workerIndex, winJob) => {
+                    inflightByWorker[workerIndex] = winJob;
+                    dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId: vid, workerIndex, ...winJob });
+                };
 
-            const checkIfDone = () => {
-                const anyActive =
-                    pumpingByWorker.some(Boolean) ||
-                    inflightByWorker.some(Boolean) ||
-                    pendingSubWindowsByWorker.some(q => q.length > 0);
-                if (anyActive) return;
-                const check = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
-                    workerCount: WORKER_COUNT,
-                    includePast: true
-                });
-                if (check.workerNexts.every(x => !x)) {
-                    finish(null);
-                }
-            };
+                const checkIfDone = () => {
+                    const anyActive =
+                        pumpingByWorker.some(Boolean) ||
+                        inflightByWorker.some(Boolean) ||
+                        pendingSubWindowsByWorker.some(q => q.length > 0);
+                    if (anyActive) return;
+                    const check = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
+                        workerCount: WORKER_COUNT,
+                        includePast: true
+                    });
+                    if (check.workerNexts.every(x => !x)) {
+                        finish(null);
+                    }
+                };
 
-            const pumpWorker = async workerIndex => {
-                if (settled || !bridgeReady || pumpingByWorker[workerIndex] || inflightByWorker[workerIndex]) return;
-                const queue = pendingSubWindowsByWorker[workerIndex];
-                if (queue.length > 0) {
-                    dispatchJob(workerIndex, queue.shift());
-                    return;
-                }
-                const part = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
-                    workerCount: WORKER_COUNT,
-                    includePast: true
-                });
-                const nextSeg = part.workerNexts[workerIndex] || part.workerNexts[0];
-                if (!nextSeg) {
-                    checkIfDone();
-                    return;
-                }
-
-                if (nextSeg.isDirectPcm) {
-                    if (!nextSeg.pcm16Slice || nextSeg.pcm16Slice.length < 256) {
-                        track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
-                        void pumpWorker(workerIndex);
+                const pumpWorker = async workerIndex => {
+                    if (settled || !bridgeReady || pumpingByWorker[workerIndex] || inflightByWorker[workerIndex]) return;
+                    const queue = pendingSubWindowsByWorker[workerIndex];
+                    if (queue.length > 0) {
+                        dispatchJob(workerIndex, queue.shift());
                         return;
                     }
-                    if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
-                    dispatchJob(workerIndex, buildDirectWindowJob(nextSeg));
-                    return;
-                }
+                    const part = partitionSegmentsForParallelWorkers(sourceSegs, track.doneRanges, 0, inflightSegSeqs, {
+                        workerCount: WORKER_COUNT,
+                        includePast: true
+                    });
+                    const nextSeg = part.workerNexts[workerIndex] || part.workerNexts[0];
+                    if (!nextSeg) {
+                        checkIfDone();
+                        return;
+                    }
 
-                pumpingByWorker[workerIndex] = true;
-                if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
-                try {
-                    const mono16k = await materializeSegmentTo16kPcm(nextSeg, decodeCtxHolder, win, requestFn);
-                    if (settled) return;
-                    const durSec = mono16k.length / 16000;
-                    if (mono16k.length < 256 || durSec <= 0.05) {
+                    if (nextSeg.isDirectPcm) {
+                        if (!nextSeg.pcm16Slice || nextSeg.pcm16Slice.length < 256) {
+                            track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                            void pumpWorker(workerIndex);
+                            return;
+                        }
+                        if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
+                        dispatchJob(workerIndex, buildDirectWindowJob(nextSeg));
+                        return;
+                    }
+
+                    pumpingByWorker[workerIndex] = true;
+                    if (nextSeg.seq != null) inflightSegSeqs.add(nextSeg.seq);
+                    try {
+                        const mono16k = await materializeSegmentTo16kPcm(nextSeg, decodeCtxHolder, win, requestFn);
+                        if (settled) return;
+                        const durSec = mono16k.length / 16000;
+                        if (mono16k.length < 256 || durSec <= 0.05) {
+                            track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                            if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
+                        } else {
+                            prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue);
+                            if (!queue.length && nextSeg.seq != null) {
+                                track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
+                                inflightSegSeqs.delete(nextSeg.seq);
+                            }
+                        }
+                    } catch {
                         track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
                         if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
-                    } else {
-                        prevTailByWorker[workerIndex] = enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTailByWorker[workerIndex], queue);
-                        if (!queue.length && nextSeg.seq != null) {
-                            track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
-                            inflightSegSeqs.delete(nextSeg.seq);
+                    } finally {
+                        pumpingByWorker[workerIndex] = false;
+                    }
+
+                    if (!settled && queue.length > 0 && !inflightByWorker[workerIndex]) {
+                        dispatchJob(workerIndex, queue.shift());
+                    } else if (!settled && !inflightByWorker[workerIndex]) {
+                        void pumpWorker(workerIndex);
+                    }
+                };
+
+                const pumpAllWorkers = () => {
+                    for (let w = 0; w < WORKER_COUNT; w++) {
+                        void pumpWorker(w);
+                    }
+                    checkIfDone();
+                };
+
+                const onEvt = ev => {
+                    const d = ev?.detail;
+                    if (settled || !d || typeof d !== 'object') return;
+                    if (d.videoId && d.videoId !== vid) return;
+
+                    if (d.kind === 'ack' || d.kind === 'ready' || d.kind === 'lang_detected') {
+                        clearTimeout(ackTimer);
+                        ackTimer = null;
+                        bridgeReady = true;
+                        if (d.kind === 'ready') modelReadyReached = true;
+                        armIdle(modelReadyReached);
+                        onProgress?.({
+                            phase: 'transcribing',
+                            pct: Math.max(1, Math.round((computeCoveredSeconds(track.doneRanges, effectiveDur) / Math.max(1, effectiveDur)) * 100)),
+                            workerCount: WORKER_COUNT,
+                            chunkCount: 1,
+                            engine,
+                            modelLabel
+                        });
+                        pumpAllWorkers();
+                        return;
+                    }
+                    if (d.kind === 'progress') {
+                        armIdle(modelReadyReached);
+                        onProgress?.({
+                            phase: d.phase === 'compiling' ? 'compiling_model' : 'loading_model',
+                            pct: Math.min(99, Number(d.pct) || 0),
+                            workerCount: WORKER_COUNT,
+                            chunkCount: 1,
+                            engine,
+                            modelLabel
+                        });
+                        return;
+                    }
+                    if (d.kind === 'srt_segment') {
+                        clearTimeout(ackTimer);
+                        ackTimer = null;
+                        modelReadyReached = true;
+                        armIdle(true);
+                        if (d.partial) {
+                            return;
                         }
+                        const vStart = Number(d.validStartSec ?? d.startSec) || 0;
+                        const vEnd = Number(d.validEndSec ?? d.endSec) || vStart;
+                        track.cues = mergeSrtSegmentCues(track.cues, vStart, vEnd, d.cues || []);
+                        if (vEnd > vStart) track.doneRanges.push({ start: vStart, end: vEnd });
+
+                        let wIdx = Number.isInteger(d.workerIndex) && d.workerIndex >= 0 && d.workerIndex < WORKER_COUNT
+                            ? d.workerIndex
+                            : inflightByWorker.findIndex(j => j && j.segId === d.segId);
+                        if (wIdx < 0 || !inflightByWorker[wIdx]) {
+                            const bySeg = inflightByWorker.findIndex(j => j && j.segId === d.segId);
+                            if (bySeg >= 0) wIdx = bySeg;
+                        }
+                        const finishedJob = wIdx >= 0 ? inflightByWorker[wIdx] : null;
+                        if (wIdx >= 0) inflightByWorker[wIdx] = null;
+                        if (finishedJob?.seq != null) {
+                            const stillQueued = wIdx >= 0 && pendingSubWindowsByWorker[wIdx].some(j => j.seq === finishedJob.seq);
+                            if (!stillQueued) inflightSegSeqs.delete(finishedJob.seq);
+                        }
+
+                        if (hadLiveOverlay) {
+                            ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
+                            ctrl.tickFallbackLoop?.();
+                        }
+
+                        const cov = computeCoveredSeconds(track.doneRanges, effectiveDur);
+                        const pct = Math.min(99, Math.max(1, Math.round((cov / Math.max(1, effectiveDur)) * 100)));
+                        onProgress?.({
+                            phase: 'transcribing',
+                            pct,
+                            workerCount: WORKER_COUNT,
+                            chunkCount: 1,
+                            engine,
+                            modelLabel
+                        });
+                        pumpAllWorkers();
+                        return;
                     }
-                } catch {
-                    track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
-                    if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
-                } finally {
-                    pumpingByWorker[workerIndex] = false;
-                }
+                    if (d.kind === 'error') {
+                        finish(new Error(d.error || 'Error durante la transcripción IA'));
+                    }
+                };
 
-                if (!settled && queue.length > 0 && !inflightByWorker[workerIndex]) {
-                    dispatchJob(workerIndex, queue.shift());
-                } else if (!settled && !inflightByWorker[workerIndex]) {
-                    void pumpWorker(workerIndex);
-                }
-            };
-
-            const pumpAllWorkers = () => {
-                for (let w = 0; w < WORKER_COUNT; w++) {
-                    void pumpWorker(w);
-                }
-                checkIfDone();
-            };
-
-            const onEvt = ev => {
-                const d = ev?.detail;
-                if (settled || !d || typeof d !== 'object') return;
-                if (d.videoId && d.videoId !== vid) return;
-
-                if (d.kind === 'ack' || d.kind === 'ready' || d.kind === 'lang_detected') {
-                    clearTimeout(ackTimer);
+                win?.addEventListener?.('supratube-whisper-evt', onEvt);
+                ackTimer = setTimeout(() => {
                     ackTimer = null;
-                    bridgeReady = true;
-                    armIdle();
-                    onProgress?.({
-                        phase: 'transcribing',
-                        pct: Math.max(1, Math.round((computeCoveredSeconds(track.doneRanges, effectiveDur) / Math.max(1, effectiveDur)) * 100)),
-                        workerCount: WORKER_COUNT,
-                        chunkCount: 1
-                    });
-                    pumpAllWorkers();
-                    return;
-                }
-                if (d.kind === 'progress') {
-                    armIdle();
-                    onProgress?.({
-                        phase: 'loading_model',
-                        pct: Math.min(99, Number(d.pct) || 0),
-                        workerCount: WORKER_COUNT,
-                        chunkCount: 1
-                    });
-                    return;
-                }
-                if (d.kind === 'srt_segment') {
-                    clearTimeout(ackTimer);
-                    ackTimer = null;
-                    armIdle();
-                    const vStart = Number(d.validStartSec ?? d.startSec) || 0;
-                    const vEnd = Number(d.validEndSec ?? d.endSec) || vStart;
-                    track.cues = mergeSrtSegmentCues(track.cues, vStart, vEnd, d.cues || []);
-                    if (vEnd > vStart) track.doneRanges.push({ start: vStart, end: vEnd });
-
-                    let wIdx = Number.isInteger(d.workerIndex) && d.workerIndex >= 0 && d.workerIndex < WORKER_COUNT
-                        ? d.workerIndex
-                        : inflightByWorker.findIndex(j => j && j.segId === d.segId);
-                    if (wIdx < 0 || !inflightByWorker[wIdx]) {
-                        const bySeg = inflightByWorker.findIndex(j => j && j.segId === d.segId);
-                        if (bySeg >= 0) wIdx = bySeg;
+                    if (!settled && !bridgeReady) {
+                        finish(new Error('El motor de IA no respondió al iniciar'));
                     }
-                    const finishedJob = wIdx >= 0 ? inflightByWorker[wIdx] : null;
-                    if (wIdx >= 0) inflightByWorker[wIdx] = null;
-                    if (finishedJob?.seq != null) {
-                        const stillQueued = wIdx >= 0 && pendingSubWindowsByWorker[wIdx].some(j => j.seq === finishedJob.seq);
-                        if (!stillQueued) inflightSegSeqs.delete(finishedJob.seq);
-                    }
+                }, 15000);
+                if (typeof ackTimer?.unref === 'function') ackTimer.unref();
+                armIdle(false);
 
-                    if (hadLiveOverlay) {
-                        ctrl.hasReceivedWhisperCaption = track.cues.length > 0;
-                        ctrl.tickFallbackLoop?.();
-                    }
-
-                    const cov = computeCoveredSeconds(track.doneRanges, effectiveDur);
-                    const pct = Math.min(99, Math.max(1, Math.round((cov / Math.max(1, effectiveDur)) * 100)));
-                    onProgress?.({
-                        phase: 'transcribing',
-                        pct,
-                        workerCount: WORKER_COUNT,
-                        chunkCount: 1
-                    });
-                    pumpAllWorkers();
-                    return;
-                }
-                if (d.kind === 'error') {
-                    finish(new Error(d.error || 'Error durante la transcripción IA'));
-                }
-            };
-
-            win?.addEventListener?.('supratube-whisper-evt', onEvt);
-            ackTimer = setTimeout(() => {
-                ackTimer = null;
-                if (!settled && !bridgeReady) {
-                    finish(new Error('El motor de IA no respondió al iniciar'));
-                }
-            }, 4000);
-            if (typeof ackTimer?.unref === 'function') ackTimer.unref();
-            armIdle();
-
-            onProgress?.({ phase: 'starting', pct: 0, workerCount: WORKER_COUNT, chunkCount: 1 });
-            dispatchWhisperCmd(win, {
-                action: 'start',
-                videoId: vid,
-                targetLang: `-${baseUser}`,
-                spokenLang,
-                asrEngine: engine,
-                aiAudioLang: audioLang,
-                manualForce: true,
-                pretranscribeOnly: true,
-                workerCount: WORKER_COUNT
+                onProgress?.({ phase: 'starting', pct: 0, workerCount: WORKER_COUNT, chunkCount: 1, engine, modelLabel });
+                dispatchWhisperCmd(win, {
+                    action: 'start',
+                    videoId: vid,
+                    targetLang: `-${baseUser}`,
+                    spokenLang,
+                    asrEngine: engine,
+                    aiAudioLang: audioLang,
+                    manualForce: true,
+                    pretranscribeOnly: true,
+                    workerCount: WORKER_COUNT
+                });
             });
-        });
+        } finally {
+            if (ctrl.iaDownloadInFlightVid === vid) ctrl.iaDownloadInFlightVid = null;
+            if (hadLiveOverlay && player) {
+                startManualAiCaptions({
+                    player,
+                    videoId: vid,
+                    userLang: baseUser,
+                    asrEngine: engine,
+                    aiAudioLang: audioLang,
+                    doc,
+                    win,
+                    requestFn
+                });
+            }
+        }
 
         return formatResult({ workerCount: WORKER_COUNT, chunkCount: 1, fromCache: false });
     }
@@ -7827,6 +8267,8 @@ export const __supratubeTdExports = (() => {
         doc = typeof document !== 'undefined' ? document : null,
         win = typeof window !== 'undefined' ? window : null,
         getUserLang = () => 'es',
+        getAsrEngine = null,
+        getAiAudioLang = null,
         requestFn = gmRequest,
         downloadFile = (content, filename) => tdTriggerBlobDownload(doc, content, filename),
         copyText = txt => tdCopyTextToClipboard(win, doc, txt),
@@ -7975,8 +8417,12 @@ export const __supratubeTdExports = (() => {
                 return;
             }
 
+            const chosenEngine = resolveAsrEngineChoice((typeof getAsrEngine === 'function' ? getAsrEngine() : '') || readPreferredAsrEngine(doc));
+            const chosenAudioLang = (typeof getAiAudioLang === 'function' ? getAiAudioLang() : '') || readPreferredAiAudioLang(doc) || 'auto';
+            const modelLabel = formatAsrEngineLabel(chosenEngine);
+
             iaDownloadBusyVid = vid;
-            iaDownloadStatus = 'Preparando transcripción IA...';
+            iaDownloadStatus = `Preparando transcripción IA (${modelLabel})...`;
             btn.setAttribute('data-busy', '1');
             labelEl.textContent = iaDownloadStatus;
             tdShowToast(doc, iaDownloadStatus, 'ok', 0);
@@ -7992,17 +8438,22 @@ export const __supratubeTdExports = (() => {
                 const result = await aiExtractorFn({
                     videoId: vid,
                     userLang: typeof getUserLang === 'function' ? getUserLang() : 'es',
+                    asrEngine: chosenEngine,
+                    aiAudioLang: chosenAudioLang,
                     doc,
                     win,
                     requestFn,
                     onProgress: p => {
                         if (iaDownloadBusyVid !== vid) return;
+                        const activeModelLabel = p?.modelLabel || modelLabel;
                         if (p?.phase === 'downloading') {
                             iaDownloadStatus = `Descargando audio (${p.pct || 0}%)...`;
+                        } else if (p?.phase === 'compiling_model') {
+                            iaDownloadStatus = `Compilando ${activeModelLabel}...`;
                         } else if (p?.phase === 'loading_model') {
-                            iaDownloadStatus = `Cargando modelo IA (${p.pct || 0}%)...`;
+                            iaDownloadStatus = `Cargando ${activeModelLabel} (${p.pct || 0}%)...`;
                         } else {
-                            iaDownloadStatus = `Transcribiendo IA (${p?.pct || 0}% · ${p?.workerCount || 2} hilos)...`;
+                            iaDownloadStatus = `Transcribiendo con ${activeModelLabel} (${p?.pct || 0}%)...`;
                         }
                         const liveLabel = doc?.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"] .supratube-td-label`);
                         if (liveLabel) liveLabel.textContent = iaDownloadStatus;
@@ -8016,9 +8467,10 @@ export const __supratubeTdExports = (() => {
                 iaDownloadStatus = '';
                 downloadFile(result.text, result.filename);
                 const copied = await copyText(result.text).catch(() => false);
+                const resLabel = result?.modelLabel || modelLabel;
                 const doneMsg = copied
-                    ? '✓ Transcripción IA descargada y copiada al portapapeles'
-                    : '✓ Transcripción IA descargada en TXT';
+                    ? `✓ Transcripción IA (${resLabel}) descargada y copiada al portapapeles`
+                    : `✓ Transcripción IA (${resLabel}) descargada en TXT`;
                 labelEl.textContent = copied ? '✓ IA descargada y copiada' : '✓ TXT IA descargado';
                 tdShowToast(doc, doneMsg, 'ok', 3600);
                 setTimeout(() => {

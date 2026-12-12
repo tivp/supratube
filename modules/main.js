@@ -15,6 +15,8 @@ import {
     ensureAiSubtitleButton,
     removeAiSubtitleButtons,
     startManualAiCaptions,
+    startBackgroundAiPretranscribe,
+    stopBackgroundAiPretranscribe,
     restartActiveAiCaptionsIfRunning,
     prefetchTorrentAudioIndex
 } from './subtitles.js';
@@ -53,6 +55,8 @@ const S = {
                 doc: document,
                 win: window,
                 getUserLang: () => getEffectiveUserLang(),
+                getAsrEngine: () => S.settings?.asrEngine || 'turbo',
+                getAiAudioLang: () => S.settings?.aiAudioLang || 'auto',
                 onToggleAiSubtitles: ({ videoId }) => toggleAiSubtitlesForVideo(videoId),
                 requestFn: gmRequest
             })
@@ -236,6 +240,16 @@ async function runSubtitlesForCurrentVideo() {
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
         if (S.settings.transcriptDownload !== false || S.settings.autoSubtitles) {
             prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
+            startBackgroundAiPretranscribe({
+                player: activePlayer,
+                videoId: vid,
+                userLang: getEffectiveUserLang(),
+                asrEngine: S.settings?.asrEngine || 'turbo',
+                aiAudioLang: S.settings?.aiAudioLang || 'auto',
+                doc: document,
+                win: window,
+                requestFn: gmRequest
+            });
         }
         if (applied) {
             S.subsAppliedForVideo = vid;
@@ -399,6 +413,7 @@ function onNavigate() {
         const vid = getVideoId();
         const sameVideo = Boolean(vid && vid === S.videoId);
         if (!sameVideo) {
+            stopBackgroundAiPretranscribe(window);
             clearVideoCache();
             clearFallbackCaptions(document, window);
         }
@@ -458,6 +473,7 @@ function teardown() {
     try { S._aiCtrl?.destroy?.(); } catch {}
     try { S._tdCtrl?.destroy?.(); } catch {}
     clearFallbackCaptions(document, window);
+    stopBackgroundAiPretranscribe(window);
     removeAiSubtitleButtons(document);
     try { window.__supratubeEjecutado = false; } catch {}
 }
@@ -524,7 +540,7 @@ function boot() {
                 ((prevAudioLang || 'auto') !== (nextSettings?.aiAudioLang || 'auto'))
             )
         ) {
-            restartActiveAiCaptionsIfRunning({
+            const restarted = restartActiveAiCaptionsIfRunning({
                 player: getPlayer(),
                 videoId: S.videoId,
                 userLang: getEffectiveUserLang(),
@@ -534,6 +550,22 @@ function boot() {
                 win: window,
                 requestFn: gmRequest
             });
+            if (!restarted && !isFallbackCaptionsActive(window, S.videoId)) {
+                stopBackgroundAiPretranscribe(window);
+                const activeP = getPlayer();
+                if (activeP) {
+                    startBackgroundAiPretranscribe({
+                        player: activeP,
+                        videoId: S.videoId,
+                        userLang: getEffectiveUserLang(),
+                        asrEngine: nextSettings.asrEngine || 'turbo',
+                        aiAudioLang: nextSettings.aiAudioLang || 'auto',
+                        doc: document,
+                        win: window,
+                        requestFn: gmRequest
+                    });
+                }
+            }
         }
         if (!S.settings.adSkip) {
             const v = getVideo();
@@ -614,6 +646,7 @@ function boot() {
     window.addEventListener('yt-navigate-start', () => {
         S.sbVideoId = null;
         S.sbSegments = [];
+        stopBackgroundAiPretranscribe(window);
         clearFallbackCaptions(document, window);
         clearVideoCache();
         S._aiCtrl.resetForVideo('', false);

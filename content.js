@@ -270,12 +270,16 @@
 
         const effWorkers = Math.max(1, Math.min(2, Number(workerCount) || 2));
         const sig = `${videoId}:${targetLang}:${String(spokenLang || '')}:${String(asrEngine || 'turbo')}:${String(aiAudioLang || 'auto')}:${Boolean(manualForce)}:${Boolean(pretranscribeOnly)}:${effWorkers}`;
-        if (
-            ((whisperSession.active && whisperSession.videoId === videoId) || whisperSession.pendingVideoId === videoId) &&
-            whisperSession.sig === sig &&
-            whisperSession.video === vidEl
-        ) {
-            return;
+        if (whisperSession.sig === sig && whisperSession.video === vidEl) {
+            if (whisperSession.active && whisperSession.videoId === videoId) {
+                window.dispatchEvent(new CustomEvent('supratube-whisper-evt', {
+                    detail: { kind: 'ack', videoId }
+                }));
+                return;
+            }
+            if (whisperSession.pendingVideoId === videoId) {
+                return;
+            }
         }
 
         const prevVid = whisperSession.videoId || whisperSession.pendingVideoId;
@@ -485,6 +489,7 @@
                     endSec: Number(d.endSec) || 0,
                     validStartSec: d.validStartSec,
                     validEndSec: d.validEndSec,
+                    fastFirst: Boolean(d.fastFirst),
                     pcm16B64: d.pcm16B64
                 }).catch(() => {});
             } catch {}

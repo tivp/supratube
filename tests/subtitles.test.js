@@ -21,6 +21,10 @@ import {
     ensureAiSubtitleButton,
     removeAiSubtitleButtons,
     startManualAiCaptions,
+    startBackgroundAiPretranscribe,
+    stopBackgroundAiPretranscribe,
+    isFallbackCaptionsActive,
+    formatAsrEngineLabel,
     detectTextLanguageHint,
     formatTraditionalTwoLines,
     createLiveTraditionalSegmenter,
@@ -3470,6 +3474,152 @@ test('BitTorrent sidx fragment streaming via VISIONOS Innertube pre-transcribes 
     assert.deepEqual(segCmds.map(c => c.validStartSec).sort((a, b) => a - b), [0, 5]);
     assert.ok(rangeRequests.some(u => u.includes('range=88-187')));
     assert.ok(rangeRequests.some(u => u.includes('range=188-307')));
+
+    clearFallbackCaptions(doc, win);
+});
+
+test('instant AI captions show provisional cues immediately while local model loads, upgrade seamlessly via partial/final SRT, and reuse silent background pre-transcription', async () => {
+    assert.equal(formatAsrEngineLabel('turbo'), 'Whisper Turbo');
+    assert.equal(formatAsrEngineLabel('parakeet'), 'Parakeet v3');
+    assert.equal(formatAsrEngineLabel('small'), 'Whisper Small');
+
+    const elements = new Map();
+    const cmds = [];
+    const listeners = new Map();
+    const mk = tag => ({
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        children: [],
+        style: {},
+        appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elements.set(c.id, c); return c; },
+        remove() { if (this.id) elements.delete(this.id); },
+        setAttribute() {},
+        getAttribute: () => null,
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {}
+    });
+    const videoEl = { ...mk('video'), currentTime: 2, duration: 25, paused: false, ended: false };
+    const player = {
+        ...mk('div'),
+        id: 'movie_player',
+        clientWidth: 960,
+        clientHeight: 540,
+        getDuration: () => 25,
+        getVideoData: () => ({ video_id: 'instVid001' }),
+        querySelector: sel => {
+            if (sel === 'video') return videoEl;
+            if (sel === '#supratube-fallback-captions') return elements.get('supratube-fallback-captions') || null;
+            if (sel === '#supratube-ai-corner-box') return elements.get('supratube-ai-corner-box') || null;
+            return null;
+        },
+        querySelectorAll: () => []
+    };
+    const doc = {
+        documentElement: { dataset: { supratubeWhisperBridge: '1', supratubeSettings: JSON.stringify({ asrEngine: 'parakeet', aiAudioLang: 'auto' }) }, setAttribute() {}, removeAttribute() {} },
+        head: mk('head'),
+        createElement: tag => mk(tag),
+        getElementById: id => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
+    const mseSegs = [
+        { seq: 1, videoId: 'instVid001', startSec: 0, endSec: 5, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) }
+    ];
+    const win = {
+        location: { href: 'https://www.youtube.com/watch?v=instVid001', pathname: '/watch' },
+        CustomEvent: FakeCustomEvent,
+        __supratubeAudioTap: { installed: true, getSegments: vid => (vid === 'instVid001' ? mseSegs : []) },
+        AudioContext: class {
+            async decodeAudioData() {
+                return { numberOfChannels: 1, sampleRate: 16000, length: 16000 * 5, getChannelData: () => new Float32Array(16000 * 5) };
+            }
+            close() {}
+        },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) {
+            if (ev?.type === 'supratube-whisper-cmd') cmds.push(ev.detail);
+            for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev);
+        },
+        setTimeout,
+        clearTimeout
+    };
+
+    // Part A: Silent background pre-transcription populates AI cache WITHOUT showing overlay or activating fallback flags
+    const bgOk = startBackgroundAiPretranscribe({ player, videoId: 'instVid001', userLang: 'es', asrEngine: 'parakeet', doc, win });
+    assert.equal(bgOk, true);
+    assert.equal(isFallbackCaptionsActive(win, 'instVid001'), false);
+    assert.equal(elements.get('supratube-fallback-captions'), undefined);
+    const bgStart = cmds.find(c => c.action === 'start');
+    assert.equal(bgStart?.workerCount, 1);
+    assert.equal(bgStart?.asrEngine, 'parakeet');
+
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: 'instVid001' } }));
+    await new Promise(r => setTimeout(r, 25));
+    const bgSeg = cmds.find(c => c.action === 'transcribe_segment');
+    assert.ok(bgSeg);
+
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
+        detail: {
+            kind: 'srt_segment',
+            videoId: 'instVid001',
+            segId: bgSeg.segId,
+            validStartSec: 0,
+            validEndSec: 5,
+            cues: [{ start: 0, end: 5, text: 'Subtítulo listo desde segundo plano.' }]
+        }
+    }));
+
+    // Activating [IA] now renders the pre-transcribed cue at t=2s IMMEDIATELY (0ms)!
+    const iaOk = startManualAiCaptions({ player, videoId: 'instVid001', userLang: 'es', asrEngine: 'parakeet', doc, win });
+    assert.equal(iaOk, true);
+    assert.equal(elements.get('supratube-fallback-captions')?.children[0]?.textContent, 'Subtítulo listo desde segundo plano.');
+    clearFallbackCaptions(doc, win);
+    stopBackgroundAiPretranscribe(win);
+
+    // Part B: When cache is cold (model still loading at 25%), provisional captions render immediately and stay out of aiSrtByVid
+    cmds.length = 0;
+    const coldVid = 'instCold02';
+    videoEl.currentTime = 2;
+    player.getVideoData = () => ({ video_id: coldVid });
+    win.location.href = `https://www.youtube.com/watch?v=${coldVid}`;
+    win.__supratubeAudioTap.getSegments = vid => (vid === coldVid ? [{ seq: 1, videoId: coldVid, startSec: 0, endSec: 5, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) }] : []);
+    win.__supratubeTtState = {
+        originCuesByVid: new Map([[coldVid, { lang: 'es', cues: [{ start: 0, end: 6, text: 'Subtítulo provisional al instante.' }] }]]),
+        cuesByVid: new Map(),
+        onFailureCallbacks: new Map()
+    };
+
+    startManualAiCaptions({ player, videoId: coldVid, userLang: 'es', asrEngine: 'small', doc, win, requestFn: async () => ({ status: 500, text: '' }) });
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'progress', videoId: coldVid, pct: 25 } }));
+    await new Promise(r => setTimeout(r, 30));
+
+    // Provisional cue is visible IMMEDIATELY while model is loading (25%):
+    assert.equal(elements.get('supratube-fallback-captions')?.children[0]?.textContent, 'Subtítulo provisional al instante.');
+    assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Whisper Small \(25%\)/);
+    // Provisional cues must NEVER pollute permanent AI SRT cache:
+    assert.equal(win.__supratubeFallbackCtrl.aiSrtByVid.get(`${coldVid}:es:small:auto`)?.cues?.length, 0);
+
+    // Partial local AI srt_segment replaces provisional cue cleanly!
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: coldVid } }));
+    await new Promise(r => setTimeout(r, 25));
+    const coldSeg = cmds.find(c => c.action === 'transcribe_segment');
+    assert.equal(coldSeg?.fastFirst, true);
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
+        detail: {
+            kind: 'srt_segment',
+            partial: true,
+            videoId: coldVid,
+            segId: coldSeg.segId,
+            cues: [{ start: 0, end: 4, text: 'Primer tramo local con Whisper Small.' }]
+        }
+    }));
+    assert.equal(elements.get('supratube-fallback-captions')?.children[0]?.textContent, 'Primer tramo local con Whisper Small.');
+    assert.equal(win.__supratubeFallbackCtrl.aiSrtByVid.get(`${coldVid}:es:small:auto`)?.doneRanges?.length, 0);
 
     clearFallbackCaptions(doc, win);
 });

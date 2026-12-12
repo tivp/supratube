@@ -263,25 +263,39 @@ async function fetchHfFileCached(repoId, file, progressCallback) {
         await idbPutBytes(cacheKey, u8);
         return u8;
     }
-    const parts = [];
     let loaded = 0;
+    let out = lenHdr > 0 ? new Uint8Array(lenHdr) : null;
+    const parts = lenHdr > 0 ? null : [];
     while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        parts.push(value);
+        if (out) {
+            if (loaded + value.byteLength > out.byteLength) {
+                const grown = new Uint8Array(Math.max(out.byteLength * 2, loaded + value.byteLength));
+                grown.set(out.subarray(0, loaded), 0);
+                out = grown;
+            }
+            out.set(value, loaded);
+        } else {
+            parts.push(value);
+        }
         loaded += value.byteLength;
         if (lenHdr > 0) {
             progressCallback({ file, status: 'progress', loaded, total: lenHdr });
         }
     }
-    const out = new Uint8Array(loaded);
-    let offset = 0;
-    for (let i = 0; i < parts.length; i++) {
-        out.set(parts[i], offset);
-        offset += parts[i].byteLength;
-        parts[i] = null;
+    if (!out) {
+        out = new Uint8Array(loaded);
+        let offset = 0;
+        for (let i = 0; i < parts.length; i++) {
+            out.set(parts[i], offset);
+            offset += parts[i].byteLength;
+            parts[i] = null;
+        }
+        parts.length = 0;
+    } else if (loaded < out.byteLength) {
+        out = out.slice(0, loaded);
     }
-    parts.length = 0;
     progressCallback({ file, status: 'done', loaded, total: loaded || lenHdr });
     await idbPutBytes(cacheKey, out);
     return out;
@@ -400,7 +414,7 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
         const primaryId = spec.candidates[0]?.id || spec.primaryEngine;
         const desiredKey = `${primaryId}:${spec.primaryEngine}:${gpu ? 'webgpu' : 'wasm'}:${spec.lang}`;
         if ((parakeetModel || model) && loadedKey === desiredKey) {
-            if (!silent && !hasEmittedReadyForVid && !hasEmittedCaptionForVid) {
+            if (!silent) {
                 hasEmittedReadyForVid = true;
                 self.postMessage({
                     kind: 'ready',
@@ -453,12 +467,18 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
             try {
                 if (cand.engine === 'parakeet') {
                     await disposePreviousModels();
-                    const [encBytes, decBytes, tokBytes] = await Promise.all(
+                    let [encBytes, decBytes, tokBytes] = await Promise.all(
                         cand.files.map(fname => fetchHfFileCached(cand.id, fname, progress_callback))
                     );
                     const encUrl = URL.createObjectURL(new Blob([encBytes]));
                     const decUrl = URL.createObjectURL(new Blob([decBytes]));
                     const tokUrl = URL.createObjectURL(new Blob([tokBytes]));
+                    encBytes = null;
+                    decBytes = null;
+                    tokBytes = null;
+                    if (!suppressUiProgress) {
+                        self.postMessage({ kind: 'progress', videoId: activeVideoId, pct: 99, phase: 'compiling' });
+                    }
                     try {
                         ort.env.wasm.wasmPaths = ASYNCIFY;
                         ort.env.wasm.numThreads = 1;
@@ -480,7 +500,6 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                     activeEngine = 'parakeet';
                     activeModelLang = cand.lang || 'auto';
                     loadedKey = desiredKey;
-                    await parakeetModel.transcribe(new Float32Array(SR), SR);
                 } else {
                     await disposePreviousModels();
                     env.backends.onnx.wasm.wasmPaths = ASYNCIFY;
@@ -491,13 +510,15 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                         session_options: cand.session_options,
                         progress_callback
                     });
+                    if (!suppressUiProgress) {
+                        self.postMessage({ kind: 'progress', videoId: activeVideoId, pct: 99, phase: 'compiling' });
+                    }
                     processor = await AutoProcessor.from_pretrained(cand.id);
                     tokenizer = await AutoTokenizer.from_pretrained(cand.id);
                     model = m;
                     activeEngine = 'whisper';
                     activeModelLang = cand.lang || '';
                     loadedKey = desiredKey;
-                    await inferSamples(new Float32Array(SR), null);
                 }
 
                 if (!silent && !hasEmittedReadyForVid && !hasEmittedCaptionForVid) {
@@ -757,6 +778,42 @@ async function transcribeAudioSegment(msg) {
         const clean = confident ? filterWhisperText(res.text, res.lang || forced || requestedSpokenLang || '') : '';
         if (clean) {
             rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean });
+            if (i === 0 && spans.length > 1 && msg.fastFirst) {
+                const firstCues = segmentTraditionalYouTubeCues(rawSpans, { maxCueChars: 74, maxLineChars: 42 })
+                    .filter(c => {
+                        const mid = (c.startSec + c.endSec) / 2;
+                        return mid >= validStartSec - 0.15 && mid <= validEndSec + 0.35;
+                    })
+                    .map(c => ({
+                        ...c,
+                        startSec: +Math.max(0, c.startSec).toFixed(2),
+                        endSec: +Math.max(0.05, c.endSec).toFixed(2)
+                    }));
+                if (firstCues.length) {
+                    const firstText = firstCues.map(c => c.text).join(' ');
+                    const firstLang = requestedAiAudioLang !== 'auto'
+                        ? requestedAiAudioLang
+                        : (activeEngine === 'parakeet' ? detectTranscriptTextLang(firstText, detectedLang || 'en') : (voter.locked || detectedLang || 'en'));
+                    const firstTranslated = await translateCueListCached(firstCues, firstLang, targetLang);
+                    if (stopped || runVid !== activeVideoId) return;
+                    if (firstTranslated.length) {
+                        hasEmittedCaptionForVid = true;
+                        self.postMessage({
+                            kind: 'srt_segment',
+                            partial: true,
+                            videoId: runVid,
+                            segId: String(msg.segId || ''),
+                            startSec: segStartSec,
+                            endSec: segEndSec,
+                            validStartSec,
+                            validEndSec,
+                            lang: firstLang,
+                            engine: activeEngine,
+                            cues: firstTranslated.map(c => ({ start: c.startSec, end: c.endSec, text: c.text }))
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -916,7 +973,7 @@ self.onmessage = async e => {
             !langChanged &&
             Boolean(nextVid) &&
             activeVideoId === nextVid &&
-            (chunks.length > 0 || Boolean(parakeetModel) || Boolean(loading));
+            (chunks.length > 0 || Boolean(model) || Boolean(parakeetModel) || Boolean(loading));
 
         preferredEngine = nextEngine;
         requestedAiAudioLang = nextAiAudioLang;
@@ -936,9 +993,7 @@ self.onmessage = async e => {
                 voter.reset();
                 resetAudioState(true);
             }
-            await initModel(requestedSpokenLang, preferredEngine, {
-                silent: sameActiveVid && (hasEmittedReadyForVid || hasEmittedCaptionForVid)
-            });
+            await initModel(requestedSpokenLang, preferredEngine, { silent: false });
             if (sameActiveVid && !stopped && sessionToken === tok && activeVideoId === nextVid && (model || parakeetModel)) {
                 await maybeInfer(lastVideoTime, activeVideoId);
             }

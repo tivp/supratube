@@ -138,6 +138,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             endSec: Number(msg.endSec) || 0,
             validStartSec: msg.validStartSec,
             validEndSec: msg.validEndSec,
+            fastFirst: Boolean(msg.fastFirst),
             pcm16B64: msg.pcm16B64 || ''
         };
         if (idx === 0 || workerInitSig[idx] === currentInitSig) {
