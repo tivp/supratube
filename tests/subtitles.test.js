@@ -3787,3 +3787,69 @@ test('Watch left-aligned upward roll-up carousel, finite loading banner, and lon
 
     clearFallbackCaptions(doc, win);
 });
+
+test('real-time sync uses acoustic word timestamps, leadSec offset, word preservation in mergeSrtSegmentCues, and streamPartials near playhead', async () => {
+    const timedCues = [
+        {
+            start: 0.5,
+            end: 2.0,
+            text: 'Primera frase lista',
+            words: [
+                { w: 'Primera', s: 0.5, e: 0.9 },
+                { w: 'frase', s: 0.95, e: 1.4 },
+                { w: 'lista', s: 1.45, e: 2.0 }
+            ]
+        },
+        {
+            start: 2.2,
+            end: 4.5,
+            text: 'ahora digo esto rápido',
+            words: [
+                { w: 'ahora', s: 2.2, e: 2.5 },
+                { w: 'digo', s: 2.6, e: 2.9 },
+                { w: 'esto', s: 3.1, e: 3.6 },
+                { w: 'rápido', s: 3.7, e: 4.4 }
+            ]
+        }
+    ];
+    // Without lead: at t=2.98s, 'esto' (s=3.10) has not started yet
+    assert.equal(resolveRollupCueDisplay(timedCues, 2.98, { leadSec: 0 }).text, 'Primera frase lista\nahora digo');
+    // With 0.14s perceptual lead-in while playing (effective t=3.12s): 'esto' appears right on beat
+    assert.equal(resolveRollupCueDisplay(timedCues, 2.98, { leadSec: 0.14 }).text, 'Primera frase lista\nahora digo esto');
+
+    // mergeSrtSegmentCues preserves words and trims dropped boundary words cleanly:
+    const mergedWithWords = mergeSrtSegmentCues(
+        [{ start: 0, end: 2.1, text: 'uno dos', words: [{ w: 'uno', s: 0, e: 1 }, { w: 'dos', s: 1, e: 2.1 }] }],
+        2.0,
+        5.0,
+        [{ start: 1.5, end: 4.0, text: 'dos tres cuatro', words: [{ w: 'dos', s: 1.5, e: 2.0 }, { w: 'tres', s: 2.2, e: 3.0 }, { w: 'cuatro', s: 3.1, e: 4.0 }] }]
+    );
+    assert.equal(mergedWithWords[1].text, 'tres cuatro');
+    assert.deepEqual(mergedWithWords[1].words.map(x => x.w), ['tres', 'cuatro']);
+
+    // Playhead-adjacent job inside startManualAiCaptions sets streamPartials=true:
+    const coldSegLook = { seq: 1, startSec: 0, endSec: 6, isDirectPcm: true, pcm16Slice: new Int16Array(16000) };
+    const cmds = [];
+    const listeners = new Map();
+    const mk = tag => ({ tagName: String(tag).toUpperCase(), style: {}, children: [], appendChild() {}, remove() {}, setAttribute() {}, getAttribute: () => null, removeAttribute() {}, addEventListener() {}, removeEventListener() {} });
+    const videoEl = { ...mk('video'), currentTime: 1, duration: 30, paused: false, ended: false };
+    const player = { ...mk('div'), id: 'movie_player', clientWidth: 960, clientHeight: 540, getVideoData: () => ({ video_id: 'rtVid001' }), querySelector: sel => (sel === 'video' ? videoEl : null), querySelectorAll: () => [] };
+    const doc = { documentElement: { dataset: { supratubeWhisperBridge: '1' }, setAttribute() {}, removeAttribute() {} }, head: mk('head'), createElement: tag => mk(tag), getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
+    class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
+    const win = {
+        location: { href: 'https://www.youtube.com/watch?v=rtVid001', pathname: '/watch' },
+        CustomEvent: FakeCustomEvent,
+        __supratubeAudioTap: { installed: true, getSegments: () => [coldSegLook] },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) { if (ev?.type === 'supratube-whisper-cmd') cmds.push(ev.detail); for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev); },
+        setTimeout,
+        clearTimeout
+    };
+    startManualAiCaptions({ player, videoId: 'rtVid001', userLang: 'es', doc, win });
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: 'rtVid001' } }));
+    await new Promise(r => setTimeout(r, 20));
+    const segCmd = cmds.find(c => c.action === 'transcribe_segment');
+    assert.equal(segCmd?.streamPartials, true);
+    clearFallbackCaptions(doc, win);
+});

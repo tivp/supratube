@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.17',
+    version: '1.0.18',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -3884,12 +3884,25 @@ function wrapIntoRollupLines(text = '', maxLineChars = 40) {
     return lines;
 }
 
-/** Resolve the native-style 2-row left-aligned upward roll-up display for timestamp timeSec. */
-function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, progressive = true } = {}) {
+/** Resolve the native-style 2-row left-aligned upward roll-up display for timestamp timeSec using exact acoustic word timings. */
+function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, progressive = true, leadSec = 0 } = {}) {
     if (!Array.isArray(cues) || !cues.length) return { text: '', rollKey: '' };
     const limit = Math.max(18, Number(maxLineChars) || 40);
     let cached = ROLLUP_TIMELINE_CACHE.get(cues);
     if (!cached || cached.maxLineChars !== limit || cached.len !== cues.length) {
+        const buildWeightedStarts = (words, start, end) => {
+            const dur = Math.max(0.1, end - start);
+            const revealDur = Math.max(0.16, dur * 0.62);
+            const weights = words.map(w => Math.max(2, String(w).replace(/[\p{P}\p{S}]/gu, '').length));
+            const totalW = weights.reduce((a, b) => a + b, 0) || words.length;
+            let acc = 0;
+            return words.map((_, m) => {
+                const ws = +(start + revealDur * (acc / totalW)).toFixed(3);
+                acc += weights[m];
+                return ws;
+            });
+        };
+
         const lines = [];
         for (let i = 0; i < cues.length; i++) {
             const c = cues[i];
@@ -3897,6 +3910,47 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
             if (!txt) continue;
             const cStart = Math.max(0, Number(c.start) || 0);
             const cEnd = Math.max(cStart + 0.1, Number(c.end) || cStart + 1.5);
+            const cWords = Array.isArray(c.words)
+                ? c.words.filter(w => w && String(w.w || '').trim() && Number.isFinite(Number(w.s)))
+                : [];
+
+            if (cWords.length > 0) {
+                const grouped = [];
+                let curGrp = [];
+                let curLen = 0;
+                for (let k = 0; k < cWords.length; k++) {
+                    const wt = String(cWords[k].w).trim();
+                    const nextLen = curGrp.length ? curLen + 1 + wt.length : wt.length;
+                    if (curGrp.length && nextLen > limit) {
+                        grouped.push(curGrp);
+                        curGrp = [cWords[k]];
+                        curLen = wt.length;
+                    } else {
+                        curGrp.push(cWords[k]);
+                        curLen = nextLen;
+                    }
+                }
+                if (curGrp.length) grouped.push(curGrp);
+
+                for (let k = 0; k < grouped.length; k++) {
+                    const grp = grouped[k];
+                    const lStart = Math.max(cStart, Number(grp[0].s) || cStart);
+                    const lastW = grp[grp.length - 1];
+                    const lEnd = k === grouped.length - 1
+                        ? Math.max(lStart + 0.1, cEnd, Number(lastW.e) || lStart + 0.1)
+                        : Math.max(lStart + 0.08, Number(grouped[k + 1][0].s) || Number(lastW.e) || lStart + 0.1);
+                    lines.push({
+                        index: lines.length,
+                        start: +lStart.toFixed(3),
+                        end: +lEnd.toFixed(3),
+                        text: grp.map(w => String(w.w).trim()).join(' '),
+                        words: grp.map(w => String(w.w).trim()),
+                        wordStarts: grp.map(w => +Math.max(lStart, Number(w.s) || lStart).toFixed(3))
+                    });
+                }
+                continue;
+            }
+
             const cDur = cEnd - cStart;
             const wrapped = wrapIntoRollupLines(txt, limit);
             if (!wrapped.length) continue;
@@ -3907,12 +3961,15 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
                 const lEnd = k === wrapped.length - 1
                     ? cEnd
                     : +(cursor + (cDur * Math.max(4, lTxt.length)) / totalWeight).toFixed(3);
+                const lWords = lTxt.split(' ').filter(Boolean);
+                const endVal = Math.max(cursor + 0.08, lEnd);
                 lines.push({
                     index: lines.length,
                     start: cursor,
-                    end: Math.max(cursor + 0.08, lEnd),
+                    end: endVal,
                     text: lTxt,
-                    words: lTxt.split(' ').filter(Boolean)
+                    words: lWords,
+                    wordStarts: buildWeightedStarts(lWords, cursor, endVal)
                 });
                 cursor = lEnd;
             }
@@ -3923,7 +3980,7 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
 
     const lines = cached.lines;
     if (!lines.length) return { text: '', rollKey: '' };
-    const t = Number(timeSec) || 0;
+    const t = Math.max(0, (Number(timeSec) || 0) + (Number(leadSec) || 0));
     let lo = 0;
     let hi = lines.length - 1;
     let activeIdx = -1;
@@ -3951,11 +4008,13 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
 
     let bottomText = cur.text;
     const dur = Math.max(0.1, cur.end - cur.start);
-    if (progressive && cur.words.length > 1 && dur >= 0.35) {
-        const revealDur = Math.max(0.2, dur * 0.78);
-        const ratio = Math.max(0, Math.min(1, (t - cur.start) / revealDur));
-        const count = Math.min(cur.words.length, Math.max(1, Math.floor(ratio * cur.words.length) + 1));
-        bottomText = cur.words.slice(0, count).join(' ');
+    if (progressive && cur.words.length > 1 && dur >= 0.28) {
+        let count = 1;
+        for (let m = 1; m < cur.wordStarts.length; m++) {
+            if (cur.wordStarts[m] <= t) count = m + 1;
+            else break;
+        }
+        bottomText = cur.words.slice(0, Math.min(cur.words.length, count)).join(' ');
     }
     return { text: `${prev.text}\n${bottomText}`, rollKey: `r:${activeIdx}` };
 }
@@ -4022,7 +4081,11 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks }) 
             const txt = findActiveChunkText(activeList, t);
             formatted = txt ? formatTraditionalTwoLines(txt, 32) : '';
         } else {
-            const roll = resolveRollupCueDisplay(activeList, t, { maxLineChars: 40, progressive: true });
+            const roll = resolveRollupCueDisplay(activeList, t, {
+                maxLineChars: 40,
+                progressive: true,
+                leadSec: video?.paused ? 0 : 0.14
+            });
             formatted = roll.text;
             rollKey = roll.rollKey;
         }
@@ -4043,7 +4106,7 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks }) 
     video.addEventListener?.('seeked', onTime, { passive: true });
     const timer = typeof setInterval === 'function' ? setInterval(() => {
         if (ctrl.activeVid === videoId && !video.paused) renderTick();
-    }, 65) : null;
+    }, 40) : null;
     if (timer && typeof timer.unref === 'function') timer.unref();
 
     ctrl.stopLoop = () => {
@@ -5134,6 +5197,14 @@ function dedupeBoundaryCueText(prevText = '', nextText = '') {
 
 /** Merge newly decoded timed cues for [validStartSec, validEndSec] cleanly into an existing sorted SRT cue array. */
 function mergeSrtSegmentCues(existingCues = [], validStartSec = 0, validEndSec = 0, newCues = []) {
+    const trimCueWords = (cueObj, prevText, nextText) => {
+        if (!Array.isArray(cueObj?.words) || !cueObj.words.length) return;
+        const prevWc = String(prevText || '').trim().split(/\s+/).filter(Boolean).length;
+        const nextWc = String(nextText || '').trim().split(/\s+/).filter(Boolean).length;
+        const dropped = Math.max(0, prevWc - nextWc);
+        if (dropped > 0) cueObj.words = cueObj.words.slice(dropped);
+    };
+
     const before = [];
     const after = [];
     for (let i = 0; i < existingCues.length; i++) {
@@ -5142,10 +5213,16 @@ function mergeSrtSegmentCues(existingCues = [], validStartSec = 0, validEndSec =
         const start = +Math.max(0, Number(c.start) || 0).toFixed(2);
         const end = +Math.max(start + 0.05, Number(c.end) || 0.05).toFixed(2);
         const mid = (start + end) / 2;
+        const item = {
+            start,
+            end,
+            text: String(c.text).trim(),
+            ...(Array.isArray(c.words) && c.words.length ? { words: c.words } : {})
+        };
         if (mid < validStartSec - 0.05) {
-            before.push({ start, end, text: String(c.text).trim() });
+            before.push(item);
         } else if (mid > validEndSec + 0.05) {
-            after.push({ start, end, text: String(c.text).trim() });
+            after.push(item);
         }
     }
     before.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -5159,7 +5236,12 @@ function mergeSrtSegmentCues(existingCues = [], validStartSec = 0, validEndSec =
         const start = +Math.max(0, Number(c.start ?? c.startSec) || 0).toFixed(2);
         const rawEnd = Number(c.end ?? c.endSec);
         const end = +(rawEnd > start ? rawEnd : start + 1.5).toFixed(2);
-        incoming.push({ start, end, text: txt });
+        incoming.push({
+            start,
+            end,
+            text: txt,
+            ...(Array.isArray(c.words) && c.words.length ? { words: c.words } : {})
+        });
     }
     incoming.sort((a, b) => a.start - b.start || a.end - b.end);
 
@@ -5167,10 +5249,12 @@ function mergeSrtSegmentCues(existingCues = [], validStartSec = 0, validEndSec =
         const prevCue = before[before.length - 1];
         const firstNew = incoming[0];
         if (prevCue.end >= firstNew.start - 0.6) {
-            const deduped = dedupeBoundaryCueText(prevCue.text, firstNew.text);
+            const origText = firstNew.text;
+            const deduped = dedupeBoundaryCueText(prevCue.text, origText);
             if (!deduped) {
                 incoming.shift();
-            } else if (deduped !== firstNew.text) {
+            } else if (deduped !== origText) {
+                trimCueWords(firstNew, origText, deduped);
                 firstNew.text = deduped;
                 firstNew.start = +Math.max(firstNew.start, Math.min(firstNew.end - 0.15, prevCue.end)).toFixed(2);
             }
@@ -5181,10 +5265,12 @@ function mergeSrtSegmentCues(existingCues = [], validStartSec = 0, validEndSec =
         const lastNew = incoming[incoming.length - 1];
         const nextOld = after[0];
         if (lastNew.end >= nextOld.start - 0.6) {
-            const deduped = dedupeBoundaryCueText(lastNew.text, nextOld.text);
+            const origText = nextOld.text;
+            const deduped = dedupeBoundaryCueText(lastNew.text, origText);
             if (!deduped) {
                 after.shift();
-            } else if (deduped !== nextOld.text) {
+            } else if (deduped !== origText) {
+                trimCueWords(nextOld, origText, deduped);
                 nextOld.text = deduped;
                 nextOld.start = +Math.max(nextOld.start, Math.min(nextOld.end - 0.15, lastNew.end)).toFixed(2);
             }
@@ -5712,7 +5798,8 @@ function enqueueDecodedMseSubWindows(mono16k, nextSeg, prevTails, queue, focusSe
         while (prevTails.length > 16) prevTails.shift();
     }
 
-    const MAX_WIN_SEC = 14;
+    const nearPlayhead = focusSec >= 0 && nextSeg.startSec <= focusSec + 15;
+    const MAX_WIN_SEC = nearPlayhead ? 7.5 : 14;
     const OVERLAP_SEC = 1.0;
 
     const pushSubWindow = (vStart, vEnd, markEndOverride = null, fastFirst = false) => {
@@ -6457,9 +6544,14 @@ function startAiPretranscribeFallback({
     };
 
     const dispatchJob = (workerIndex, winJob) => {
-        if (!silentBackground && workerIndex === 0 && winJob && !winJob.fastFirst) {
+        if (!silentBackground && winJob) {
             const curSecNow = Number(video?.currentTime) || 0;
-            if (!isTimeCovered(curSecNow)) winJob.fastFirst = true;
+            if (workerIndex === 0 && !winJob.fastFirst && !isTimeCovered(curSecNow)) {
+                winJob.fastFirst = true;
+            }
+            if (Number(winJob.validStartSec ?? winJob.startSec ?? 0) <= curSecNow + 25) {
+                winJob.streamPartials = true;
+            }
         }
         inflightByWorker[workerIndex] = winJob;
         dispatchWhisperCmd(win, { action: 'transcribe_segment', videoId, workerIndex, ...winJob });

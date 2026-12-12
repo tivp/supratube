@@ -261,7 +261,7 @@ export function formatTraditionalTwoLines(text = '', maxLineChars = 42) {
 }
 
 /** Normalize raw ASR segments into natural YouTube-style cues (no leading dots, no tiny orphaned shards, balanced clause splits). */
-export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 72, maxLineChars = 42 } = {}) {
+export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 72, maxLineChars = 42, maxMergeGapSec = 2.2 } = {}) {
     if (!Array.isArray(rawSegments) || !rawSegments.length) return [];
 
     const cleaned = [];
@@ -288,6 +288,7 @@ export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 
             startSec,
             endSec,
             text: normRest,
+            words: Array.isArray(seg.words) ? seg.words : [],
             rawStartsLower,
             hadLeadPunct: Boolean(leadPunct)
         });
@@ -316,12 +317,14 @@ export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 
         }
     }
 
+    const effMergeGap = Math.max(0.05, Number(maxMergeGapSec) || 2.2);
     const merged = [];
     for (let i = 0; i < cleaned.length; i++) {
         const cur = {
             startSec: cleaned[i].startSec,
             endSec: cleaned[i].endSec,
-            text: cleaned[i].text
+            text: cleaned[i].text,
+            words: Array.isArray(cleaned[i].words) ? [...cleaned[i].words] : []
         };
         while (i + 1 < cleaned.length) {
             const nxt = cleaned[i + 1];
@@ -331,18 +334,21 @@ export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 
             const endsSent = /[.!?…]$/.test(cur.text);
             const combLen = cur.text.length + 1 + nxt.text.length;
             if (
-                gap <= 2.2 &&
+                gap <= effMergeGap &&
                 combLen <= maxCueChars &&
                 (
-                    (!endsSent && gap <= 1.8) ||
-                    (wc <= 4 && gap <= 1.8) ||
-                    (nxtWc <= 3 && gap <= 1.5) ||
-                    (cur.text.length <= 34 && gap <= 1.1)
+                    (!endsSent && gap <= Math.min(1.8, effMergeGap)) ||
+                    (wc <= 4 && gap <= Math.min(1.8, effMergeGap)) ||
+                    (nxtWc <= 3 && gap <= Math.min(1.5, effMergeGap)) ||
+                    (cur.text.length <= 34 && gap <= Math.min(1.1, effMergeGap))
                 )
             ) {
                 if (endsSent && cur.text.length > 44 && nxt.text.length > 24) break;
                 cur.text = normalizePunctuationSpacing(`${cur.text} ${nxt.text}`);
                 cur.endSec = nxt.endSec;
+                if (Array.isArray(nxt.words) && nxt.words.length) {
+                    cur.words.push(...nxt.words);
+                }
                 i++;
             } else {
                 break;
@@ -355,7 +361,10 @@ export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 
     const splitOne = seg => {
         const t = seg.text.trim();
         if (t.length <= maxCueChars) {
-            out.push({ ...seg, text: t, displayText: formatTraditionalTwoLines(t, maxLineChars) });
+            const wordsOut = Array.isArray(seg.words) && seg.words.length
+                ? projectWordTimingsToText(seg.words, t, seg.startSec, seg.endSec)
+                : [];
+            out.push({ ...seg, text: t, displayText: formatTraditionalTwoLines(t, maxLineChars), ...(wordsOut.length ? { words: wordsOut } : {}) });
             return;
         }
         const words = t.split(/\s+/);
@@ -396,10 +405,22 @@ export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 
         }
         const leftTxt = words.slice(0, bestIdx + 1).join(' ');
         const rightTxt = words.slice(bestIdx + 1).join(' ');
+        const hasSegWords = Array.isArray(seg.words) && seg.words.length === words.length;
+        const leftWords = hasSegWords ? seg.words.slice(0, bestIdx + 1) : (Array.isArray(seg.words) ? seg.words : []);
+        const rightWords = hasSegWords ? seg.words.slice(bestIdx + 1) : (Array.isArray(seg.words) ? seg.words : []);
         const ratio = leftTxt.length / t.length;
-        const midSec = +(seg.startSec + (seg.endSec - seg.startSec) * ratio).toFixed(2);
-        out.push({ ...seg, endSec: midSec, text: leftTxt, displayText: formatTraditionalTwoLines(leftTxt, maxLineChars) });
-        splitOne({ ...seg, startSec: midSec, text: rightTxt });
+        const midSec = hasSegWords && leftWords.length && rightWords.length
+            ? +Math.max(seg.startSec + 0.05, Math.min(seg.endSec - 0.05, (leftWords[leftWords.length - 1].e + rightWords[0].s) / 2)).toFixed(2)
+            : +(seg.startSec + (seg.endSec - seg.startSec) * ratio).toFixed(2);
+        const mappedLeft = leftWords.length ? projectWordTimingsToText(leftWords, leftTxt, seg.startSec, midSec) : [];
+        out.push({
+            ...seg,
+            endSec: midSec,
+            text: leftTxt,
+            displayText: formatTraditionalTwoLines(leftTxt, maxLineChars),
+            ...(mappedLeft.length ? { words: mappedLeft } : {})
+        });
+        splitOne({ ...seg, startSec: midSec, text: rightTxt, words: rightWords });
     };
 
     for (let i = 0; i < merged.length; i++) splitOne(merged[i]);
@@ -1005,7 +1026,7 @@ export function decodePcm16Base64ToFloat32(b64 = '') {
     return out;
 }
 
-/** Convert per-frame VAD probabilities into bounded, merged speech spans ready for ASR transcription. */
+/** Convert per-frame VAD probabilities into bounded, voice-merged speech spans preserving unpadded onset/offset boundaries. */
 export function extractSpeechSpansFromProbs(
     probs = [],
     pcm = null,
@@ -1015,11 +1036,11 @@ export function extractSpeechSpansFromProbs(
         onset = 0.22,
         offset = 0.12,
         minSpeechFrames = 3,
-        minSilenceFrames = 11,
-        preRollSec = 0.42,
-        postRollSec = 0.48,
-        mergeGapSec = 0.34,
-        maxSpanSec = 11.5
+        minSilenceFrames = 8,
+        preRollSec = 0.32,
+        postRollSec = 0.34,
+        mergeGapSec = 0.18,
+        maxSpanSec = 6.2
     } = {}
 ) {
     const totalSamples = pcm?.length ?? (probs?.length || 0) * frameSize;
@@ -1062,21 +1083,20 @@ export function extractSpeechSpansFromProbs(
 
     const preRoll = Math.round(preRollSec * sampleRate);
     const postRoll = Math.round(postRollSec * sampleRate);
-    const padded = raw.map(sp => ({
-        startSample: Math.max(0, sp.startSample - preRoll),
-        endSample: Math.min(totalSamples, sp.endSample + postRoll)
-    }));
-
     const mergeGap = Math.round(mergeGapSec * sampleRate);
     const maxSpan = Math.round(maxSpanSec * sampleRate);
-    const merged = [padded[0]];
-    for (let i = 1; i < padded.length; i++) {
-        const prev = merged[merged.length - 1];
-        const cur = padded[i];
-        if (cur.startSample - prev.endSample < mergeGap && Math.max(prev.endSample, cur.endSample) - prev.startSample <= maxSpan) {
-            prev.endSample = Math.max(prev.endSample, cur.endSample);
+
+    // Merge consecutive raw voice spans ONLY across short unpadded pauses before adding encoder context padding.
+    const voiceMerged = [raw[0]];
+    for (let i = 1; i < raw.length; i++) {
+        const prev = voiceMerged[voiceMerged.length - 1];
+        const cur = raw[i];
+        const mergedEnd = Math.max(prev.endSample, cur.endSample);
+        const estPaddedDur = mergedEnd - prev.startSample + preRoll + postRoll;
+        if (cur.startSample - prev.endSample < mergeGap && estPaddedDur <= maxSpan) {
+            prev.endSample = mergedEnd;
         } else {
-            merged.push(cur);
+            voiceMerged.push(cur);
         }
     }
 
@@ -1088,9 +1108,11 @@ export function extractSpeechSpansFromProbs(
     const minCutAdvance = Math.max(Math.round(sampleRate * 1.5), Math.round(maxSpan * 0.54));
     const targetCutOffset = Math.max(minCutAdvance, Math.round(maxSpan * 0.78));
 
-    for (let i = 0; i < merged.length; i++) {
-        let cur = merged[i].startSample;
-        const end = merged[i].endSample;
+    for (let i = 0; i < voiceMerged.length; i++) {
+        const voiceStart = voiceMerged[i].startSample;
+        const voiceEnd = voiceMerged[i].endSample;
+        let cur = Math.max(0, voiceStart - preRoll);
+        const end = Math.min(totalSamples, voiceEnd + postRoll);
         let continuedFromPrev = false;
         while (end - cur > maxSpan) {
             const minCut = cur + minCutAdvance;
@@ -1103,18 +1125,138 @@ export function extractSpeechSpansFromProbs(
                 cut = fallbackCut;
             }
             const segEnd = Math.min(end, cut + tailPad);
-            out.push({ startSample: cur, endSample: segEnd, continuedFromPrev });
+            const vStart = Math.max(cur, Math.min(segEnd, voiceStart));
+            const vEnd = Math.max(vStart + frameSize, Math.min(segEnd, voiceEnd));
+            out.push({ startSample: cur, endSample: segEnd, voiceStartSample: vStart, voiceEndSample: vEnd, continuedFromPrev });
             cur = Math.max(cur + Math.round(sampleRate * 1.0), cut - headOverlap);
             continuedFromPrev = useSplitOverlap;
         }
         if (end - cur >= Math.round(sampleRate * 0.15)) {
-            out.push({ startSample: cur, endSample: end, continuedFromPrev });
+            const vStart = Math.max(cur, Math.min(end, voiceStart));
+            const vEnd = Math.max(vStart + frameSize, Math.min(end, voiceEnd));
+            out.push({ startSample: cur, endSample: end, voiceStartSample: vStart, voiceEndSample: vEnd, continuedFromPrev });
         }
     }
     return out;
 }
 
-/** Group word-timed Parakeet output into clause spans at punctuation or >=0.45s pauses. */
+/** Align words to per-frame Silero speech-probability density inside [voiceStartSample, voiceEndSample]. */
+export function alignWordsToVoiceDensity(
+    text = '',
+    probs = [],
+    { frameSize = 512, sampleRate = 16000, segStartSec = 0, voiceStartSample = 0, voiceEndSample = 0 } = {}
+) {
+    const toks = String(text || '').trim().split(/\s+/).filter(Boolean);
+    if (!toks.length) return [];
+    const vStart = Math.max(0, Number(voiceStartSample) || 0);
+    const vEnd = Math.max(vStart + Math.round(sampleRate * 0.12), Number(voiceEndSample) || vStart);
+    const totalWordWeight = toks.reduce((sum, w) => sum + Math.max(2, normWord(w).length), 0) || toks.length;
+
+    const firstFrame = Math.floor(vStart / frameSize);
+    const lastFrame = Math.max(firstFrame, Math.floor(Math.max(vStart, vEnd - 1) / frameSize));
+    const weights = [];
+    let cumW = 0;
+    const hasProbs = probs && typeof probs.length === 'number' && probs.length > firstFrame;
+
+    for (let f = firstFrame; f <= lastFrame; f++) {
+        const fStart = Math.max(vStart, f * frameSize);
+        const fEnd = Math.min(vEnd, (f + 1) * frameSize);
+        if (fEnd <= fStart) continue;
+        const p = hasProbs && f < probs.length ? (Number(probs[f]) || 0) : 0.6;
+        const w = (0.12 + Math.max(0, p - 0.08)) * ((fEnd - fStart) / frameSize);
+        cumW += w;
+        weights.push({ startSample: fStart, endSample: fEnd, cumStart: cumW - w, cumEnd: cumW });
+    }
+
+    const sampleAtFrac = frac => {
+        if (!weights.length || cumW <= 0) return vStart + (vEnd - vStart) * frac;
+        const target = Math.max(0, Math.min(cumW, frac * cumW));
+        let lo = 0;
+        let hi = weights.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (weights[mid].cumEnd < target) lo = mid + 1;
+            else hi = mid;
+        }
+        const bin = weights[lo];
+        const span = Math.max(1e-6, bin.cumEnd - bin.cumStart);
+        const innerFrac = Math.max(0, Math.min(1, (target - bin.cumStart) / span));
+        return bin.startSample + (bin.endSample - bin.startSample) * innerFrac;
+    };
+
+    const out = [];
+    let acc = 0;
+    for (let i = 0; i < toks.length; i++) {
+        const ww = Math.max(2, normWord(toks[i]).length);
+        const sSample = sampleAtFrac(acc / totalWordWeight);
+        acc += ww;
+        const eSample = sampleAtFrac(acc / totalWordWeight);
+        const s = +(segStartSec + sSample / sampleRate).toFixed(2);
+        const e = +Math.max(s + 0.04, segStartSec + eSample / sampleRate).toFixed(2);
+        out.push({ w: toks[i], s, e });
+    }
+    return out;
+}
+
+/** Map source acoustic word timings proportionally onto targetText (including translations). */
+export function projectWordTimingsToText(sourceWords = [], targetText = '', fallbackStartSec = 0, fallbackEndSec = 0) {
+    const outToks = String(targetText || '').trim().split(/\s+/).filter(Boolean);
+    if (!outToks.length) return [];
+    const sList = Array.isArray(sourceWords) ? sourceWords.filter(w => w && Number.isFinite(Number(w.s))) : [];
+    if (sList.length === outToks.length && sList.every((w, i) => w.w === outToks[i])) {
+        return sList.map(w => ({ w: w.w, s: +Number(w.s).toFixed(2), e: +Math.max(Number(w.s) + 0.04, Number(w.e) || Number(w.s) + 0.1).toFixed(2) }));
+    }
+
+    const totalOutWeight = outToks.reduce((sum, w) => sum + Math.max(2, normWord(w).length), 0) || outToks.length;
+    if (!sList.length) {
+        const baseS = Math.max(0, Number(fallbackStartSec) || 0);
+        const baseE = Math.max(baseS + 0.1, Number(fallbackEndSec) || baseS + 1);
+        const out = [];
+        let acc = 0;
+        for (let i = 0; i < outToks.length; i++) {
+            const ww = Math.max(2, normWord(outToks[i]).length);
+            const s = +(baseS + (baseE - baseS) * (acc / totalOutWeight)).toFixed(2);
+            acc += ww;
+            const e = +Math.max(s + 0.04, baseS + (baseE - baseS) * (acc / totalOutWeight)).toFixed(2);
+            out.push({ w: outToks[i], s, e });
+        }
+        return out;
+    }
+
+    const srcWeights = sList.map(w => Math.max(2, normWord(w.w).length));
+    const totalSrcW = srcWeights.reduce((a, b) => a + b, 0) || sList.length;
+    const srcCumEnds = [];
+    let cAcc = 0;
+    for (let i = 0; i < srcWeights.length; i++) {
+        cAcc += srcWeights[i];
+        srcCumEnds.push(cAcc / totalSrcW);
+    }
+
+    const timeAtFrac = frac => {
+        const f = Math.max(0, Math.min(1, frac));
+        let idx = srcCumEnds.findIndex(x => x >= f);
+        if (idx < 0) idx = sList.length - 1;
+        const prevFrac = idx > 0 ? srcCumEnds[idx - 1] : 0;
+        const curFrac = srcCumEnds[idx];
+        const inner = (f - prevFrac) / Math.max(1e-6, curFrac - prevFrac);
+        const s0 = Number(sList[idx].s) || 0;
+        const e0 = Math.max(s0 + 0.04, Number(sList[idx].e) || s0 + 0.1);
+        return s0 + (e0 - s0) * Math.max(0, Math.min(1, inner));
+    };
+
+    const out = [];
+    let acc = 0;
+    for (let i = 0; i < outToks.length; i++) {
+        const ww = Math.max(2, normWord(outToks[i]).length);
+        const s = +timeAtFrac(acc / totalOutWeight).toFixed(2);
+        acc += ww;
+        const e = +Math.max(s + 0.04, timeAtFrac(acc / totalOutWeight)).toFixed(2);
+        out.push({ w: outToks[i], s, e });
+    }
+    return out;
+}
+
+/** Group word-timed Parakeet output into clause spans at punctuation, >=0.28s pauses, or ~56 chars, keeping word timings. */
 export function splitParakeetWordsToSpans(words, fallbackText, absStartSec, absEndSec, expectedLang = '') {
     const startBase = Number(absStartSec) || 0;
     const endLimit = Number.isFinite(Number(absEndSec)) ? Number(absEndSec) : startBase;
@@ -1124,7 +1266,8 @@ export function splitParakeetWordsToSpans(words, fallbackText, absStartSec, absE
     }
 
     const groups = [];
-    let curWords = [];
+    let curItems = [];
+    let curCharLen = 0;
     let groupStart = null;
     let prevWordEnd = 0;
 
@@ -1135,35 +1278,44 @@ export function splitParakeetWordsToSpans(words, fallbackText, absStartSec, absE
         const wStart = Number.isFinite(Number(w?.start_time)) ? Number(w.start_time) : prevWordEnd;
         const wEnd = Number.isFinite(Number(w?.end_time)) ? Math.max(wStart, Number(w.end_time)) : wStart;
 
-        if (curWords.length >= 3 && wStart - prevWordEnd >= 0.45) {
-            groups.push({ words: curWords, start: groupStart ?? 0, end: prevWordEnd });
-            curWords = [];
+        if (curItems.length >= 3 && (wStart - prevWordEnd >= 0.28 || curCharLen >= 56)) {
+            groups.push({ items: curItems, start: groupStart ?? 0, end: prevWordEnd });
+            curItems = [];
+            curCharLen = 0;
             groupStart = null;
         }
 
         if (groupStart === null) groupStart = wStart;
-        curWords.push(tok);
+        curItems.push({ tok, start: wStart, end: wEnd });
+        curCharLen += (curItems.length > 1 ? 1 : 0) + tok.length;
         prevWordEnd = wEnd;
 
         if (/[.!?…]["')\]»]*$/u.test(tok)) {
-            groups.push({ words: curWords, start: groupStart, end: wEnd });
-            curWords = [];
+            groups.push({ items: curItems, start: groupStart, end: wEnd });
+            curItems = [];
+            curCharLen = 0;
             groupStart = null;
         }
     }
-    if (curWords.length) {
-        groups.push({ words: curWords, start: groupStart ?? 0, end: prevWordEnd });
+    if (curItems.length) {
+        groups.push({ items: curItems, start: groupStart ?? 0, end: prevWordEnd });
     }
 
     const out = [];
     for (let i = 0; i < groups.length; i++) {
         const g = groups[i];
-        const clean = filterWhisperText(g.words.join(' '), expectedLang);
+        const rawGroupText = g.items.map(it => it.tok).join(' ');
+        const clean = filterWhisperText(rawGroupText, expectedLang);
         if (!clean) continue;
         const s = +(startBase + Math.max(0, g.start)).toFixed(2);
         const rawE = +(startBase + Math.max(g.start, g.end)).toFixed(2);
         const e = +Math.min(Math.max(s + 0.05, endLimit), Math.max(s + 0.05, rawE)).toFixed(2);
-        out.push({ startSec: s, endSec: e, text: clean });
+        const wordTimings = g.items.map(it => ({
+            w: it.tok,
+            s: +(startBase + Math.max(0, it.start)).toFixed(2),
+            e: +Math.max(startBase + Math.max(0, it.start) + 0.04, startBase + Math.max(it.start, it.end)).toFixed(2)
+        }));
+        out.push({ startSec: s, endSec: e, text: clean, words: projectWordTimingsToText(wordTimings, clean, s, e) });
     }
     if (out.length) return out;
     const cleanFallback = filterWhisperText(fallbackText, expectedLang);

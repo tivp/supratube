@@ -18,7 +18,9 @@ import {
     segmentTraditionalYouTubeCues,
     decodePcm16Base64ToFloat32,
     extractSpeechSpansFromProbs,
-    splitParakeetWordsToSpans
+    splitParakeetWordsToSpans,
+    alignWordsToVoiceDensity,
+    projectWordTimingsToText
 } from './whisper-utils.js';
 
 const VENDOR = new URL('./vendor/', self.location.href).href;
@@ -37,13 +39,13 @@ ort.env.wasm.numThreads = 1;
 
 const SR = 16000;
 const S = sec => Math.round(sec * SR);
-const MIN_FIRST_WINDOW = S(1.30);
-const SOFT_CUT_WINDOW = S(2.8);
-const MAX_WINDOW = S(4.8);
-const OVERLAP = S(0.45);
-const PAUSE_FINAL = S(0.44);
-const PRE_ROLL = S(0.38);
-const INTERIM_STEP = S(1.15);
+const MIN_FIRST_WINDOW = S(0.65);
+const SOFT_CUT_WINDOW = S(2.4);
+const MAX_WINDOW = S(4.2);
+const OVERLAP = S(0.40);
+const PAUSE_FINAL = S(0.32);
+const PRE_ROLL = S(0.32);
+const INTERIM_STEP = S(0.55);
 const ASR_CACHE_DB = 'supratube-sherpa-models-v1';
 const ASR_CACHE_STORE = 'files';
 const MYMEMORY_CONTACT = 'supratube.ext.translator@gmail.com';
@@ -678,27 +680,71 @@ async function translateCueListCached(cues, fromLang, toLang) {
     if (!baseTo || baseTo === 'und' || baseTo === 'auto' || (baseFrom && baseFrom === baseTo)) {
         return cleanCues;
     }
-    if (cleanCues.length === 1) {
-        const tr = await translateCached(cleanCues[0].text, baseFrom, baseTo);
-        return [{ ...cleanCues[0], text: tr || cleanCues[0].text }];
+
+    const resolved = new Array(cleanCues.length);
+    const missIdxs = [];
+    for (let i = 0; i < cleanCues.length; i++) {
+        const clean = String(cleanCues[i].text || '').replace(/\r?\n/g, ' ').trim();
+        const key = `auto:${baseTo}:${clean}`;
+        if (transCache.has(key)) {
+            const tr = transCache.get(key) || clean;
+            resolved[i] = {
+                ...cleanCues[i],
+                text: tr,
+                words: projectWordTimingsToText(cleanCues[i].words, tr, cleanCues[i].startSec, cleanCues[i].endSec)
+            };
+        } else {
+            missIdxs.push(i);
+        }
     }
-    const joined = cleanCues.map(c => String(c.text || '').replace(/\r?\n/g, ' ').trim()).join('\n');
+    if (!missIdxs.length) return resolved;
+
+    if (missIdxs.length === 1) {
+        const idx = missIdxs[0];
+        const c = cleanCues[idx];
+        const tr = (await translateCached(c.text, baseFrom, baseTo)) || c.text;
+        resolved[idx] = {
+            ...c,
+            text: tr,
+            words: projectWordTimingsToText(c.words, tr, c.startSec, c.endSec)
+        };
+        return resolved;
+    }
+
+    const joined = missIdxs.map(i => String(cleanCues[i].text || '').replace(/\r?\n/g, ' ').trim()).join('\n');
     const translatedJoined = await translateCached(joined, baseFrom, baseTo);
     const lines = String(translatedJoined || '').split(/\r?\n/);
-    if (lines.length === cleanCues.length && lines.every(l => l.trim().length > 0)) {
-        return cleanCues.map((c, idx) => ({ ...c, text: lines[idx].trim() || c.text }));
+    if (lines.length === missIdxs.length && lines.every(l => l.trim().length > 0)) {
+        for (let k = 0; k < missIdxs.length; k++) {
+            const idx = missIdxs[k];
+            const c = cleanCues[idx];
+            const rawClean = String(c.text || '').replace(/\r?\n/g, ' ').trim();
+            const tr = lines[k].trim() || rawClean;
+            setBoundedTrans(`auto:${baseTo}:${rawClean}`, tr);
+            resolved[idx] = {
+                ...c,
+                text: tr,
+                words: projectWordTimingsToText(c.words, tr, c.startSec, c.endSec)
+            };
+        }
+        return resolved;
     }
-    const out = [];
-    for (let i = 0; i < cleanCues.length; i++) {
-        const c = cleanCues[i];
-        const tr = await translateCached(c.text, baseFrom, baseTo);
-        out.push({ ...c, text: tr || c.text });
+
+    for (let k = 0; k < missIdxs.length; k++) {
+        const idx = missIdxs[k];
+        const c = cleanCues[idx];
+        const tr = (await translateCached(c.text, baseFrom, baseTo)) || c.text;
+        resolved[idx] = {
+            ...c,
+            text: tr,
+            words: projectWordTimingsToText(c.words, tr, c.startSec, c.endSec)
+        };
     }
-    return out;
+    return resolved;
 }
 
 async function runIsolatedSileroVadOnSegment(pcm) {
-    if (!pcm?.length) return [];
+    if (!pcm?.length) return { spans: [], probs: [] };
     await ensureSileroSession();
     const probs = [];
     if (sileroSession) {
@@ -706,7 +752,7 @@ async function runIsolatedSileroVadOnSegment(pcm) {
         const ctx = new Float32Array(64);
         const win = new Float32Array(64 + 512);
         for (let off = 0; off + 512 <= pcm.length; off += 512) {
-            if (stopped) return [];
+            if (stopped) return { spans: [], probs: [] };
             const frame = pcm.subarray(off, off + 512);
             win.set(ctx, 0);
             win.set(frame, 64);
@@ -728,7 +774,7 @@ async function runIsolatedSileroVadOnSegment(pcm) {
             probs.push(rms > 0.0035 ? 0.8 : 0.05);
         }
     }
-    return extractSpeechSpansFromProbs(probs, pcm);
+    return { spans: extractSpeechSpansFromProbs(probs, pcm), probs };
 }
 
 async function transcribeAudioSegment(msg) {
@@ -742,7 +788,9 @@ async function transcribeAudioSegment(msg) {
     const validStartSec = Number.isFinite(Number(msg.validStartSec)) ? Number(msg.validStartSec) : segStartSec;
     const validEndSec = Number.isFinite(Number(msg.validEndSec)) ? Number(msg.validEndSec) : segEndSec;
 
-    const spans = pcm.length >= 512 ? await runIsolatedSileroVadOnSegment(pcm) : [];
+    const vadOut = pcm.length >= 512 ? await runIsolatedSileroVadOnSegment(pcm) : { spans: [], probs: [] };
+    const spans = vadOut.spans || [];
+    const vadProbs = vadOut.probs || [];
     if (stopped || runVid !== activeVideoId) return;
 
     const rawSpans = [];
@@ -751,7 +799,7 @@ async function transcribeAudioSegment(msg) {
     let prevEndSample = -1;
 
     const emitPartialPreview = async spanList => {
-        const firstCues = segmentTraditionalYouTubeCues(spanList, { maxCueChars: 74, maxLineChars: 42 })
+        const firstCues = segmentTraditionalYouTubeCues(spanList, { maxCueChars: 68, maxLineChars: 40, maxMergeGapSec: 0.28 })
             .filter(c => c.endSec > validStartSec + 0.12 && c.startSec < validEndSec + 0.25)
             .map(c => ({
                 ...c,
@@ -777,27 +825,34 @@ async function transcribeAudioSegment(msg) {
             validEndSec,
             lang: firstLang,
             engine: activeEngine,
-            cues: firstTranslated.map(c => ({ start: c.startSec, end: c.endSec, text: c.text }))
+            cues: firstTranslated.map(c => ({
+                start: c.startSec,
+                end: c.endSec,
+                text: c.text,
+                ...(Array.isArray(c.words) && c.words.length ? { words: c.words } : {})
+            }))
         });
     };
 
     for (let i = 0; i < spans.length; i++) {
         if (stopped || runVid !== activeVideoId) return;
-        const { startSample, endSample, continuedFromPrev } = spans[i];
+        const { startSample, endSample, voiceStartSample, voiceEndSample, continuedFromPrev } = spans[i];
+        const vStart = Number.isFinite(voiceStartSample) ? voiceStartSample : startSample;
+        const vEnd = Number.isFinite(voiceEndSample) ? voiceEndSample : endSample;
         const spanPcm = gentleConditionPcm(pcm.subarray(startSample, endSample));
-        const absStartSec = +(segStartSec + startSample / SR).toFixed(2);
-        const absEndSec = +(segStartSec + endSample / SR).toFixed(2);
+        const absStartSec = +(segStartSec + vStart / SR).toFixed(2);
+        const absEndSec = +(segStartSec + vEnd / SR).toFixed(2);
 
         const forced = requestedAiAudioLang !== 'auto'
             ? requestedAiAudioLang
             : voter.forcedLanguage();
 
-        if (i === 0 && msg.fastFirst && spans.length === 1 && (endSample - startSample) > Math.round(SR * 5.2)) {
+        if (i === 0 && (msg.fastFirst || msg.streamPartials) && spans.length === 1 && (endSample - startSample) > Math.round(SR * 4.4)) {
             const previewCut = findBestSilenceCutSample(
                 [{ start: 0, end: pcm.length, pcm }],
-                startSample + Math.round(SR * 2.6),
-                Math.min(endSample - Math.round(SR * 1.0), startSample + Math.round(SR * 4.2)),
-                startSample + Math.round(SR * 3.5)
+                startSample + Math.round(SR * 2.2),
+                Math.min(endSample - Math.round(SR * 0.8), startSample + Math.round(SR * 3.4)),
+                startSample + Math.round(SR * 2.8)
             );
             const prevRes = await inferSamples(gentleConditionPcm(pcm.subarray(startSample, previewCut)), forced);
             if (stopped || runVid !== activeVideoId) return;
@@ -805,10 +860,22 @@ async function transcribeAudioSegment(msg) {
                 const pExpected = prevRes.lang || forced || requestedSpokenLang || '';
                 const pClean = filterWhisperText(prevRes.text, pExpected);
                 if (pClean) {
-                    const pAbsEnd = +(segStartSec + previewCut / SR).toFixed(2);
+                    const pVoiceEnd = Math.min(vEnd, previewCut);
+                    const pAbsEnd = +(segStartSec + pVoiceEnd / SR).toFixed(2);
                     const previewSpans = Array.isArray(prevRes.words) && prevRes.words.length > 1
                         ? splitParakeetWordsToSpans(prevRes.words, pClean, absStartSec, pAbsEnd, pExpected)
-                        : [{ startSec: absStartSec, endSec: pAbsEnd, text: pClean }];
+                        : [{
+                            startSec: absStartSec,
+                            endSec: pAbsEnd,
+                            text: pClean,
+                            words: alignWordsToVoiceDensity(pClean, vadProbs, {
+                                frameSize: 512,
+                                sampleRate: SR,
+                                segStartSec,
+                                voiceStartSample: vStart,
+                                voiceEndSample: pVoiceEnd
+                            })
+                        }];
                     await emitPartialPreview(previewSpans);
                     if (stopped || runVid !== activeVideoId) return;
                 }
@@ -841,20 +908,27 @@ async function transcribeAudioSegment(msg) {
         const clean = overlapsPrev ? (stripCaptionOverlap(prevSpanClean, filtered) || filtered) : filtered;
         if (clean) {
             if (Array.isArray(res.words) && res.words.length > 1 && !overlapsPrev) {
-                rawSpans.push(...splitParakeetWordsToSpans(res.words, clean, absStartSec, absEndSec, expectedSpanLang));
+                rawSpans.push(...splitParakeetWordsToSpans(res.words, clean, +(segStartSec + startSample / SR).toFixed(2), +(segStartSec + endSample / SR).toFixed(2), expectedSpanLang));
             } else {
-                rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean });
+                const spanWords = alignWordsToVoiceDensity(clean, vadProbs, {
+                    frameSize: 512,
+                    sampleRate: SR,
+                    segStartSec,
+                    voiceStartSample: vStart,
+                    voiceEndSample: vEnd
+                });
+                rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean, words: spanWords });
             }
             prevSpanClean = clean;
             prevEndSample = endSample;
-            if (i === 0 && spans.length > 1 && msg.fastFirst) {
+            if (i < spans.length - 1 && (msg.streamPartials || (i === 0 && msg.fastFirst))) {
                 await emitPartialPreview(rawSpans);
                 if (stopped || runVid !== activeVideoId) return;
             }
         }
     }
 
-    const cues = segmentTraditionalYouTubeCues(rawSpans, { maxCueChars: 74, maxLineChars: 42 });
+    const cues = segmentTraditionalYouTubeCues(rawSpans, { maxCueChars: 68, maxLineChars: 40, maxMergeGapSec: 0.28 });
     const keptCues = cues
         .filter(c => c.endSec > validStartSec + 0.12 && c.startSec < validEndSec + 0.25)
         .map(c => ({
@@ -881,7 +955,12 @@ async function transcribeAudioSegment(msg) {
         validEndSec,
         lang: finalLang,
         engine: activeEngine,
-        cues: translatedCues.map(c => ({ start: c.startSec, end: c.endSec, text: c.text }))
+        cues: translatedCues.map(c => ({
+            start: c.startSec,
+            end: c.endSec,
+            text: c.text,
+            ...(Array.isArray(c.words) && c.words.length ? { words: c.words } : {})
+        }))
     });
 }
 

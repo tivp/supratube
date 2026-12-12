@@ -377,7 +377,7 @@
                 }));
                 return;
             }
-            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            const proc = ctx.createScriptProcessor(2048, 1, 1);
             const mute = ctx.createGain();
             mute.gain.value = 0;
             mute.connect(ctx.destination);
@@ -428,7 +428,7 @@
             const ch = resampleTo16k(ev.inputBuffer.getChannelData(0), entry.ctx.sampleRate || 16000);
             batch.push(ch);
             len += ch.length;
-            if (len >= 4000) {
+            if (len >= 2400) {
                 const out = new Float32Array(len);
                 let o = 0;
                 let sum = 0;

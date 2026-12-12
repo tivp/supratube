@@ -23,6 +23,8 @@ import {
     decodePcm16Base64ToFloat32,
     extractSpeechSpansFromProbs,
     splitParakeetWordsToSpans,
+    alignWordsToVoiceDensity,
+    projectWordTimingsToText,
     normalizePunctuationSpacing
 } from '../offscreen-src/whisper-utils.js';
 
@@ -445,4 +447,35 @@ test('10/10 punctuation normalization and MrBeast clause segmentation eliminate 
     assert.equal(pkSpans[0].text, 'Hola.');
     assert.equal(pkSpans[1].text, '¿Cómo estás?');
     assert.equal(pkSpans[1].startSec, 11.1);
+});
+
+test('extractSpeechSpansFromProbs preserves unpadded voice bounds and alignWordsToVoiceDensity tracks acoustic onset', () => {
+    const sr = 16000;
+    const frameSize = 512;
+    const probs = new Float32Array(180).fill(0.03);
+    // Burst 1: frames 15..35 (~0.48s..1.12s); 0.54s pause; Burst 2: frames 52..75 (~1.66s..2.40s)
+    for (let f = 15; f < 35; f++) probs[f] = 0.88;
+    for (let f = 52; f < 75; f++) probs[f] = 0.90;
+
+    const spans = extractSpeechSpansFromProbs(probs, new Float32Array(180 * frameSize), { sampleRate: sr, frameSize });
+    assert.equal(spans.length, 2, '0.54s unpadded pause must stay split into 2 phrase spans');
+    assert.equal(spans[0].voiceStartSample, 15 * frameSize);
+    assert.equal(spans[0].voiceEndSample, 35 * frameSize);
+    assert.ok(spans[0].startSample < spans[0].voiceStartSample, 'encoder context keeps preRoll before voice onset');
+
+    const aligned = alignWordsToVoiceDensity('hola mundo hoy', probs, {
+        frameSize,
+        sampleRate: sr,
+        segStartSec: 10,
+        voiceStartSample: spans[0].voiceStartSample,
+        voiceEndSample: spans[0].voiceEndSample
+    });
+    assert.equal(aligned.length, 3);
+    assert.ok(Math.abs(aligned[0].s - (10 + (15 * frameSize) / sr)) <= 0.03);
+    assert.ok(aligned[2].e <= +(10 + (35 * frameSize) / sr + 0.02).toFixed(2));
+
+    const projected = projectWordTimingsToText(aligned, 'hello world today right', 10.48, 11.12);
+    assert.equal(projected.length, 4);
+    assert.equal(projected[0].s, aligned[0].s);
+    assert.ok(projected[3].e <= aligned[2].e + 0.02);
 });
