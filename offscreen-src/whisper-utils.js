@@ -405,9 +405,13 @@ export function segmentTraditionalYouTubeCues(rawSegments = [], { maxCueChars = 
         }
         const leftTxt = words.slice(0, bestIdx + 1).join(' ');
         const rightTxt = words.slice(bestIdx + 1).join(' ');
-        const hasSegWords = Array.isArray(seg.words) && seg.words.length === words.length;
-        const leftWords = hasSegWords ? seg.words.slice(0, bestIdx + 1) : (Array.isArray(seg.words) ? seg.words : []);
-        const rightWords = hasSegWords ? seg.words.slice(bestIdx + 1) : (Array.isArray(seg.words) ? seg.words : []);
+        let baseWords = Array.isArray(seg.words) ? seg.words : [];
+        if (baseWords.length > 0 && baseWords.length !== words.length) {
+            baseWords = projectWordTimingsToText(baseWords, t, seg.startSec, seg.endSec);
+        }
+        const hasSegWords = baseWords.length === words.length;
+        const leftWords = hasSegWords ? baseWords.slice(0, bestIdx + 1) : baseWords;
+        const rightWords = hasSegWords ? baseWords.slice(bestIdx + 1) : baseWords;
         const ratio = leftTxt.length / t.length;
         const midSec = hasSegWords && leftWords.length && rightWords.length
             ? +Math.max(seg.startSec + 0.05, Math.min(seg.endSec - 0.05, (leftWords[leftWords.length - 1].e + rightWords[0].s) / 2)).toFixed(2)
@@ -1036,10 +1040,10 @@ export function extractSpeechSpansFromProbs(
         onset = 0.22,
         offset = 0.12,
         minSpeechFrames = 3,
-        minSilenceFrames = 8,
+        minSilenceFrames = 7,
         preRollSec = 0.32,
         postRollSec = 0.34,
-        mergeGapSec = 0.18,
+        mergeGapSec = 0.14,
         maxSpanSec = 6.2
     } = {}
 ) {
@@ -1051,32 +1055,48 @@ export function extractSpeechSpansFromProbs(
     let inSpan = false;
     let spanStart = 0;
     let lastActiveEnd = 0;
+    let lastVocalEnd = 0;
+    const vocalEndFloor = Math.max(offset, 0.16);
 
     for (let i = 0; i < probs.length; i++) {
-        const st = vad.pushProb(Number(probs[i]) || 0);
+        const p = Number(probs[i]) || 0;
+        const st = vad.pushProb(p);
         if (!inSpan && st.isSpeech) {
             inSpan = true;
-            spanStart = i * frameSize;
+            // Backtrack across soft consonant/vowel onset ramps above 0.09 (up to ~160ms).
+            const prevEndFrame = raw.length ? Math.ceil(raw[raw.length - 1].endSample / frameSize) : 0;
+            let onsetFrame = i;
+            let steps = 0;
+            while (onsetFrame > prevEndFrame && steps < 5 && (Number(probs[onsetFrame - 1]) || 0) >= 0.09) {
+                onsetFrame--;
+                steps++;
+            }
+            spanStart = onsetFrame * frameSize;
             lastActiveEnd = Math.min(totalSamples, (i + 1) * frameSize);
+            lastVocalEnd = p >= vocalEndFloor ? lastActiveEnd : 0;
         } else if (inSpan && st.isSpeech) {
             if (st.isActiveVoice) {
                 lastActiveEnd = Math.min(totalSamples, (i + 1) * frameSize);
+                if (p >= vocalEndFloor) lastVocalEnd = lastActiveEnd;
             }
         } else if (inSpan && !st.isSpeech) {
             if (st.justEnded) {
+                const trimEnd = lastVocalEnd > spanStart ? lastVocalEnd : lastActiveEnd;
                 raw.push({
                     startSample: spanStart,
-                    endSample: Math.max(spanStart + frameSize, Math.min(totalSamples, lastActiveEnd))
+                    endSample: Math.max(spanStart + frameSize, Math.min(totalSamples, trimEnd))
                 });
             }
             inSpan = false;
+            lastVocalEnd = 0;
         }
     }
 
     if (inSpan && (vad.speechConfirmed || lastActiveEnd - spanStart >= minSpeechFrames * frameSize)) {
+        const trimEnd = lastVocalEnd > spanStart ? lastVocalEnd : lastActiveEnd;
         raw.push({
             startSample: spanStart,
-            endSample: Math.min(totalSamples, Math.max(spanStart + frameSize, lastActiveEnd))
+            endSample: Math.min(totalSamples, Math.max(spanStart + frameSize, trimEnd))
         });
     }
     if (!raw.length) return [];
@@ -1140,30 +1160,82 @@ export function extractSpeechSpansFromProbs(
     return out;
 }
 
-/** Align words to per-frame Silero speech-probability density inside [voiceStartSample, voiceEndSample]. */
+/** Estimate spoken duration weight of a token, accounting for multi-syllable numbers/currency and punctuation pauses. */
+export function spokenTokenWeight(rawWord = '') {
+    const raw = String(rawWord || '').trim();
+    if (!raw) return 2;
+    let w = Math.max(2, normWord(raw).length);
+    if (/\d/.test(raw)) {
+        if (/[$€£%]/.test(raw)) w += 5;
+        if (/(?:^|\D)0{6}\b/.test(raw)) w += 6;
+        else if (/(?:[,. ]0{3}|000)\b/.test(raw)) w += 5;
+        const nonZeroDigits = raw.replace(/[^1-9]/g, '').length;
+        w += nonZeroDigits * 2.2;
+    }
+    if (/[.!?…]["')\]»]*$/u.test(raw)) w += 1.4;
+    else if (/[,;:]$/u.test(raw)) w += 0.7;
+    return w;
+}
+
+/** Align words to per-frame Silero speech-probability + syllable RMS density inside [voiceStartSample, voiceEndSample]. */
 export function alignWordsToVoiceDensity(
     text = '',
     probs = [],
-    { frameSize = 512, sampleRate = 16000, segStartSec = 0, voiceStartSample = 0, voiceEndSample = 0 } = {}
+    { frameSize = 512, sampleRate = 16000, segStartSec = 0, voiceStartSample = 0, voiceEndSample = 0, pcm = null } = {}
 ) {
     const toks = String(text || '').trim().split(/\s+/).filter(Boolean);
     if (!toks.length) return [];
     const vStart = Math.max(0, Number(voiceStartSample) || 0);
     const vEnd = Math.max(vStart + Math.round(sampleRate * 0.12), Number(voiceEndSample) || vStart);
-    const totalWordWeight = toks.reduce((sum, w) => sum + Math.max(2, normWord(w).length), 0) || toks.length;
+    const wordWeights = toks.map(w => spokenTokenWeight(w));
+    const totalWordWeight = wordWeights.reduce((sum, w) => sum + w, 0) || toks.length;
 
     const firstFrame = Math.floor(vStart / frameSize);
     const lastFrame = Math.max(firstFrame, Math.floor(Math.max(vStart, vEnd - 1) / frameSize));
-    const weights = [];
-    let cumW = 0;
     const hasProbs = probs && typeof probs.length === 'number' && probs.length > firstFrame;
+    const hasPcm = Boolean(pcm && typeof pcm.length === 'number' && pcm.length > vStart);
 
+    const frameStats = [];
+    const nonZeroRms = [];
     for (let f = firstFrame; f <= lastFrame; f++) {
         const fStart = Math.max(vStart, f * frameSize);
         const fEnd = Math.min(vEnd, (f + 1) * frameSize);
         if (fEnd <= fStart) continue;
         const p = hasProbs && f < probs.length ? (Number(probs[f]) || 0) : 0.6;
-        const w = (0.12 + Math.max(0, p - 0.08)) * ((fEnd - fStart) / frameSize);
+        let rms = 0;
+        if (hasPcm && fEnd <= pcm.length) {
+            let sq = 0;
+            for (let s = fStart; s < fEnd; s++) {
+                const val = pcm[s];
+                sq += val * val;
+            }
+            rms = Math.sqrt(sq / (fEnd - fStart));
+            if (rms > 1e-4) nonZeroRms.push(rms);
+        }
+        frameStats.push({ fStart, fEnd, p, rms });
+    }
+
+    let refRms = 0;
+    if (nonZeroRms.length >= 2) {
+        const sortedRms = nonZeroRms.slice().sort((a, b) => a - b);
+        refRms = sortedRms[Math.min(sortedRms.length - 1, Math.floor(sortedRms.length * 0.9))];
+    }
+    const useRms = refRms > 0.002;
+
+    const weights = [];
+    let cumW = 0;
+    for (let i = 0; i < frameStats.length; i++) {
+        const { fStart, fEnd, p, rms } = frameStats[i];
+        const overlapFrac = (fEnd - fStart) / frameSize;
+        let density;
+        if (hasProbs && p < 0.11) {
+            density = 0.004;
+        } else {
+            const pTerm = Math.pow(Math.max(0.04, p - 0.07), 1.25);
+            const rmsMod = useRms ? (0.6 + 0.4 * Math.min(1.5, rms / refRms)) : 1;
+            density = pTerm * rmsMod;
+        }
+        const w = density * overlapFrac;
         cumW += w;
         weights.push({ startSample: fStart, endSample: fEnd, cumStart: cumW - w, cumEnd: cumW });
     }
@@ -1187,7 +1259,7 @@ export function alignWordsToVoiceDensity(
     const out = [];
     let acc = 0;
     for (let i = 0; i < toks.length; i++) {
-        const ww = Math.max(2, normWord(toks[i]).length);
+        const ww = wordWeights[i];
         const sSample = sampleAtFrac(acc / totalWordWeight);
         acc += ww;
         const eSample = sampleAtFrac(acc / totalWordWeight);
@@ -1207,14 +1279,15 @@ export function projectWordTimingsToText(sourceWords = [], targetText = '', fall
         return sList.map(w => ({ w: w.w, s: +Number(w.s).toFixed(2), e: +Math.max(Number(w.s) + 0.04, Number(w.e) || Number(w.s) + 0.1).toFixed(2) }));
     }
 
-    const totalOutWeight = outToks.reduce((sum, w) => sum + Math.max(2, normWord(w).length), 0) || outToks.length;
+    const outWeights = outToks.map(w => spokenTokenWeight(w));
+    const totalOutWeight = outWeights.reduce((sum, w) => sum + w, 0) || outToks.length;
     if (!sList.length) {
         const baseS = Math.max(0, Number(fallbackStartSec) || 0);
         const baseE = Math.max(baseS + 0.1, Number(fallbackEndSec) || baseS + 1);
         const out = [];
         let acc = 0;
         for (let i = 0; i < outToks.length; i++) {
-            const ww = Math.max(2, normWord(outToks[i]).length);
+            const ww = outWeights[i];
             const s = +(baseS + (baseE - baseS) * (acc / totalOutWeight)).toFixed(2);
             acc += ww;
             const e = +Math.max(s + 0.04, baseS + (baseE - baseS) * (acc / totalOutWeight)).toFixed(2);
@@ -1223,7 +1296,7 @@ export function projectWordTimingsToText(sourceWords = [], targetText = '', fall
         return out;
     }
 
-    const srcWeights = sList.map(w => Math.max(2, normWord(w.w).length));
+    const srcWeights = sList.map(w => spokenTokenWeight(w.w));
     const totalSrcW = srcWeights.reduce((a, b) => a + b, 0) || sList.length;
     const srcCumEnds = [];
     let cAcc = 0;
@@ -1247,7 +1320,7 @@ export function projectWordTimingsToText(sourceWords = [], targetText = '', fall
     const out = [];
     let acc = 0;
     for (let i = 0; i < outToks.length; i++) {
-        const ww = Math.max(2, normWord(outToks[i]).length);
+        const ww = outWeights[i];
         const s = +timeAtFrac(acc / totalOutWeight).toFixed(2);
         acc += ww;
         const e = +Math.max(s + 0.04, timeAtFrac(acc / totalOutWeight)).toFixed(2);

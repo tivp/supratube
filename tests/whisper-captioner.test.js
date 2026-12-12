@@ -25,6 +25,7 @@ import {
     splitParakeetWordsToSpans,
     alignWordsToVoiceDensity,
     projectWordTimingsToText,
+    spokenTokenWeight,
     normalizePunctuationSpacing
 } from '../offscreen-src/whisper-utils.js';
 
@@ -478,4 +479,54 @@ test('extractSpeechSpansFromProbs preserves unpadded voice bounds and alignWords
     assert.equal(projected.length, 4);
     assert.equal(projected[0].s, aligned[0].s);
     assert.ok(projected[3].e <= aligned[2].e + 0.02);
+});
+
+test('v1.0.19 acoustic onset backtracking, spokenTokenWeight, pause-skipping alignment, and splitOne word timing preservation', () => {
+    const sr = 16000;
+    const frameSize = 512;
+    const probs = new Float32Array(120).fill(0.02);
+    // Soft consonant ramp at frames 18..19 (0.11, 0.15) before crossing onset at frame 20, plus trailing low tail at frame 35 (0.13)
+    probs[18] = 0.11;
+    probs[19] = 0.15;
+    for (let f = 20; f < 35; f++) probs[f] = 0.85;
+    probs[35] = 0.13;
+    const spans = extractSpeechSpansFromProbs(probs, new Float32Array(120 * frameSize), { sampleRate: sr, frameSize });
+    assert.equal(spans.length, 1);
+    assert.equal(spans[0].voiceStartSample, 18 * frameSize);
+    assert.equal(spans[0].voiceEndSample, 35 * frameSize);
+
+    // Spoken number token receives realistic syllable weight > short words:
+    assert.ok(spokenTokenWeight('$250,000') > spokenTokenWeight('that') * 3);
+
+    // Internal pause frame (prob=0.05) inside span gets near-zero density so following word lands after pause:
+    const pauseProbs = new Float32Array(40).fill(0.85);
+    for (let f = 10; f < 22; f++) pauseProbs[f] = 0.04;
+    const aligned = alignWordsToVoiceDensity('uno dos', pauseProbs, {
+        frameSize,
+        sampleRate: sr,
+        segStartSec: 0,
+        voiceStartSample: 0,
+        voiceEndSample: 40 * frameSize
+    });
+    assert.equal(aligned.length, 2);
+    assert.ok(aligned[1].s >= (20 * frameSize) / sr, `expected second word to jump past pause, got s=${aligned[1].s}`);
+
+    // segmentTraditionalYouTubeCues preserves split word timings even when seg.words length differs from normalized word count:
+    const longSegs = segmentTraditionalYouTubeCues([{
+        startSec: 1.0,
+        endSec: 6.0,
+        text: 'Twelve teams are competing right now for the big prize inside the arena',
+        words: [
+            { w: 'Twelve', s: 1.0, e: 1.3 },
+            { w: 'teams', s: 1.3, e: 1.6 },
+            { w: 'competing', s: 1.6, e: 2.2 },
+            { w: 'right', s: 2.2, e: 2.5 },
+            { w: 'now', s: 2.5, e: 3.0 },
+            { w: 'for', s: 3.0, e: 3.3 },
+            { w: 'the', s: 3.3, e: 3.5 },
+            { w: 'prize', s: 3.5, e: 6.0 }
+        ]
+    }], { maxCueChars: 42, maxLineChars: 40 });
+    assert.ok(longSegs.length >= 2);
+    assert.ok(longSegs[1].words?.length > 0 && longSegs[1].words[0].s >= longSegs[0].endSec - 0.05);
 });

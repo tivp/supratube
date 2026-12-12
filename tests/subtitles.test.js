@@ -3853,3 +3853,129 @@ test('real-time sync uses acoustic word timestamps, leadSec offset, word preserv
     assert.equal(segCmd?.streamPartials, true);
     clearFallbackCaptions(doc, win);
 });
+
+test('v1.0.19 eliminates AI/provisional flip-flops, stabilizes timestamp rollKey, reveals acoustic Line-0 words, and throttles unchanged render ticks', async () => {
+    // 1. Acoustic cues on Line 0 reveal progressively word-by-word AND hold cleanly across <=0.95s gaps without resurrection:
+    const timed = [
+        {
+            start: 1.0,
+            end: 2.2,
+            text: 'Hola mundo hoy',
+            words: [
+                { w: 'Hola', s: 1.0, e: 1.3 },
+                { w: 'mundo', s: 1.35, e: 1.75 },
+                { w: 'hoy', s: 1.8, e: 2.2 }
+            ]
+        },
+        {
+            start: 2.9,
+            end: 4.2,
+            text: 'seguimos con todo',
+            words: [
+                { w: 'seguimos', s: 2.9, e: 3.3 },
+                { w: 'con', s: 3.35, e: 3.65 },
+                { w: 'todo', s: 3.7, e: 4.2 }
+            ]
+        }
+    ];
+    assert.equal(resolveRollupCueDisplay(timed, 1.05, { progressive: true }).text, 'Hola');
+    assert.equal(resolveRollupCueDisplay(timed, 1.45, { progressive: true }).text, 'Hola mundo');
+    // At t=2.55s (inside 0.7s inter-phrase gap): Line 0 stays smoothly held instead of blinking out and resurrecting!
+    assert.equal(resolveRollupCueDisplay(timed, 2.55, { progressive: true }).text, 'Hola mundo hoy');
+    const rkOriginal = resolveRollupCueDisplay(timed, 3.0, { progressive: true }).rollKey;
+    const prepended = [{ start: 0.0, end: 0.5, text: 'Intro.', words: [{ w: 'Intro.', s: 0.0, e: 0.5 }] }, ...timed];
+    assert.equal(resolveRollupCueDisplay(prepended, 3.0, { progressive: true }).rollKey, rkOriginal);
+
+    // 2. Partial AI coveredEndSec prevents flip-flopping back to provisional cues during 0.4s breath gaps + zero-reflow fast path skips clientWidth reads:
+    const elements = new Map();
+    const listeners = new Map();
+    let clientWidthReads = 0;
+    const mk = tag => ({
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        children: [],
+        style: {},
+        appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elements.set(c.id, c); return c; },
+        remove() { if (this.id) elements.delete(this.id); },
+        setAttribute() {},
+        getAttribute: () => null,
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {}
+    });
+    const vidHandlers = {};
+    const videoEl = {
+        ...mk('video'),
+        currentTime: 0.5,
+        duration: 30,
+        paused: false,
+        ended: false,
+        addEventListener(ev, fn) { (vidHandlers[ev] ||= []).push(fn); },
+        removeEventListener(ev, fn) { vidHandlers[ev] = (vidHandlers[ev] || []).filter(f => f !== fn); }
+    };
+    const player = {
+        ...mk('div'),
+        id: 'movie_player',
+        get clientWidth() { clientWidthReads++; return 960; },
+        clientHeight: 540,
+        getVideoData: () => ({ video_id: 'noFlipVid1' }),
+        querySelector: sel => (sel === 'video' ? videoEl : (sel === '#supratube-fallback-captions' ? (elements.get('supratube-fallback-captions') || null) : null)),
+        querySelectorAll: () => []
+    };
+    const doc = {
+        documentElement: { dataset: { supratubeWhisperBridge: '1' }, setAttribute() {}, removeAttribute() {} },
+        head: mk('head'),
+        createElement: tag => mk(tag),
+        getElementById: id => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
+    const win = {
+        location: { href: 'https://www.youtube.com/watch?v=noFlipVid1', pathname: '/watch' },
+        CustomEvent: FakeCustomEvent,
+        __supratubeTtState: {
+            cuesByVid: new Map([['noFlipVid1', { lang: 'es', cues: [{ start: 0.0, end: 6.0, text: 'PROVISIONAL NO DEBE VOLVER' }] }]]),
+            originCuesByVid: new Map(),
+            onFailureCallbacks: new Map()
+        },
+        __supratubeAudioTap: { installed: true, getSegments: () => [] },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) { for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev); },
+        setTimeout,
+        clearTimeout
+    };
+
+    startManualAiCaptions({ player, videoId: 'noFlipVid1', userLang: 'es', doc, win });
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
+        detail: {
+            kind: 'srt_segment',
+            partial: true,
+            videoId: 'noFlipVid1',
+            segId: '1:0.00',
+            validStartSec: 0,
+            validEndSec: 10,
+            coveredEndSec: 4.5,
+            cues: [{ start: 0.2, end: 1.8, text: 'Tramo IA local.' }]
+        }
+    }));
+
+    // At t=3.2s (after cue end 1.8s, inside coveredEndSec 4.5s breath gap), overlay MUST NOT flip-flop back to provisional text!
+    videoEl.currentTime = 3.2;
+    const readsBefore = clientWidthReads;
+    win.__supratubeFallbackCtrl.tickFallbackLoop?.();
+    assert.notEqual(elements.get('supratube-fallback-captions')?.children[0]?.textContent, 'PROVISIONAL NO DEBE VOLVER');
+
+    // Repeated timeupdate frames with unchanged display must not trigger repeated DOM layout reads/reflows
+    const readsAfterTick = clientWidthReads;
+    assert.ok(readsAfterTick >= readsBefore);
+    videoEl.currentTime = 3.24;
+    for (let k = 0; k < 5; k++) {
+        for (const fn of (vidHandlers.timeupdate || [])) fn();
+    }
+    assert.equal(clientWidthReads, readsAfterTick, 'timeupdate fast path must skip repeated player.clientWidth reflows within 500ms');
+    clearFallbackCaptions(doc, win);
+});

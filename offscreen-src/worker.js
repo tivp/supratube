@@ -797,6 +797,7 @@ async function transcribeAudioSegment(msg) {
     let detectedLang = voter.locked || (requestedAiAudioLang !== 'auto' ? requestedAiAudioLang : requestedSpokenLang) || '';
     let prevSpanClean = '';
     let prevEndSample = -1;
+    let lastPartialPostAt = 0;
 
     const emitPartialPreview = async spanList => {
         const firstCues = segmentTraditionalYouTubeCues(spanList, { maxCueChars: 68, maxLineChars: 40, maxMergeGapSec: 0.28 })
@@ -813,6 +814,10 @@ async function transcribeAudioSegment(msg) {
             : (activeEngine === 'parakeet' ? detectTranscriptTextLang(firstText, detectedLang || 'en') : (voter.locked || detectedLang || 'en'));
         const firstTranslated = await translateCueListCached(firstCues, firstLang, targetLang);
         if (stopped || runVid !== activeVideoId || !firstTranslated.length) return;
+        const coveredEndSec = spanList.length
+            ? +Math.max(...spanList.map(s => Number(s.endSec) || 0)).toFixed(2)
+            : validStartSec;
+        lastPartialPostAt = Date.now();
         hasEmittedCaptionForVid = true;
         self.postMessage({
             kind: 'srt_segment',
@@ -823,6 +828,7 @@ async function transcribeAudioSegment(msg) {
             endSec: segEndSec,
             validStartSec,
             validEndSec,
+            coveredEndSec,
             lang: firstLang,
             engine: activeEngine,
             cues: firstTranslated.map(c => ({
@@ -863,7 +869,7 @@ async function transcribeAudioSegment(msg) {
                     const pVoiceEnd = Math.min(vEnd, previewCut);
                     const pAbsEnd = +(segStartSec + pVoiceEnd / SR).toFixed(2);
                     const previewSpans = Array.isArray(prevRes.words) && prevRes.words.length > 1
-                        ? splitParakeetWordsToSpans(prevRes.words, pClean, absStartSec, pAbsEnd, pExpected)
+                        ? splitParakeetWordsToSpans(prevRes.words, pClean, +(segStartSec + startSample / SR).toFixed(2), pAbsEnd, pExpected)
                         : [{
                             startSec: absStartSec,
                             endSec: pAbsEnd,
@@ -873,7 +879,8 @@ async function transcribeAudioSegment(msg) {
                                 sampleRate: SR,
                                 segStartSec,
                                 voiceStartSample: vStart,
-                                voiceEndSample: pVoiceEnd
+                                voiceEndSample: pVoiceEnd,
+                                pcm
                             })
                         }];
                     await emitPartialPreview(previewSpans);
@@ -915,13 +922,18 @@ async function transcribeAudioSegment(msg) {
                     sampleRate: SR,
                     segStartSec,
                     voiceStartSample: vStart,
-                    voiceEndSample: vEnd
+                    voiceEndSample: vEnd,
+                    pcm
                 });
                 rawSpans.push({ startSec: absStartSec, endSec: absEndSec, text: clean, words: spanWords });
             }
             prevSpanClean = clean;
             prevEndSample = endSample;
-            if (i < spans.length - 1 && (msg.streamPartials || (i === 0 && msg.fastFirst))) {
+            if (
+                i < spans.length - 1 &&
+                (msg.streamPartials || (i === 0 && msg.fastFirst)) &&
+                (i === 0 || Date.now() - lastPartialPostAt >= 140)
+            ) {
                 await emitPartialPreview(rawSpans);
                 if (stopped || runVid !== activeVideoId) return;
             }
