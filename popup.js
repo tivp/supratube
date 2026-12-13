@@ -3,7 +3,7 @@
 import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.24';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.25';
 const MODEL_BENCH_SCORES = Object.freeze({
     turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
     'large-v3': Object.freeze({ nota: '5,91/10', es: '76,2%', en: '81,6%', ru: '72,4%', zh: '42,3%', ja: '21,4%' }),
@@ -25,6 +25,16 @@ const pruebaJaEl = document.getElementById('prueba-score-ja');
 const btnActualizar = document.getElementById('btn-actualizar-scripts');
 const estadoEl = document.getElementById('estado-actualizacion');
 const btnPermiso = document.getElementById('btn-permiso-userscripts');
+
+const filaTraduccionEl = document.getElementById('fila-idioma-traduccion');
+const aiTranslateCb = checkboxes.find(cb => cb.dataset.setting === 'aiTranslate');
+const aiTranslateLangSel = selects.find(sel => sel.dataset.setting === 'aiTranslateLang');
+
+function syncTranslateControls(enabled) {
+    const isOn = Boolean(enabled);
+    if (aiTranslateLangSel) aiTranslateLangSel.disabled = !isOn;
+    if (filaTraduccionEl) filaTraduccionEl.classList.toggle('disabled', !isOn);
+}
 
 let extensionIdActual = '';
 
@@ -68,9 +78,11 @@ function aplicarTogglesDOM(settings) {
     }
     const asrSelect = selects.find(s => s.dataset.setting === 'asrEngine');
     actualizarTarjetaPruebas(asrSelect?.value || merged.asrEngine);
+    syncTranslateControls(Boolean(merged.aiTranslate));
 }
 
 actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);
+syncTranslateControls(Boolean(DEFAULT_SETTINGS.aiTranslate));
 
 chrome.storage.local.get(SETTINGS_KEY, datos => {
     if (!chrome.runtime.lastError) {
@@ -82,6 +94,7 @@ for (const el of [...checkboxes, ...selects]) {
     el.addEventListener('change', () => {
         const next = leerTogglesDOM();
         actualizarTarjetaPruebas(next.asrEngine);
+        syncTranslateControls(Boolean(next.aiTranslate));
         chrome.storage.local.set({ [SETTINGS_KEY]: next });
     });
 }

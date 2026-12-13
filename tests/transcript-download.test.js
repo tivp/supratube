@@ -1274,3 +1274,94 @@ test('extractAiVideoTranscript avoids fake 1% on ack, ignores mismatched segId, 
     assert.ok(!progress.some(p => p.phase === 'transcribing' && p.pct === 1));
     assert.match(res.text, /Transcripcion recuperada tras despertar el worker\./);
 });
+
+test('extractAiVideoTranscript applies aiTranslate and aiTranslateLang popup settings cleanly', async () => {
+    const vid = 'transOpt01';
+    const { doc, win } = createMenuFakeDom({ pathname: '/watch', search: `?v=${vid}`, videoTitle: 'Opciones Traduccion IA' });
+    doc.documentElement.dataset.supratubeWhisperBridge = '1';
+    doc.documentElement.dataset.supratubeSettings = JSON.stringify({
+        asrEngine: 'turbo',
+        aiAudioLang: 'en',
+        aiTranslate: false,
+        aiTranslateLang: 'ru'
+    });
+    const player = doc.createElement('div');
+    player.id = 'movie_player';
+    player.getDuration = () => 10;
+    player.getVideoData = () => ({ video_id: vid });
+    player.getPlayerResponse = () => ({
+        videoDetails: { videoId: vid, title: 'Opciones Real', lengthSeconds: '10' },
+        microformat: { playerMicroformatRenderer: { publishDate: '2026-12-13' } }
+    });
+    doc.body.appendChild(player);
+
+    const pcmSamples = new Int16Array(16000 * 10);
+    win.__supratubeAudioTap = {
+        installed: true,
+        getSegments: id => (id === vid
+            ? [{ seq: 1, videoId: vid, startSec: 0, endSec: 10, isDirectPcm: true, pcm16Slice: pcmSamples }]
+            : [])
+    };
+    win.__supratubeFallbackCtrl = {
+        aiSrtByVid: new Map([
+            [`${vid}:es:turbo:en`, {
+                doneRanges: [{ start: 0, end: 10 }],
+                cues: [{ start: 0, end: 10, text: 'Texto en español viejo en caché.' }]
+            }]
+        ])
+    };
+
+    const cmds = [];
+    const listeners = new Map();
+    win.CustomEvent = class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } };
+    win.addEventListener = (t, fn) => {
+        if (!listeners.has(t)) listeners.set(t, new Set());
+        listeners.get(t).add(fn);
+    };
+    win.removeEventListener = (t, fn) => listeners.get(t)?.delete(fn);
+    win.dispatchEvent = ev => {
+        const d = ev?.detail;
+        if (ev?.type === 'supratube-whisper-cmd') {
+            cmds.push(d);
+            if (d.action === 'start') {
+                setTimeout(() => {
+                    win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', { detail: { kind: 'ready', videoId: vid } }));
+                }, 5);
+            } else if (d.action === 'transcribe_segment') {
+                setTimeout(() => {
+                    win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', {
+                        detail: {
+                            kind: 'srt_segment',
+                            videoId: vid,
+                            workerIndex: d.workerIndex,
+                            segId: d.segId,
+                            validStartSec: d.validStartSec,
+                            validEndSec: d.validEndSec,
+                            cues: [{ start: d.validStartSec, end: d.validEndSec, text: 'Raw English text.' }]
+                        }
+                    }));
+                }, 5);
+            }
+            return;
+        }
+        for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev);
+    };
+
+    // 1. aiTranslate=false bypasses cached Spanish SRT and emits targetLang='-none'
+    const rawRes = await extractAiVideoTranscript({ videoId: vid, userLang: 'es', doc, win });
+    assert.equal(cmds.find(c => c.action === 'start')?.targetLang, '-none');
+    assert.match(rawRes.text, /Raw English text\./);
+    assert.doesNotMatch(rawRes.text, /Texto en español viejo en caché/);
+
+    // 2. aiTranslate=true + aiTranslateLang='ru' emits targetLang='-ru'
+    cmds.length = 0;
+    doc.documentElement.dataset.supratubeSettings = JSON.stringify({
+        asrEngine: 'turbo',
+        aiAudioLang: 'en',
+        aiTranslate: true,
+        aiTranslateLang: 'ru'
+    });
+    const ruRes = await extractAiVideoTranscript({ videoId: vid, userLang: 'es', doc, win });
+    assert.equal(cmds.find(c => c.action === 'start')?.targetLang, '-ru');
+    assert.match(ruRes.text, /Raw English text\./);
+});

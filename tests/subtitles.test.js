@@ -31,6 +31,7 @@ import {
     createLiveTraditionalSegmenter,
     cloneYouTubeSettingsGearSvg,
     renderOverlayCaptionLines,
+    resolveAiTranslatePrefs,
     wrapIntoRollupLines,
     resolveRollupCueDisplay,
     parseMp4Timescale,
@@ -4275,4 +4276,41 @@ test('wrapIntoRollupLines splits spaceless CJK lines cleanly and formatAsrEngine
     assert.ok(jaLines.length >= 2);
     assert.ok(jaLines.every(l => l.length <= 25));
     assert.equal(jaLines.join(''), '今回はハンガーゲームを再現しました！十二チームが二十五万ドルのために戦います！');
+});
+
+test('resolveAiTranslatePrefs toggles translation off (none/raw) or resolves selected target language', () => {
+    const fakeDocRaw = {
+        documentElement: {
+            dataset: {
+                supratubeSettings: JSON.stringify({ aiTranslate: false, aiTranslateLang: 'ru' })
+            }
+        }
+    };
+    assert.deepEqual(resolveAiTranslatePrefs(fakeDocRaw, { userLang: 'es' }), {
+        translateEnabled: false,
+        translateLang: 'ru',
+        targetLang: 'none',
+        cacheTag: 'raw'
+    });
+
+    const fakeDocAuto = {
+        documentElement: {
+            dataset: {
+                supratubeSettings: JSON.stringify({ aiTranslate: true, aiTranslateLang: 'auto' })
+            }
+        }
+    };
+    assert.deepEqual(resolveAiTranslatePrefs(fakeDocAuto, { userLang: 'es-419' }), {
+        translateEnabled: true,
+        translateLang: 'auto',
+        targetLang: 'es',
+        cacheTag: 'es'
+    });
+
+    assert.deepEqual(resolveAiTranslatePrefs(fakeDocRaw, { aiTranslate: true, aiTranslateLang: 'ja', userLang: 'es' }), {
+        translateEnabled: true,
+        translateLang: 'ja',
+        targetLang: 'ja',
+        cacheTag: 'ja'
+    });
 });

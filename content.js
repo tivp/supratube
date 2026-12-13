@@ -30,6 +30,8 @@
         autoSubtitles: true,
         asrEngine: 'turbo',
         aiAudioLang: 'auto',
+        aiTranslate: true,
+        aiTranslateLang: 'auto',
         aiSummary: true,
         transcriptDownload: true
     };

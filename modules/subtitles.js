@@ -1483,16 +1483,19 @@ const CORNER_BOX_ID = 'supratube-ai-corner-box';
 const AI_LANG_LABELS = Object.freeze({
     es: 'Español',
     en: 'Inglés',
+    ru: 'Ruso',
+    zh: 'Chino',
+    ja: 'Japonés',
     fr: 'Francés',
     de: 'Alemán',
     pt: 'Portugués',
     it: 'Italiano',
-    ja: 'Japonés',
     ko: 'Coreano'
 });
 
 function formatAiCornerLangLabel(wantBase) {
     const base = normalizeBaseLang(wantBase) || 'es';
+    if (base === 'none' || base === 'raw') return 'Transcripción IA (idioma original)';
     const name = AI_LANG_LABELS[base] || base.toUpperCase();
     return `${name} (generado automáticamente)`;
 }
@@ -1847,6 +1850,40 @@ function readPreferredAiAudioLang(doc) {
         }
     } catch {}
     return 'auto';
+}
+
+/** Resolve whether AI transcription should be translated and to which target language ('none' + 'raw' when disabled). */
+export function resolveAiTranslatePrefs(doc, { aiTranslate = undefined, aiTranslateLang = '', userLang = 'es' } = {}) {
+    let stored = null;
+    try {
+        const raw = doc?.documentElement?.dataset?.supratubeSettings;
+        if (raw) stored = JSON.parse(raw);
+    } catch {}
+
+    const translateEnabled = typeof aiTranslate === 'boolean'
+        ? aiTranslate
+        : (stored && typeof stored.aiTranslate === 'boolean' ? stored.aiTranslate : true);
+
+    const rawLang = String(aiTranslateLang || stored?.aiTranslateLang || 'auto').trim().toLowerCase().split(/[-_]/)[0];
+    const translateLang = ['auto', 'es', 'ru', 'en', 'zh', 'ja'].includes(rawLang) ? rawLang : 'auto';
+    const baseUser = normalizeBaseLang(userLang) || 'es';
+
+    if (!translateEnabled) {
+        return {
+            translateEnabled: false,
+            translateLang,
+            targetLang: 'none',
+            cacheTag: 'raw'
+        };
+    }
+
+    const targetLang = translateLang === 'auto' ? baseUser : translateLang;
+    return {
+        translateEnabled: true,
+        translateLang,
+        targetLang,
+        cacheTag: targetLang
+    };
 }
 
 function loadSavedCaptionPos(win, isShorts) {
@@ -2500,6 +2537,8 @@ export function startManualAiCaptions({
     userLang = 'es',
     asrEngine = '',
     aiAudioLang = '',
+    aiTranslate = undefined,
+    aiTranslateLang = '',
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null,
     requestFn = gmRequest
@@ -2517,7 +2556,8 @@ export function startManualAiCaptions({
     const video = resolveActiveVideoElement(player, doc);
     if (!video) return false;
 
-    const baseUser = normalizeBaseLang(userLang) || 'es';
+    const transPrefs = resolveAiTranslatePrefs(doc, { aiTranslate, aiTranslateLang, userLang });
+    const baseUser = transPrefs.targetLang;
     const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
     const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
     ctrl.sameLangVideos.delete(videoId);
@@ -2549,7 +2589,7 @@ export function startManualAiCaptions({
         (typeof win?.AudioContext === 'function' || typeof win?.webkitAudioContext === 'function' || typeof win?.OfflineAudioContext === 'function')
     );
     const hasTap = Boolean(tap?.installed && typeof tap.getSegments === 'function');
-    const srtKey = `${videoId}:${baseUser}:${engine}:${audioLang}`;
+    const srtKey = `${videoId}:${transPrefs.cacheTag}:${engine}:${audioLang}`;
     if (typeof ctrl.stopBgPretranscribe === 'function') {
         try { ctrl.stopBgPretranscribe({ keepWhisper: ctrl.bgPreVid === videoId && ctrl.bgPreKey === srtKey }); } catch {}
     }
@@ -2596,6 +2636,8 @@ export function startBackgroundAiPretranscribe({
     userLang = 'es',
     asrEngine = '',
     aiAudioLang = '',
+    aiTranslate = undefined,
+    aiTranslateLang = '',
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null,
     requestFn = gmRequest
@@ -2610,10 +2652,11 @@ export function startBackgroundAiPretranscribe({
     const video = resolveActiveVideoElement(player, doc);
     if (!video) return false;
 
-    const baseUser = normalizeBaseLang(userLang) || 'es';
+    const transPrefs = resolveAiTranslatePrefs(doc, { aiTranslate, aiTranslateLang, userLang });
+    const baseUser = transPrefs.targetLang;
     const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
     const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
-    const srtKey = `${videoId}:${baseUser}:${engine}:${audioLang}`;
+    const srtKey = `${videoId}:${transPrefs.cacheTag}:${engine}:${audioLang}`;
     if (ctrl.bgPreVid === videoId && ctrl.bgPreKey === srtKey) return true;
 
     const tap = win.__supratubeAudioTap;
@@ -2660,6 +2703,8 @@ export function restartActiveAiCaptionsIfRunning({
     userLang = 'es',
     asrEngine = '',
     aiAudioLang = '',
+    aiTranslate = undefined,
+    aiTranslateLang = '',
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null,
     requestFn = gmRequest
@@ -2670,15 +2715,16 @@ export function restartActiveAiCaptionsIfRunning({
     const wasManual = Boolean(ctrl.whisperManualForce);
     clearFallbackCaptions(doc, win);
     if (wasManual) {
-        return startManualAiCaptions({ player, videoId, userLang, asrEngine, aiAudioLang, doc, win, requestFn });
+        return startManualAiCaptions({ player, videoId, userLang, asrEngine, aiAudioLang, aiTranslate, aiTranslateLang, doc, win, requestFn });
     }
     const video = resolveActiveVideoElement(player, doc);
     if (!video) return false;
+    const transPrefs = resolveAiTranslatePrefs(doc, { aiTranslate, aiTranslateLang, userLang });
     return startWhisperLiveFallback({
         player,
         video,
         videoId,
-        userLang: normalizeBaseLang(userLang) || 'es',
+        userLang: transPrefs.targetLang,
         asrEngine,
         aiAudioLang,
         doc,
@@ -3858,8 +3904,10 @@ function isConfirmedTargetLanguage(text, wantBase) {
 
 async function translateAiTextImmediate(text, wantBase, requestFn = gmRequest, sourceLang = 'auto') {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    const rawTl = String(wantBase || '').trim().toLowerCase();
+    if (!clean || rawTl === 'none' || rawTl === 'raw') return clean;
     const tl = normalizeBaseLang(wantBase) || 'es';
-    if (!clean) return '';
+    const apiTl = tl === 'zh' ? 'zh-CN' : tl;
 
     const spokenBase = normalizeBaseLang(sourceLang);
     if (spokenBase === tl && isConfirmedTargetLanguage(clean, tl)) {
@@ -3869,7 +3917,7 @@ async function translateAiTextImmediate(text, wantBase, requestFn = gmRequest, s
         return clean;
     }
 
-    const cacheKey = `${tl}:${clean}`;
+    const cacheKey = `${apiTl}:${clean}`;
     if (aiLineTransCache.has(cacheKey)) {
         return aiLineTransCache.get(cacheKey);
     }
@@ -3878,7 +3926,7 @@ async function translateAiTextImmediate(text, wantBase, requestFn = gmRequest, s
         const out = await translateCueBatch({
             texts: [clean],
             sourceLang: 'auto',
-            targetLang: tl,
+            targetLang: apiTl,
             requestFn
         });
         const translatedLine = String(out?.[0] || '').trim() || clean;
@@ -6043,7 +6091,7 @@ function startAiPretranscribeFallback({
         if (!Array.isArray(srcCues) || !srcCues.length || !isStillRunningSession()) return false;
         if (isTimeCovered(Number(video?.currentTime) || 0)) return false;
         const srcBase = normalizeBaseLang(srcLang);
-        const needsTrans = !alreadyTranslated && (!srcBase || srcBase !== wantBase);
+        const needsTrans = wantBase !== 'none' && wantBase !== 'raw' && !alreadyTranslated && (!srcBase || srcBase !== wantBase);
         if (!needsTrans) {
             provisionalRawSource = null;
             provisionalCues = srcCues.map(c => ({
@@ -6715,9 +6763,10 @@ function startWhisperLiveFallback({
             const segMeta = { mode: d.mode || 'final', leadPunct: d.leadPunct || '' };
             if (!rawTxt && !transTxt && !segMeta.leadPunct) return;
 
-            const alreadyTranslated = Boolean(transTxt && (!rawTxt || transTxt !== rawTxt));
+            const rawTl = wantBase === 'none' || wantBase === 'raw';
+            const alreadyTranslated = rawTl || Boolean(transTxt && (!rawTxt || transTxt !== rawTxt));
             const foreignBleedInEs = wantBase === 'es' && (rawTxt.match(/\b(?:the|and|that|this|with|for|you|are|was|were|have|has|what|not|but|they|your|can|will)\b/gi) || []).length >= 2;
-            const alreadyInTarget = Boolean(
+            const alreadyInTarget = rawTl || Boolean(
                 rawTxt && spokenBase && spokenBase === wantBase && !foreignBleedInEs &&
                 (isConfirmedTargetLanguage(rawTxt, wantBase) || rawTxt.split(/\s+/).length <= 6)
             );
@@ -6725,7 +6774,7 @@ function startWhisperLiveFallback({
                 ctrl.hasReceivedWhisperCaption = true;
                 waitingPlayBanner = false;
                 syncAiSubtitleButtonState(doc, win);
-                showLine(alreadyTranslated ? transTxt : rawTxt, 5000, segMeta);
+                showLine(rawTl ? (rawTxt || transTxt) : (alreadyTranslated ? transTxt : rawTxt), 5000, segMeta);
                 return;
             }
 
@@ -8710,6 +8759,8 @@ export const __supratubeTdExports = (() => {
         userLang = 'es',
         asrEngine = '',
         aiAudioLang = '',
+        aiTranslate = undefined,
+        aiTranslateLang = '',
         titleHint = '',
         dateHint = '0000-00-00',
         doc = typeof document !== 'undefined' ? document : null,
@@ -8724,11 +8775,12 @@ export const __supratubeTdExports = (() => {
             throw err;
         }
 
-        const baseUser = normalizeBaseLang(userLang) || 'es';
+        const transPrefs = resolveAiTranslatePrefs(doc, { aiTranslate, aiTranslateLang, userLang });
+        const baseUser = transPrefs.targetLang;
         const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
         const modelLabel = formatAsrEngineLabel(engine);
         const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
-        const srtKey = `${vid}:${baseUser}:${engine}:${audioLang}`;
+        const srtKey = `${vid}:${transPrefs.cacheTag}:${engine}:${audioLang}`;
         const ctrl = getFallbackCtrl(win);
 
         const metaInfo = await tdResolveAiMetaFast(vid, titleHint, dateHint, doc, win, requestFn);
@@ -9222,6 +9274,8 @@ export const __supratubeTdExports = (() => {
         getUserLang = () => 'es',
         getAsrEngine = null,
         getAiAudioLang = null,
+        getAiTranslate = null,
+        getAiTranslateLang = null,
         requestFn = gmRequest,
         downloadFile = (content, filename) => tdTriggerBlobDownload(doc, content, filename),
         copyText = txt => tdCopyTextToClipboard(win, doc, txt),
@@ -9372,6 +9426,8 @@ export const __supratubeTdExports = (() => {
 
             const chosenEngine = resolveAsrEngineChoice((typeof getAsrEngine === 'function' ? getAsrEngine() : '') || readPreferredAsrEngine(doc));
             const chosenAudioLang = (typeof getAiAudioLang === 'function' ? getAiAudioLang() : '') || readPreferredAiAudioLang(doc) || 'auto';
+            const chosenTranslate = typeof getAiTranslate === 'function' ? Boolean(getAiTranslate()) : undefined;
+            const chosenTranslateLang = (typeof getAiTranslateLang === 'function' ? getAiTranslateLang() : '') || '';
             const modelLabel = formatAsrEngineLabel(chosenEngine);
 
             iaDownloadBusyVid = vid;
@@ -9393,6 +9449,8 @@ export const __supratubeTdExports = (() => {
                     userLang: typeof getUserLang === 'function' ? getUserLang() : 'es',
                     asrEngine: chosenEngine,
                     aiAudioLang: chosenAudioLang,
+                    ...(typeof chosenTranslate === 'boolean' ? { aiTranslate: chosenTranslate } : {}),
+                    ...(chosenTranslateLang ? { aiTranslateLang: chosenTranslateLang } : {}),
                     doc,
                     win,
                     requestFn,

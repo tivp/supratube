@@ -607,18 +607,19 @@ async function translateCached(text, from, to) {
     if (!clean) return '';
     const baseFrom = String(from || '').replace(/^[-_]+/, '').split('-')[0].toLowerCase();
     const baseTo = String(to || 'es').replace(/^[-_]+/, '').split('-')[0].toLowerCase();
-    if (!baseTo || baseTo === 'und' || baseTo === 'auto' || (baseFrom && baseFrom === baseTo)) {
+    if (!baseTo || baseTo === 'none' || baseTo === 'raw' || baseTo === 'und' || baseTo === 'auto' || (baseFrom && baseFrom === baseTo)) {
         return clean;
     }
+    const apiTo = baseTo === 'zh' ? 'zh-CN' : baseTo;
 
-    const key = `auto:${baseTo}:${clean}`;
+    const key = `auto:${apiTo}:${clean}`;
     if (transCache.has(key)) return transCache.get(key);
 
     if (Date.now() >= googleRateLimitedUntil) {
         let saw429 = false;
         for (const client of ['it', 'at', 'gtx']) {
             try {
-                const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=${client}&sl=auto&tl=${encodeURIComponent(baseTo)}&dt=t&q=${encodeURIComponent(clean)}`;
+                const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=${client}&sl=auto&tl=${encodeURIComponent(apiTo)}&dt=t&q=${encodeURIComponent(clean)}`;
                 const r = await fetch(gtxUrl);
                 if (r.ok) {
                     const j = await r.json();
@@ -634,7 +635,7 @@ async function translateCached(text, from, to) {
         }
 
         try {
-            const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${encodeURIComponent(baseTo)}&q=${encodeURIComponent(clean)}`;
+            const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${encodeURIComponent(apiTo)}&q=${encodeURIComponent(clean)}`;
             const r2 = await fetch(c5Url);
             if (r2.ok) {
                 const j2 = await r2.json();
@@ -654,7 +655,7 @@ async function translateCached(text, from, to) {
     }
 
     try {
-        const mmPair = `${baseFrom && baseFrom !== 'auto' ? baseFrom : 'autodetect'}|${baseTo}`;
+        const mmPair = `${baseFrom && baseFrom !== 'auto' ? (baseFrom === 'zh' ? 'zh-CN' : baseFrom) : 'autodetect'}|${apiTo}`;
         const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=${encodeURIComponent(mmPair)}&de=${encodeURIComponent(MYMEMORY_CONTACT)}`;
         const r3 = await fetch(mmUrl);
         if (r3.ok) {
@@ -677,15 +678,16 @@ async function translateCueListCached(cues, fromLang, toLang) {
     if (!cleanCues.length) return [];
     const baseFrom = String(fromLang || '').replace(/^[-_]+/, '').split('-')[0].toLowerCase();
     const baseTo = String(toLang || 'es').replace(/^[-_]+/, '').split('-')[0].toLowerCase();
-    if (!baseTo || baseTo === 'und' || baseTo === 'auto' || (baseFrom && baseFrom === baseTo)) {
+    if (!baseTo || baseTo === 'none' || baseTo === 'raw' || baseTo === 'und' || baseTo === 'auto' || (baseFrom && baseFrom === baseTo)) {
         return cleanCues;
     }
+    const apiTo = baseTo === 'zh' ? 'zh-CN' : baseTo;
 
     const resolved = new Array(cleanCues.length);
     const missIdxs = [];
     for (let i = 0; i < cleanCues.length; i++) {
         const clean = String(cleanCues[i].text || '').replace(/\r?\n/g, ' ').trim();
-        const key = `auto:${baseTo}:${clean}`;
+        const key = `auto:${apiTo}:${clean}`;
         if (transCache.has(key)) {
             const tr = transCache.get(key) || clean;
             resolved[i] = {
@@ -1101,8 +1103,12 @@ self.onmessage = async e => {
         if (!nextSpokenLang && activeVideoId === nextVid && requestedSpokenLang) {
             nextSpokenLang = requestedSpokenLang;
         }
+        const nextTargetLang = String(m.targetLang || 'es');
         const engineChanged = nextEngine !== preferredEngine;
-        const langChanged = nextAiAudioLang !== requestedAiAudioLang || nextSpokenLang !== requestedSpokenLang;
+        const langChanged =
+            nextAiAudioLang !== requestedAiAudioLang ||
+            nextSpokenLang !== requestedSpokenLang ||
+            nextTargetLang !== targetLang;
         const sameActiveVid =
             !stopped &&
             !engineChanged &&

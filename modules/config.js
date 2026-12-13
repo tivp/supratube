@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.24',
+    version: '1.0.25',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -28,6 +28,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     autoSubtitles: true,
     asrEngine: 'turbo',
     aiAudioLang: 'auto',
+    aiTranslate: true,
+    aiTranslateLang: 'auto',
     aiSummary: true,
     transcriptDownload: true
 });

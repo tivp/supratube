@@ -9,31 +9,26 @@
         }
         body {
             margin: 0;
-            padding: 10px;
-            width: 368px;
-            background: #324156;
+            padding: 0;
+            width: 360px;
+            background: #232527;
             color: #d6dbe0;
             font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
         }
         .popup-shell {
             background: #232527;
-            border: 1px solid #181a1c;
-            border-radius: 10px;
-            padding: 14px 15px;
-            box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+            border: none;
+            border-radius: 0;
+            padding: 14px 16px;
+            box-shadow: none;
         }
         .cabecera {
             display: flex;
             align-items: center;
-            gap: 10px;
+            justify-content: space-between;
             padding-bottom: 10px;
             border-bottom: 1px solid #35383d;
-            margin-bottom: 10px;
-        }
-        .cabecera img {
-            width: 32px;
-            height: 32px;
-            object-fit: contain;
+            margin-bottom: 8px;
         }
         .titulo {
             font-weight: 700;
@@ -48,27 +43,37 @@
         .controles {
             display: flex;
             flex-direction: column;
-            gap: 5px;
-            margin: 8px 0;
+            gap: 3px;
+            margin: 6px 0;
         }
         .toggle-row {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 8px;
-            padding: 6px 9px;
-            background: #2a2d30;
-            border: 1px solid #363a40;
-            border-radius: 6px;
+            padding: 6px 7px;
+            background: transparent;
+            border: none;
+            border-radius: 5px;
             font-size: 12px;
             color: #e4e7eb;
             cursor: pointer;
             user-select: none;
-            transition: background-color 0.14s, border-color 0.14s;
+            transition: background-color 0.14s, opacity 0.14s;
         }
         .toggle-row:hover {
-            background: #2f3337;
-            border-color: #464b53;
+            background: #2c2f33;
+        }
+        .toggle-row.sub-setting {
+            padding-left: 16px;
+            background: #1f2123;
+        }
+        .toggle-row.sub-setting:hover {
+            background: #292c30;
+        }
+        .toggle-row.sub-setting.disabled {
+            opacity: 0.45;
+            pointer-events: none;
         }
         .toggle-row input {
             accent-color: #4da3ff;
@@ -80,21 +85,21 @@
             font: 600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
             color: #f1f5f9;
             background: #1b1d1f;
-            border: 1px solid #3d4249;
+            border: none;
             border-radius: 5px;
-            padding: 3px 6px;
-            max-width: 214px;
+            padding: 4px 7px;
+            max-width: 210px;
             cursor: pointer;
         }
         .toggle-row select:focus {
             outline: 1px solid #4da3ff;
-            border-color: #4da3ff;
         }
         .pruebas-modelo-box {
+            margin: 3px 0;
             padding: 9px 11px;
             background: #1c1e20;
-            border: 1px solid #34383e;
-            border-radius: 7px;
+            border: none;
+            border-radius: 6px;
             font-size: 11px;
             line-height: 1.45;
             color: #bfc5cc;
@@ -113,7 +118,6 @@
             padding: 1px 7px;
             border-radius: 999px;
             background: #2b4c73;
-            border: 1px solid #3b6799;
             color: #eaf3ff;
             font-size: 10.5px;
             font-weight: 700;
@@ -148,7 +152,7 @@
             margin-top: 8px;
             padding: 7px 9px;
             background: #1c1e20;
-            border: 1px solid #32363b;
+            border: none;
             border-radius: 6px;
             font-size: 11px;
             color: #a8b0b8;
@@ -164,7 +168,7 @@
         .btn-actualizar {
             width: 100%;
             padding: 8px 10px;
-            border: 1px solid #3b6799;
+            border: none;
             border-radius: 6px;
             background: #2b4c73;
             color: #f8fafc;
@@ -182,7 +186,7 @@
         .btn-permiso {
             width: 100%;
             padding: 6px 8px;
-            border: 1px solid #92400e;
+            border: none;
             border-radius: 6px;
             background: #3b2608;
             color: #fcd34d;
@@ -196,19 +200,17 @@
             padding: 6px 8px;
             border-radius: 6px;
             background: #1c1e20;
-            border: 1px solid #34383e;
+            border: none;
             font-size: 11px;
             color: #a8b0b8;
             word-break: break-word;
         }
         .estado-sync.ok {
             background: #102a1f;
-            border-color: #246b4b;
             color: #6ee7b7;
         }
         .estado-sync.error {
             background: #331416;
-            border-color: #7f292e;
             color: #fca5a5;
         }
         .repo-link {
@@ -228,10 +230,9 @@
 <body>
     <div class="popup-shell">
         <div class="cabecera">
-            <img src="icons/icon-48.png" alt="SupraTube">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.24 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.25 · Equilibrio simple y transparente</div>
             </div>
         </div>
         <div class="controles">
@@ -285,12 +286,27 @@
                 </ol>
             </div>
             <label class="toggle-row">
-                <span>Idioma de voz (IA)</span>
+                <span>Idioma de transcripción (IA)</span>
                 <select data-setting="aiAudioLang">
                     <option value="auto">Automático</option>
                     <option value="es">Español</option>
                     <option value="en">Inglés</option>
                     <option value="ru">Ruso</option>
+                    <option value="zh">Chino</option>
+                    <option value="ja">Japonés</option>
+                </select>
+            </label>
+            <label class="toggle-row">
+                <span>Traducir transcripción IA</span>
+                <input type="checkbox" data-setting="aiTranslate" checked>
+            </label>
+            <label id="fila-idioma-traduccion" class="toggle-row sub-setting">
+                <span>Idioma de traducción (IA)</span>
+                <select data-setting="aiTranslateLang">
+                    <option value="auto">Automático</option>
+                    <option value="es">Español</option>
+                    <option value="ru">Ruso</option>
+                    <option value="en">Inglés</option>
                     <option value="zh">Chino</option>
                     <option value="ja">Japonés</option>
                 </select>

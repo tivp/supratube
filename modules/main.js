@@ -57,6 +57,8 @@ const S = {
                 getUserLang: () => getEffectiveUserLang(),
                 getAsrEngine: () => S.settings?.asrEngine || 'turbo',
                 getAiAudioLang: () => S.settings?.aiAudioLang || 'auto',
+                getAiTranslate: () => S.settings?.aiTranslate !== false,
+                getAiTranslateLang: () => S.settings?.aiTranslateLang || 'auto',
                 onToggleAiSubtitles: ({ videoId }) => toggleAiSubtitlesForVideo(videoId),
                 requestFn: gmRequest
             })
@@ -179,6 +181,8 @@ function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
         userLang: lang,
         asrEngine: S.settings?.asrEngine || 'turbo',
         aiAudioLang: S.settings?.aiAudioLang || 'auto',
+        aiTranslate: S.settings?.aiTranslate !== false,
+        aiTranslateLang: S.settings?.aiTranslateLang || 'auto',
         doc: document,
         win: window,
         requestFn: gmRequest
@@ -246,6 +250,8 @@ async function runSubtitlesForCurrentVideo() {
                 userLang: getEffectiveUserLang(),
                 asrEngine: S.settings?.asrEngine || 'turbo',
                 aiAudioLang: S.settings?.aiAudioLang || 'auto',
+                aiTranslate: S.settings?.aiTranslate !== false,
+                aiTranslateLang: S.settings?.aiTranslateLang || 'auto',
                 doc: document,
                 win: window,
                 requestFn: gmRequest
@@ -529,6 +535,8 @@ function boot() {
     S._unsubSettings = subscribeSettings(window, document, nextSettings => {
         const prevEngine = S.settings?.asrEngine;
         const prevAudioLang = S.settings?.aiAudioLang;
+        const prevTranslate = S.settings?.aiTranslate !== false;
+        const prevTranslateLang = S.settings?.aiTranslateLang || 'auto';
         S.settings = nextSettings;
         S._tdCtrl.setEnabled(S.settings.transcriptDownload !== false);
         if (!S.settings.autoSubtitles) {
@@ -537,7 +545,9 @@ function boot() {
             S.videoId &&
             (
                 (prevEngine && nextSettings?.asrEngine && prevEngine !== nextSettings.asrEngine) ||
-                ((prevAudioLang || 'auto') !== (nextSettings?.aiAudioLang || 'auto'))
+                ((prevAudioLang || 'auto') !== (nextSettings?.aiAudioLang || 'auto')) ||
+                (prevTranslate !== (nextSettings?.aiTranslate !== false)) ||
+                (prevTranslateLang !== (nextSettings?.aiTranslateLang || 'auto'))
             )
         ) {
             const restarted = restartActiveAiCaptionsIfRunning({
@@ -546,6 +556,8 @@ function boot() {
                 userLang: getEffectiveUserLang(),
                 asrEngine: nextSettings.asrEngine,
                 aiAudioLang: nextSettings.aiAudioLang || 'auto',
+                aiTranslate: nextSettings?.aiTranslate !== false,
+                aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
                 doc: document,
                 win: window,
                 requestFn: gmRequest
@@ -560,6 +572,8 @@ function boot() {
                         userLang: getEffectiveUserLang(),
                         asrEngine: nextSettings.asrEngine || 'turbo',
                         aiAudioLang: nextSettings.aiAudioLang || 'auto',
+                        aiTranslate: nextSettings?.aiTranslate !== false,
+                        aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
                         doc: document,
                         win: window,
                         requestFn: gmRequest
