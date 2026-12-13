@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.35',
+    version: '1.0.36',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -44,8 +44,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Se quitó el pie de créditos del popup',
-    'Interfaz inferior más limpia'
+    'Evita recargar dos veces el mismo modelo de voz IA',
+    'Quita el aviso de carga apenas aparecen los subtítulos'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

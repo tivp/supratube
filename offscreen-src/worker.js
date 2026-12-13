@@ -415,8 +415,10 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
         const effectiveHint = requestedAiAudioLang !== 'auto' ? requestedAiAudioLang : spokenHint;
         const spec = selectRealtimeAsrSpec(effectiveHint, gpu, enginePref, hasShaderF16);
         const primaryId = spec.candidates[0]?.id || spec.primaryEngine;
-        const desiredKey = `${primaryId}:${spec.primaryEngine}:${gpu ? 'webgpu' : 'wasm'}:${spec.lang}`;
+        // All bundled Whisper / Parakeet models are multilingual: never dispose & reload weights just because spoken language changed.
+        const desiredKey = `${primaryId}:${spec.primaryEngine}:${gpu ? 'webgpu' : 'wasm'}`;
         if ((parakeetModel || model) && loadedKey === desiredKey) {
+            activeModelLang = spec.lang === 'auto' ? '' : (spec.lang || '');
             if (!silent) {
                 hasEmittedReadyForVid = true;
                 self.postMessage({
@@ -432,14 +434,14 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
 
         loadingKey = desiredKey;
         const t0 = performance.now();
-        const suppressUiProgress = Boolean(silent || hasEmittedReadyForVid || hasEmittedCaptionForVid);
+        const shouldSuppressUiProgress = () => Boolean(silent || hasEmittedReadyForVid || hasEmittedCaptionForVid);
 
         let lastErr = null;
         for (const cand of spec.candidates) {
             let lastPct = -1;
             const files = new Map();
             const progress_callback = p => {
-                if (suppressUiProgress || !p?.file) return;
+                if (shouldSuppressUiProgress() || !p?.file) return;
                 if (p.status === 'progress') files.set(p.file, [p.loaded, p.total]);
                 else if (p.status === 'done') {
                     const f = files.get(p.file);
@@ -479,7 +481,7 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                     encBytes = null;
                     decBytes = null;
                     tokBytes = null;
-                    if (!suppressUiProgress) {
+                    if (!shouldSuppressUiProgress()) {
                         self.postMessage({ kind: 'progress', videoId: activeVideoId, pct: 99, phase: 'compiling' });
                     }
                     try {
@@ -513,7 +515,7 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                         session_options: cand.session_options,
                         progress_callback
                     });
-                    if (!suppressUiProgress) {
+                    if (!shouldSuppressUiProgress()) {
                         self.postMessage({ kind: 'progress', videoId: activeVideoId, pct: 99, phase: 'compiling' });
                     }
                     processor = await AutoProcessor.from_pretrained(cand.id);
@@ -1109,13 +1111,15 @@ self.onmessage = async e => {
             nextAiAudioLang !== requestedAiAudioLang ||
             nextSpokenLang !== requestedSpokenLang ||
             nextTargetLang !== targetLang;
-        const sameActiveVid =
+        const sameLoadedModel =
             !stopped &&
             !engineChanged &&
+            (Boolean(model) || Boolean(parakeetModel) || Boolean(loading));
+        const sameActiveVid =
+            sameLoadedModel &&
             !langChanged &&
             Boolean(nextVid) &&
-            activeVideoId === nextVid &&
-            (chunks.length > 0 || Boolean(model) || Boolean(parakeetModel) || Boolean(loading));
+            activeVideoId === nextVid;
 
         preferredEngine = nextEngine;
         requestedAiAudioLang = nextAiAudioLang;
@@ -1124,8 +1128,10 @@ self.onmessage = async e => {
         requestedSpokenLang = nextSpokenLang;
         manualForce = Boolean(m.manualForce);
         stopped = false;
-        if (!sameActiveVid) {
+        if (!sameActiveVid && !sameLoadedModel) {
             hasEmittedReadyForVid = false;
+            hasEmittedCaptionForVid = false;
+        } else if (!sameActiveVid) {
             hasEmittedCaptionForVid = false;
         }
         const tok = ++sessionToken;

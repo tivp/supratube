@@ -74,7 +74,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             manualForce: Boolean(msg.manualForce)
         };
         const nextInitSig = JSON.stringify(nextInitPayload);
-        const nextModelKey = `${nextInitPayload.asrEngine}:${nextInitPayload.spokenLang || nextInitPayload.aiAudioLang}`;
+        const nextModelKey = `${nextInitPayload.asrEngine}`;
         const sameVideoUpgrade = Boolean(
             lastInitPayload &&
             nextInitPayload.videoId &&

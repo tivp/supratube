@@ -3645,13 +3645,18 @@ test('instant AI captions show provisional cues immediately while local model lo
         onFailureCallbacks: new Map()
     };
 
+    startBackgroundAiPretranscribe({ player, videoId: coldVid, userLang: 'en', asrEngine: 'small', doc, win });
+    cmds.length = 0;
     startManualAiCaptions({ player, videoId: coldVid, userLang: 'es', asrEngine: 'small', doc, win, requestFn: async () => ({ status: 500, text: '' }) });
+    // Promoting background pre-transcribe to manual [IA] never dispatches a transient stop that aborts an in-flight model load:
+    assert.equal(cmds.some(c => c.action === 'stop'), false);
     win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'progress', videoId: coldVid, pct: 25 } }));
     await new Promise(r => setTimeout(r, 30));
 
-    // Provisional cue is visible IMMEDIATELY while model is loading (25%):
+    // Provisional cue is visible IMMEDIATELY, so the corner banner transitions right away to the config hint (never showing "Cargando..." over live captions):
     assert.equal(elements.get('supratube-fallback-captions')?.children[0]?.textContent, 'Subtítulo provisional al instante.');
-    assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Whisper Small \(25%\)/);
+    assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Haz clic en ⚙ para acceder a la configuración\./);
+    assert.doesNotMatch(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Whisper Small \(25%\)/);
     // Provisional cues must NEVER pollute permanent AI SRT cache:
     assert.equal(win.__supratubeFallbackCtrl.aiSrtByVid.get(`${coldVid}:es:small:auto`)?.cues?.length, 0);
 
@@ -3813,12 +3818,30 @@ test('Watch left-aligned upward roll-up carousel, finite loading banner, and lon
     await new Promise(r => setTimeout(r, 40));
     assert.equal(gtxCalls, 1, `expected only 1 playhead translation batch on 500-cue video, got ${gtxCalls}`);
 
+    // Because provisional translated subtitles are already active on screen at t=10s, progress events do NOT overwrite the corner banner with "Cargando...":
     win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'progress', videoId: 'longVid001', pct: 80 } }));
+    assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Haz clic en ⚙ para acceder a la configuración\./);
+    assert.doesNotMatch(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Whisper Turbo \(80%\)/);
+    assert.ok(win.__supratubeFallbackCtrl.cornerTimer !== null);
+
+    clearFallbackCaptions(doc, win);
+
+    // On a truly uncaptioned cold video (no provisional track at all), "Cargando..." shows during download and transitions cleanly on empty srt_segment:
+    player.getVideoData = () => ({ video_id: 'noProvVid02' });
+    win.location.href = 'https://www.youtube.com/watch?v=noProvVid02';
+    startManualAiCaptions({
+        player,
+        videoId: 'noProvVid02',
+        userLang: 'es',
+        doc,
+        win,
+        requestFn: async () => ({ status: 404, text: '' })
+    });
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'progress', videoId: 'noProvVid02', pct: 80 } }));
     assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Whisper Turbo \(80%\)/);
 
-    // Even an instrumental intro emitting empty cues transitions loading banner cleanly to the config hint (with finite cornerTimer):
     win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
-        detail: { kind: 'srt_segment', videoId: 'longVid001', segId: '100001:0.00', validStartSec: 0, validEndSec: 10, cues: [] }
+        detail: { kind: 'srt_segment', videoId: 'noProvVid02', segId: '100001:0.00', validStartSec: 0, validEndSec: 10, cues: [] }
     }));
     assert.match(elements.get('supratube-ai-corner-box')?.children[0]?.textContent || '', /Haz clic en ⚙ para acceder a la configuración\./);
     assert.ok(win.__supratubeFallbackCtrl.cornerTimer !== null);
