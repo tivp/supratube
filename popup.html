@@ -7,7 +7,7 @@
         body {
             margin: 0;
             padding: 14px 16px;
-            width: 315px;
+            width: 352px;
             background: #f8fafc;
             color: #1e293b;
             font: 13px/1.45 Arial, sans-serif;
@@ -70,8 +70,52 @@
             border: 1px solid #cbd5e1;
             border-radius: 4px;
             padding: 3px 6px;
-            max-width: 188px;
+            max-width: 218px;
             cursor: pointer;
+        }
+        .pruebas-modelo-box {
+            padding: 8px 10px;
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font-size: 11px;
+            line-height: 1.4;
+            color: #334155;
+        }
+        .pruebas-modelo-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-weight: 700;
+            color: #0f172a;
+            margin-bottom: 5px;
+        }
+        .pruebas-nota-badge {
+            padding: 1px 6px;
+            border-radius: 999px;
+            background: #0f172a;
+            color: #ffffff;
+            font-size: 10.5px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .pruebas-lista {
+            margin: 0;
+            padding-left: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+        .pruebas-lista li strong {
+            color: #0f172a;
+        }
+        .pruebas-meta {
+            margin-top: 5px;
+            padding-top: 4px;
+            border-top: 1px solid #dbe4ee;
+            font-size: 10px;
+            color: #475569;
         }
         .nota {
             margin-top: 8px;
@@ -155,7 +199,7 @@
         <img src="icons/icon-48.png" alt="SupraTube">
         <div>
             <div class="titulo">SupraTube</div>
-            <div class="version">v1.0.20 · Equilibrio simple y transparente</div>
+            <div class="version">v1.0.21 · Equilibrio simple y transparente</div>
         </div>
     </div>
     <div class="controles">
@@ -187,6 +231,20 @@
                 <option value="small">Whisper Small · Rápido (8,17/10)</option>
             </select>
         </label>
+        <div id="pruebas-modelo-box" class="pruebas-modelo-box">
+            <div class="pruebas-modelo-header">
+                <span>Pruebas que dan nota al modelo</span>
+                <span id="pruebas-modelo-nota" class="pruebas-nota-badge">8,52/10</span>
+            </div>
+            <ol class="pruebas-lista">
+                <li>Un video de MrBeast en español: compara la transcripción oficial contra la transcripción IA (<strong id="prueba-score-1">88,0%</strong>).</li>
+                <li>El mismo video con audio en inglés traducido al español: compara la traducción IA contra los subtítulos oficiales en español (<strong id="prueba-score-2">71,2%</strong>).</li>
+                <li>El mismo video en inglés: compara la transcripción oficial en inglés contra la transcripción IA (<strong id="prueba-score-3">86,3%</strong>).</li>
+            </ol>
+            <div class="pruebas-meta">
+                Video de prueba: MrBeast (3 min). También suma formato en 2 líneas, cero onomatopeyas y velocidad en vivo.
+            </div>
+        </div>
         <label class="toggle-row">
             <span>Idioma de voz (IA)</span>
             <select data-setting="aiAudioLang">

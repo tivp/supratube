@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.20' }),
+                getManifest: () => ({ version: '1.0.21' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -108,7 +108,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.20',
+            extVersion: '1.0.21',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -118,7 +118,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.20' }),
+                getManifest: () => ({ version: '1.0.21' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -193,7 +193,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.20' }),
+                getManifest: () => ({ version: '1.0.21' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -370,7 +370,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.20'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.21'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -386,6 +386,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
 test('SupraTube branding, simple humane copy, and transparent credits stay consistent across manifest, popup, and README', () => {
     const manifest = JSON.parse(fs.readFileSync(path.resolve('manifest.json'), 'utf8'));
     const popupHtml = fs.readFileSync(path.resolve('popup.html'), 'utf8');
+    const popupJs = fs.readFileSync(path.resolve('popup.js'), 'utf8');
     const readme = fs.readFileSync(path.resolve('README.md'), 'utf8');
 
     assert.equal(manifest.name, 'SupraTube');
@@ -408,6 +409,15 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /<option value="auto">/);
     assert.match(popupHtml, /<option value="es">/);
     assert.doesNotMatch(popupHtml, /moonshine/i);
+    assert.match(popupHtml, /id="pruebas-modelo-box"/);
+    assert.match(popupHtml, /Pruebas que dan nota al modelo/);
+    assert.match(popupHtml, /Un video de MrBeast en español/);
+    assert.match(popupHtml, /El mismo video con audio en inglés traducido al español/);
+    assert.match(popupHtml, /El mismo video en inglés/);
+    assert.match(popupJs, /MODEL_BENCH_SCORES/);
+    assert.match(popupJs, /turbo:/);
+    assert.match(popupJs, /parakeet:/);
+    assert.match(popupJs, /small:/);
     assert.equal(fs.existsSync(path.resolve('vendor/silero_vad.onnx')), true);
     assert.ok(manifest.host_permissions.includes('https://api.mymemory.translated.net/*'));
 
@@ -471,7 +481,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.20' }),
+                getManifest: () => ({ version: '1.0.21' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -514,7 +524,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.20');
+    assert.equal(statusRes?.swVersion, '1.0.21');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {

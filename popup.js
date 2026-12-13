@@ -3,14 +3,31 @@
 import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.20';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.21';
+const MODEL_BENCH_SCORES = Object.freeze({
+    turbo: Object.freeze({ nota: '8,52/10', t1: '88,0%', t2: '71,2%', t3: '86,3%' }),
+    parakeet: Object.freeze({ nota: '8,27/10', t1: '83,8%', t2: '69,6%', t3: '82,1%' }),
+    small: Object.freeze({ nota: '8,17/10', t1: '80,8%', t2: '67,2%', t3: '78,9%' })
+});
 const checkboxes = Array.from(document.querySelectorAll('input[data-setting]'));
 const selects = Array.from(document.querySelectorAll('select[data-setting]'));
+const notaModeloEl = document.getElementById('pruebas-modelo-nota');
+const prueba1El = document.getElementById('prueba-score-1');
+const prueba2El = document.getElementById('prueba-score-2');
+const prueba3El = document.getElementById('prueba-score-3');
 const btnActualizar = document.getElementById('btn-actualizar-scripts');
 const estadoEl = document.getElementById('estado-actualizacion');
 const btnPermiso = document.getElementById('btn-permiso-userscripts');
 
 let extensionIdActual = '';
+
+function actualizarTarjetaPruebas(engine) {
+    const info = MODEL_BENCH_SCORES[engine] || MODEL_BENCH_SCORES.turbo;
+    if (notaModeloEl) notaModeloEl.textContent = info.nota;
+    if (prueba1El) prueba1El.textContent = info.t1;
+    if (prueba2El) prueba2El.textContent = info.t2;
+    if (prueba3El) prueba3El.textContent = info.t3;
+}
 
 function leerTogglesDOM() {
     const out = { ...DEFAULT_SETTINGS };
@@ -40,7 +57,10 @@ function aplicarTogglesDOM(settings) {
         const hasOption = Array.from(sel.options).some(opt => opt.value === val);
         sel.value = hasOption ? val : String(DEFAULT_SETTINGS[key] || '');
     }
+    actualizarTarjetaPruebas(merged.asrEngine);
 }
+
+actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);
 
 chrome.storage.local.get(SETTINGS_KEY, datos => {
     if (!chrome.runtime.lastError) {
@@ -50,7 +70,9 @@ chrome.storage.local.get(SETTINGS_KEY, datos => {
 
 for (const el of [...checkboxes, ...selects]) {
     el.addEventListener('change', () => {
-        chrome.storage.local.set({ [SETTINGS_KEY]: leerTogglesDOM() });
+        const next = leerTogglesDOM();
+        actualizarTarjetaPruebas(next.asrEngine);
+        chrome.storage.local.set({ [SETTINGS_KEY]: next });
     });
 }
 
