@@ -4219,3 +4219,14 @@ test('v1.0.20 shows YouTube-style [IA] hover tooltip with A key badge, toggles v
         'mantuvo en el 17 de noviembre. ¿Por qué?\nPrimero por esa vieja'
     );
 });
+
+test('wrapIntoRollupLines splits spaceless CJK lines cleanly and formatAsrEngineLabel supports Whisper Medium', () => {
+    assert.equal(formatAsrEngineLabel('medium'), 'Whisper Medium');
+    assert.equal(formatAsrEngineLabel('turbo'), 'Whisper Turbo');
+    assert.equal(formatAsrEngineLabel('small'), 'Whisper Small');
+
+    const jaLines = wrapIntoRollupLines('今回はハンガーゲームを再現しました！十二チームが二十五万ドルのために戦います！', 40);
+    assert.ok(jaLines.length >= 2);
+    assert.ok(jaLines.every(l => l.length <= 25));
+    assert.equal(jaLines.join(''), '今回はハンガーゲームを再現しました！十二チームが二十五万ドルのために戦います！');
+});

@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.21-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.22-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -57,7 +57,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 
 | Componente | Herramienta o servicio | Licencia / uso |
 | :--- | :--- | :--- |
-| Voz a texto local | [Whisper Large-v3-Turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo), [NVIDIA Parakeet-TDT v3](https://huggingface.co/ysdede/parakeet-tdt-0.6b-v3-onnx), [parakeet.js](https://github.com/ysdede/parakeet.js) y [Whisper Small](https://huggingface.co/onnx-community/whisper-small) | Apache-2.0 / MIT |
+| Voz a texto local | [Whisper Large-v3-Turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo), [Whisper Medium](https://huggingface.co/onnx-community/whisper-medium-ONNX), [Whisper Small](https://huggingface.co/onnx-community/whisper-small) y [NVIDIA Parakeet-TDT v3](https://huggingface.co/ysdede/parakeet-tdt-0.6b-v3-onnx) | Apache-2.0 / MIT |
 | Detección de voz y ejecución WASM | [Silero VAD v5](https://github.com/snakers4/silero-vad), [ONNX Runtime Web](https://github.com/microsoft/onnxruntime), [Transformers.js](https://github.com/huggingface/transformers.js) | MIT / Apache-2.0 |
 | Ícono y servicios públicos | [Heroicons](https://heroicons.com); `ipapi.co`, `freeipapi.com`, `ipwho.is`, `api.country.is`, Google Translate y MyMemory | MIT / APIs públicas |
 

@@ -3,18 +3,20 @@
 import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.21';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.22';
 const MODEL_BENCH_SCORES = Object.freeze({
-    turbo: Object.freeze({ nota: '8,52/10', t1: '88,0%', t2: '71,2%', t3: '86,3%' }),
-    parakeet: Object.freeze({ nota: '8,27/10', t1: '83,8%', t2: '69,6%', t3: '82,1%' }),
-    small: Object.freeze({ nota: '8,17/10', t1: '80,8%', t2: '67,2%', t3: '78,9%' })
+    turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
+    medium: Object.freeze({ nota: '5,91/10', es: '76,4%', en: '76,4%', ru: '67,3%', zh: '42,2%', ja: '21,5%' }),
+    small: Object.freeze({ nota: '5,68/10', es: '69,0%', en: '74,4%', ru: '64,8%', zh: '37,8%', ja: '20,5%' })
 });
 const checkboxes = Array.from(document.querySelectorAll('input[data-setting]'));
 const selects = Array.from(document.querySelectorAll('select[data-setting]'));
 const notaModeloEl = document.getElementById('pruebas-modelo-nota');
-const prueba1El = document.getElementById('prueba-score-1');
-const prueba2El = document.getElementById('prueba-score-2');
-const prueba3El = document.getElementById('prueba-score-3');
+const pruebaEsEl = document.getElementById('prueba-score-es');
+const pruebaEnEl = document.getElementById('prueba-score-en');
+const pruebaRuEl = document.getElementById('prueba-score-ru');
+const pruebaZhEl = document.getElementById('prueba-score-zh');
+const pruebaJaEl = document.getElementById('prueba-score-ja');
 const btnActualizar = document.getElementById('btn-actualizar-scripts');
 const estadoEl = document.getElementById('estado-actualizacion');
 const btnPermiso = document.getElementById('btn-permiso-userscripts');
@@ -24,9 +26,11 @@ let extensionIdActual = '';
 function actualizarTarjetaPruebas(engine) {
     const info = MODEL_BENCH_SCORES[engine] || MODEL_BENCH_SCORES.turbo;
     if (notaModeloEl) notaModeloEl.textContent = info.nota;
-    if (prueba1El) prueba1El.textContent = info.t1;
-    if (prueba2El) prueba2El.textContent = info.t2;
-    if (prueba3El) prueba3El.textContent = info.t3;
+    if (pruebaEsEl) pruebaEsEl.textContent = info.es;
+    if (pruebaEnEl) pruebaEnEl.textContent = info.en;
+    if (pruebaRuEl) pruebaRuEl.textContent = info.ru;
+    if (pruebaZhEl) pruebaZhEl.textContent = info.zh;
+    if (pruebaJaEl) pruebaJaEl.textContent = info.ja;
 }
 
 function leerTogglesDOM() {
@@ -57,7 +61,8 @@ function aplicarTogglesDOM(settings) {
         const hasOption = Array.from(sel.options).some(opt => opt.value === val);
         sel.value = hasOption ? val : String(DEFAULT_SETTINGS[key] || '');
     }
-    actualizarTarjetaPruebas(merged.asrEngine);
+    const asrSelect = selects.find(s => s.dataset.setting === 'asrEngine');
+    actualizarTarjetaPruebas(asrSelect?.value || merged.asrEngine);
 }
 
 actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);

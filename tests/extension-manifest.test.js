@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.21' }),
+                getManifest: () => ({ version: '1.0.22' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -108,7 +108,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.21',
+            extVersion: '1.0.22',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -118,7 +118,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.21' }),
+                getManifest: () => ({ version: '1.0.22' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -193,7 +193,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.21' }),
+                getManifest: () => ({ version: '1.0.22' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -370,7 +370,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.21'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.22'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -400,23 +400,36 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /Gemini 4 Hydrogen Extra/);
     assert.match(popupHtml, /<select[^>]*data-setting="asrEngine"[^>]*>/);
     assert.match(popupHtml, /<option value="turbo">[^<]*\(\d,\d{2}\/10\)<\/option>/);
-    assert.match(popupHtml, /<option value="parakeet">[^<]*\(\d,\d{2}\/10\)<\/option>/);
+    assert.match(popupHtml, /<option value="medium">[^<]*\(\d,\d{2}\/10\)<\/option>/);
     assert.match(popupHtml, /<option value="small">[^<]*\(\d,\d{2}\/10\)<\/option>/);
     assert.doesNotMatch(popupHtml, /\(10\/10\)/);
     assert.doesNotMatch(popupHtml, /sherpa/i);
     assert.doesNotMatch(popupHtml, /<option value="whisper">/);
+    assert.doesNotMatch(popupHtml, /<option value="parakeet">/);
     assert.match(popupHtml, /<select[^>]*data-setting="aiAudioLang"[^>]*>/);
-    assert.match(popupHtml, /<option value="auto">/);
-    assert.match(popupHtml, /<option value="es">/);
+    const langSelectMatch = popupHtml.match(/<select[^>]*data-setting="aiAudioLang"[^>]*>([\s\S]*?)<\/select>/);
+    assert.ok(langSelectMatch);
+    const langOptions = [...langSelectMatch[1].matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)]
+        .map(m => [m[1], m[2]]);
+    assert.deepEqual(langOptions, [
+        ['auto', 'Automático'],
+        ['es', 'Español'],
+        ['en', 'Inglés'],
+        ['ru', 'Ruso'],
+        ['zh', 'Chino'],
+        ['ja', 'Japonés']
+    ]);
     assert.doesNotMatch(popupHtml, /moonshine/i);
     assert.match(popupHtml, /id="pruebas-modelo-box"/);
     assert.match(popupHtml, /Pruebas que dan nota al modelo/);
-    assert.match(popupHtml, /Un video de MrBeast en español/);
-    assert.match(popupHtml, /El mismo video con audio en inglés traducido al español/);
-    assert.match(popupHtml, /El mismo video en inglés/);
+    assert.match(popupHtml, /Español: transcripción oficial vs transcripción IA/);
+    assert.match(popupHtml, /Inglés: transcripción oficial vs transcripción IA/);
+    assert.match(popupHtml, /Ruso: transcripción oficial vs transcripción IA/);
+    assert.match(popupHtml, /Chino: transcripción oficial vs transcripción IA/);
+    assert.match(popupHtml, /Japonés: transcripción oficial vs transcripción IA/);
     assert.match(popupJs, /MODEL_BENCH_SCORES/);
     assert.match(popupJs, /turbo:/);
-    assert.match(popupJs, /parakeet:/);
+    assert.match(popupJs, /medium:/);
     assert.match(popupJs, /small:/);
     assert.equal(fs.existsSync(path.resolve('vendor/silero_vad.onnx')), true);
     assert.ok(manifest.host_permissions.includes('https://api.mymemory.translated.net/*'));
@@ -481,7 +494,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.21' }),
+                getManifest: () => ({ version: '1.0.22' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -524,7 +537,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.21');
+    assert.equal(statusRes?.swVersion, '1.0.22');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {

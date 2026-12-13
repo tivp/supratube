@@ -199,7 +199,7 @@
         <img src="icons/icon-48.png" alt="SupraTube">
         <div>
             <div class="titulo">SupraTube</div>
-            <div class="version">v1.0.21 · Equilibrio simple y transparente</div>
+            <div class="version">v1.0.22 · Equilibrio simple y transparente</div>
         </div>
     </div>
     <div class="controles">
@@ -226,33 +226,36 @@
         <label class="toggle-row">
             <span>Motor IA (en vivo)</span>
             <select data-setting="asrEngine">
-                <option value="turbo">Whisper Turbo · WebGPU (8,52/10)</option>
-                <option value="parakeet">Parakeet v3 · WASM (8,27/10)</option>
-                <option value="small">Whisper Small · Rápido (8,17/10)</option>
+                <option value="turbo">Whisper Turbo · WebGPU (6,16/10)</option>
+                <option value="medium">Whisper Medium · WebGPU (5,91/10)</option>
+                <option value="small">Whisper Small · Rápido (5,68/10)</option>
             </select>
         </label>
         <div id="pruebas-modelo-box" class="pruebas-modelo-box">
             <div class="pruebas-modelo-header">
                 <span>Pruebas que dan nota al modelo</span>
-                <span id="pruebas-modelo-nota" class="pruebas-nota-badge">8,52/10</span>
+                <span id="pruebas-modelo-nota" class="pruebas-nota-badge">6,16/10</span>
             </div>
             <ol class="pruebas-lista">
-                <li>Un video de MrBeast en español: compara la transcripción oficial contra la transcripción IA (<strong id="prueba-score-1">88,0%</strong>).</li>
-                <li>El mismo video con audio en inglés traducido al español: compara la traducción IA contra los subtítulos oficiales en español (<strong id="prueba-score-2">71,2%</strong>).</li>
-                <li>El mismo video en inglés: compara la transcripción oficial en inglés contra la transcripción IA (<strong id="prueba-score-3">86,3%</strong>).</li>
+                <li>Español: transcripción oficial vs transcripción IA (<strong id="prueba-score-es">79,3%</strong>).</li>
+                <li>Inglés: transcripción oficial vs transcripción IA (<strong id="prueba-score-en">81,3%</strong>).</li>
+                <li>Ruso: transcripción oficial vs transcripción IA (<strong id="prueba-score-ru">75,3%</strong>).</li>
+                <li>Chino: transcripción oficial vs transcripción IA (<strong id="prueba-score-zh">40,0%</strong>).</li>
+                <li>Japonés: transcripción oficial vs transcripción IA (<strong id="prueba-score-ja">19,9%</strong>).</li>
             </ol>
             <div class="pruebas-meta">
-                Video de prueba: MrBeast (3 min). También suma formato en 2 líneas, cero onomatopeyas y velocidad en vivo.
+                Mismo video de MrBeast (3 min, 5 idiomas). También suma cero onomatopeyas y velocidad en vivo.
             </div>
         </div>
         <label class="toggle-row">
             <span>Idioma de voz (IA)</span>
             <select data-setting="aiAudioLang">
-                <option value="auto">Auto (detectar por voz)</option>
-                <option value="es">Español (transcribir)</option>
-                <option value="en">Inglés (traducir)</option>
-                <option value="fr">Francés</option>
-                <option value="de">Alemán</option>
+                <option value="auto">Automático</option>
+                <option value="es">Español</option>
+                <option value="en">Inglés</option>
+                <option value="ru">Ruso</option>
+                <option value="zh">Chino</option>
+                <option value="ja">Japonés</option>
             </select>
         </label>
         <label class="toggle-row">

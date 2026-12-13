@@ -690,12 +690,13 @@ const PARAKEET_V3_REPO = Object.freeze({
     files: ['encoder-model.int8.onnx', 'decoder_joint-model.int8.onnx', 'vocab.txt']
 });
 
-const SUPPORTED_AI_AUDIO_LANGS = new Set(['auto', 'es', 'en', 'fr', 'de']);
+const SUPPORTED_AI_AUDIO_LANGS = new Set(['auto', 'es', 'en', 'ru', 'zh', 'ja']);
 const DEFAULT_ASR_ENGINE = 'turbo';
 
-/** Normalize user-selected ASR engine name ('turbo' WebGPU Pro, 'parakeet' WASM ES/EN Pro, or 'small' lightweight). */
+/** Normalize user-selected ASR engine name ('turbo' WebGPU #1, 'medium' WebGPU #2, 'small' WebGPU #3, or legacy 'parakeet'). */
 export function normalizeAsrEngine(engine = DEFAULT_ASR_ENGINE) {
     const clean = String(engine || '').trim().toLowerCase();
+    if (clean === 'medium') return 'medium';
     if (clean === 'parakeet') return 'parakeet';
     if (clean === 'small' || clean === 'whisper') return 'small';
     return 'turbo';
@@ -716,19 +717,18 @@ export function hasSherpaLanguageModel(lang = '') {
 export function detectTranscriptTextLang(text = '', fallback = '') {
     const t = String(text || '').trim();
     if (!t) return normBase(fallback);
+    if (/[ぁ-んァ-ヶ]/u.test(t)) return 'ja';
+    if (/[\u4e00-\u9fff]/u.test(t)) return 'zh';
+    if (/[а-яё]/iu.test(t)) return 'ru';
     if (/[áéíóúñü¿¡]/i.test(t)) return 'es';
     const esScore = (t.match(/\b(?:el|la|los|las|de|del|en|con|para|por|una|uno|que|pero|como|aquí|está|están|son|hay|más|muy|vamos|tengo|sí|no)\b/gi) || []).length;
     const enScore = (t.match(/\b(?:the|and|for|that|this|with|you|are|was|have|has|not|but|they|your|what|here|there|we|i'm|it's|don't|got)\b/gi) || []).length;
     if (esScore > enScore && esScore >= 1) return 'es';
     if (enScore > esScore && enScore >= 1) return 'en';
-    const frScore = (t.match(/[àâçèêëîïôùûÿœ]|\b(?:le|les|des|une|dans|pour|avec|vous|nous|est|sont|mais)\b/gi) || []).length;
-    if (frScore >= 2) return 'fr';
-    const deScore = (t.match(/[äöüß]|\b(?:der|die|das|und|mit|für|nicht|ist|sind|ich|wir)\b/gi) || []).length;
-    if (deScore >= 2) return 'de';
     return normBase(fallback);
 }
 
-/** Select the optimal real-time ASR spec among the 3 verified MrBeast 10/10 models (turbo, parakeet, small). */
+/** Select the optimal real-time ASR spec among the 3 verified MrBeast 5-language models (turbo, medium, small). */
 export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferredEngine = DEFAULT_ASR_ENGINE, hasShaderF16 = true) {
     const engine = normalizeAsrEngine(preferredEngine);
     const base = normBase(spokenLang);
@@ -738,6 +738,20 @@ export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferr
             engine: 'whisper',
             key: 'turbo',
             id: 'onnx-community/whisper-large-v3-turbo',
+            device: 'webgpu',
+            dtype: hasShaderF16
+                ? { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' }
+                : { encoder_model: 'q4', decoder_model_merged: 'q4' },
+            lang: base || null,
+            session_options: {}
+        }
+        : null;
+
+    const whisperMediumGpu = hasWebGpu
+        ? {
+            engine: 'whisper',
+            key: 'medium',
+            id: 'onnx-community/whisper-medium-ONNX',
             device: 'webgpu',
             dtype: hasShaderF16
                 ? { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' }
@@ -793,17 +807,21 @@ export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferr
     };
 
     const candidates = [];
-    if (engine === 'parakeet') {
-        candidates.push(parakeetWasm);
+    if (engine === 'medium') {
+        if (whisperMediumGpu) candidates.push(whisperMediumGpu);
+        if (whisperSmallGpu) candidates.push(whisperSmallGpu);
+        candidates.push(whisperSmallWasm, whisperBaseWasm);
+    } else if (engine === 'parakeet') {
+        if (base !== 'zh' && base !== 'ja') candidates.push(parakeetWasm);
         if (whisperSmallGpu) candidates.push(whisperSmallGpu);
         candidates.push(whisperSmallWasm);
     } else if (engine === 'small') {
         if (whisperSmallGpu) candidates.push(whisperSmallGpu);
         candidates.push(whisperSmallWasm, whisperBaseWasm);
     } else {
-        // Default: #1 Whisper Large-v3-Turbo (WebGPU) -> Parakeet v3 (WASM) -> Whisper Small
+        // Default: #1 Whisper Large-v3-Turbo (WebGPU) -> #2 Whisper Medium (WebGPU) -> #3 Whisper Small
         if (whisperTurboGpu) candidates.push(whisperTurboGpu);
-        candidates.push(parakeetWasm);
+        if (whisperMediumGpu) candidates.push(whisperMediumGpu);
         if (whisperSmallGpu) candidates.push(whisperSmallGpu);
         candidates.push(whisperSmallWasm);
     }
@@ -1182,13 +1200,46 @@ export function spokenTokenWeight(rawWord = '') {
     return w;
 }
 
+const CJK_UNIT_RE = /[\u3040-\u30ff\u3400-\u9fff]/u;
+const CJK_PUNCT_RE = /[。！？、，；：,.!?]/;
+
+/** Split text into spoken tokens; decomposes spaceless CJK runs into 2-char chunks (breaking after punctuation) for smooth alignment. */
+export function tokenizeSpokenUnits(text = '') {
+    const rawToks = String(text || '').trim().split(/\s+/).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < rawToks.length; i++) {
+        const tok = rawToks[i];
+        if (!CJK_UNIT_RE.test(tok)) {
+            out.push(tok);
+            continue;
+        }
+        const chars = Array.from(tok);
+        let buf = '';
+        let cjkCount = 0;
+        for (let k = 0; k < chars.length; k++) {
+            const ch = chars[k];
+            buf += ch;
+            if (CJK_UNIT_RE.test(ch)) cjkCount++;
+            const isEnd = k === chars.length - 1;
+            const nextIsPunct = !isEnd && CJK_PUNCT_RE.test(chars[k + 1]);
+            if (isEnd || (CJK_PUNCT_RE.test(ch) && buf.trim()) || (cjkCount >= 2 && !nextIsPunct)) {
+                out.push(buf);
+                buf = '';
+                cjkCount = 0;
+            }
+        }
+        if (buf) out.push(buf);
+    }
+    return out;
+}
+
 /** Align words to per-frame Silero speech-probability + syllable RMS density inside [voiceStartSample, voiceEndSample]. */
 export function alignWordsToVoiceDensity(
     text = '',
     probs = [],
     { frameSize = 512, sampleRate = 16000, segStartSec = 0, voiceStartSample = 0, voiceEndSample = 0, pcm = null } = {}
 ) {
-    const toks = String(text || '').trim().split(/\s+/).filter(Boolean);
+    const toks = tokenizeSpokenUnits(text);
     if (!toks.length) return [];
     const vStart = Math.max(0, Number(voiceStartSample) || 0);
     const vEnd = Math.max(vStart + Math.round(sampleRate * 0.12), Number(voiceEndSample) || vStart);
@@ -1277,7 +1328,7 @@ export function alignWordsToVoiceDensity(
 
 /** Map source acoustic word timings proportionally onto targetText (including translations). */
 export function projectWordTimingsToText(sourceWords = [], targetText = '', fallbackStartSec = 0, fallbackEndSec = 0) {
-    const outToks = String(targetText || '').trim().split(/\s+/).filter(Boolean);
+    const outToks = tokenizeSpokenUnits(targetText);
     if (!outToks.length) return [];
     const sList = Array.isArray(sourceWords) ? sourceWords.filter(w => w && Number.isFinite(Number(w.s))) : [];
     if (sList.length === outToks.length && sList.every((w, i) => w.w === outToks[i])) {

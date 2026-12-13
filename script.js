@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.21',
+    version: '1.0.22',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -1141,11 +1141,13 @@ function readTrackText(field) {
 const TRACK_NAME_LANG_PATTERNS = Object.freeze([
     [/^(?:espa[ñn]ol|spanish)(?:\s*\(|\s|$)/i, 'es'],
     [/^(?:ingl[eé]s|english)(?:\s*\(|\s|$)/i, 'en'],
+    [/^(?:ruso|russian|русский)(?:\s*\(|\s|$)/i, 'ru'],
+    [/^(?:chino|chinese|中文|简体中文|繁體中文)(?:\s*\(|\s|$)/i, 'zh'],
+    [/^(?:japon[eé]s|japanese|日本語)(?:\s*\(|\s|$)/i, 'ja'],
     [/^(?:portugu[eê]s|portuguese)(?:\s*\(|\s|$)/i, 'pt'],
     [/^(?:franc[eé]s|french)(?:\s*\(|\s|$)/i, 'fr'],
     [/^(?:alem[aá]n|german)(?:\s*\(|\s|$)/i, 'de'],
     [/^(?:italiano|italian)(?:\s*\(|\s|$)/i, 'it'],
-    [/^(?:japon[eé]s|japanese)(?:\s*\(|\s|$)/i, 'ja'],
     [/^(?:coreano|korean)(?:\s*\(|\s|$)/i, 'ko']
 ]);
 
@@ -2837,6 +2839,7 @@ function showAiCornerBanner(player, doc, win, { langLabel, subLine = 'Haz clic e
 
 function resolveAsrEngineChoice(raw) {
     const clean = String(raw || '').trim().toLowerCase();
+    if (clean === 'medium') return 'medium';
     if (clean === 'parakeet') return 'parakeet';
     if (clean === 'small' || clean === 'whisper') return 'small';
     return 'turbo';
@@ -2845,6 +2848,7 @@ function resolveAsrEngineChoice(raw) {
 /** Human-readable display label for the selected local ASR engine. */
 function formatAsrEngineLabel(raw) {
     const engine = resolveAsrEngineChoice(raw);
+    if (engine === 'medium') return 'Whisper Medium';
     if (engine === 'parakeet') return 'Parakeet v3';
     if (engine === 'small') return 'Whisper Small';
     return 'Whisper Turbo';
@@ -2867,7 +2871,7 @@ function readPreferredAiAudioLang(doc) {
         if (raw) {
             const parsed = JSON.parse(raw);
             const clean = String(parsed?.aiAudioLang || '').trim().toLowerCase().split(/[-_]/)[0];
-            if (['es', 'en', 'fr', 'de'].includes(clean)) return clean;
+            if (['es', 'en', 'ru', 'zh', 'ja'].includes(clean)) return clean;
         }
     } catch {}
     return 'auto';
@@ -4038,6 +4042,65 @@ function clearFallbackCaptions(doc = typeof document !== 'undefined' ? document 
 
 const ROLLUP_TIMELINE_CACHE = new WeakMap();
 
+const CJK_GLYPH_RE = /[\u3040-\u30ff\u3400-\u9fff]/u;
+const CJK_BOUND_RE = /[\u3040-\u30ff\u3400-\u9fff。！？、，；：]/u;
+const CJK_SPLIT_PUNCT_RE = /[。！？、，；：]/u;
+
+function visualLineLength(str = '') {
+    let w = 0;
+    for (const ch of String(str || '')) w += CJK_GLYPH_RE.test(ch) ? 2 : 1;
+    return w;
+}
+
+function splitCjkWords(text = '') {
+    const raw = String(text || '').trim().split(/\s+/).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+        const tok = raw[i];
+        if (!CJK_GLYPH_RE.test(tok) || tok.length <= 3) {
+            out.push(tok);
+            continue;
+        }
+        const chars = Array.from(tok);
+        let buf = '';
+        let cnt = 0;
+        for (let k = 0; k < chars.length; k++) {
+            const ch = chars[k];
+            buf += ch;
+            if (CJK_GLYPH_RE.test(ch)) cnt++;
+            const isLast = k === chars.length - 1;
+            const nextIsPunct = !isLast && /[。！？、，；：,.!?]/.test(chars[k + 1]);
+            if (isLast || (/[。！？、，；：,.!?]/.test(ch) && buf.trim()) || (cnt >= 2 && !nextIsPunct)) {
+                out.push(buf);
+                buf = '';
+                cnt = 0;
+            }
+        }
+        if (buf) out.push(buf);
+    }
+    return out;
+}
+
+function joinRollupUnits(units = []) {
+    let out = '';
+    for (let i = 0; i < units.length; i++) {
+        const u = String(units[i] || '').trim();
+        if (!u) continue;
+        if (!out) {
+            out = u;
+            continue;
+        }
+        const prevCh = Array.from(out).pop() || '';
+        const nextCh = Array.from(u)[0] || '';
+        if (CJK_BOUND_RE.test(prevCh) && CJK_BOUND_RE.test(nextCh)) {
+            out += u;
+        } else {
+            out += ' ' + u;
+        }
+    }
+    return out;
+}
+
 /** Greedily wrap text into YouTube rollup rows of at most maxLineChars characters. */
 function wrapIntoRollupLines(text = '', maxLineChars = 40) {
     const raw = String(text ?? '').trim();
@@ -4045,7 +4108,7 @@ function wrapIntoRollupLines(text = '', maxLineChars = 40) {
     const limit = Math.max(18, Number(maxLineChars) || 40);
     if (raw.includes('\n')) {
         const explicit = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-        if (explicit.length && explicit.every(l => l.length <= limit)) return explicit;
+        if (explicit.length && explicit.every(l => visualLineLength(l) <= limit)) return explicit;
     }
     const clean = raw.replace(/\s*\n\s*/g, ' ').replace(/\s+/g, ' ').trim();
     if (!clean) return [];
@@ -4055,8 +4118,33 @@ function wrapIntoRollupLines(text = '', maxLineChars = 40) {
     for (let i = 0; i < words.length; i++) {
         const w = words[i];
         const candidate = cur ? `${cur} ${w}` : w;
-        if (candidate.length <= limit) {
+        if (visualLineLength(candidate) <= limit) {
             cur = candidate;
+            continue;
+        }
+        if (CJK_GLYPH_RE.test(w) && visualLineLength(w) > limit) {
+            const chars = Array.from(cur ? `${cur} ${w}` : w);
+            cur = '';
+            let lastPunctIdx = -1;
+            let row = '';
+            for (let k = 0; k < chars.length; k++) {
+                const ch = chars[k];
+                if (visualLineLength(row + ch) > limit && row) {
+                    if (lastPunctIdx >= Math.floor(row.length * 0.45)) {
+                        const splitAt = lastPunctIdx + 1;
+                        lines.push(row.slice(0, splitAt).trim());
+                        row = (row.slice(splitAt) + ch).trimStart();
+                    } else {
+                        lines.push(row.trim());
+                        row = ch.trimStart();
+                    }
+                    lastPunctIdx = -1;
+                } else {
+                    row += ch;
+                }
+                if (CJK_SPLIT_PUNCT_RE.test(ch)) lastPunctIdx = row.length - 1;
+            }
+            cur = row.trim();
             continue;
         }
         if (cur) lines.push(cur);
@@ -4099,17 +4187,14 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
             if (cWords.length > 0) {
                 const grouped = [];
                 let curGrp = [];
-                let curLen = 0;
                 for (let k = 0; k < cWords.length; k++) {
                     const wt = String(cWords[k].w).trim();
-                    const nextLen = curGrp.length ? curLen + 1 + wt.length : wt.length;
-                    if (curGrp.length && nextLen > limit) {
+                    const nextTxt = joinRollupUnits([...curGrp.map(x => String(x.w).trim()), wt]);
+                    if (curGrp.length && visualLineLength(nextTxt) > limit) {
                         grouped.push(curGrp);
                         curGrp = [cWords[k]];
-                        curLen = wt.length;
                     } else {
                         curGrp.push(cWords[k]);
-                        curLen = nextLen;
                     }
                 }
                 if (curGrp.length) grouped.push(curGrp);
@@ -4125,7 +4210,7 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
                         index: lines.length,
                         start: +lStart.toFixed(3),
                         end: +lEnd.toFixed(3),
-                        text: grp.map(w => String(w.w).trim()).join(' '),
+                        text: joinRollupUnits(grp.map(w => String(w.w).trim())),
                         words: grp.map(w => String(w.w).trim()),
                         wordStarts: grp.map(w => +Math.max(lStart, Number(w.s) || lStart).toFixed(3)),
                         hasAcousticWords: true
@@ -4137,14 +4222,14 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
             const cDur = cEnd - cStart;
             const wrapped = wrapIntoRollupLines(txt, limit);
             if (!wrapped.length) continue;
-            const totalWeight = wrapped.reduce((s, l) => s + Math.max(4, l.length), 0);
+            const totalWeight = wrapped.reduce((s, l) => s + Math.max(4, visualLineLength(l)), 0);
             let cursor = cStart;
             for (let k = 0; k < wrapped.length; k++) {
                 const lTxt = wrapped[k];
                 const lEnd = k === wrapped.length - 1
                     ? cEnd
-                    : +(cursor + (cDur * Math.max(4, lTxt.length)) / totalWeight).toFixed(3);
-                const lWords = lTxt.split(' ').filter(Boolean);
+                    : +(cursor + (cDur * Math.max(4, visualLineLength(lTxt))) / totalWeight).toFixed(3);
+                const lWords = splitCjkWords(lTxt);
                 const endVal = Math.max(cursor + 0.08, lEnd);
                 lines.push({
                     index: lines.length,
@@ -4207,7 +4292,7 @@ function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars = 40, pr
             if (cur.wordStarts[m] <= t) count = m + 1;
             else break;
         }
-        activeText = cur.words.slice(0, Math.min(cur.words.length, count)).join(' ');
+        activeText = joinRollupUnits(cur.words.slice(0, Math.min(cur.words.length, count)));
     }
     if (!hasTopPrev) {
         return { text: activeText, rollKey };
