@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.36';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.37';
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -585,6 +585,7 @@ const WHISPER_SESSION_KEY = 'supratube_whisper_session';
 let whisperOffscreenPromise = null;
 let activeWhisperTabId = null;
 let activeWhisperVideoId = '';
+let activeWhisperManualForce = false;
 let whisperControlSeq = 0;
 
 function getWhisperSessionStore() {
@@ -668,6 +669,7 @@ if (chrome.tabs?.onRemoved?.addListener) {
             const vid = activeWhisperVideoId;
             activeWhisperTabId = null;
             activeWhisperVideoId = '';
+            activeWhisperManualForce = false;
             chrome.runtime.sendMessage({ target: 'offscreen', type: 'STOP', videoId: vid }).catch(() => {});
         }
     });
@@ -682,11 +684,17 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
             enviarRespuesta({ ok: false, error: 'Falta tabId o videoId' });
             return false;
         }
+        const isSilentBg = Boolean(mensaje.silentBackground);
+        if (activeWhisperTabId !== null && activeWhisperTabId !== sender.tab.id && activeWhisperManualForce && isSilentBg) {
+            enviarRespuesta({ ok: false, error: 'foreground_active' });
+            return false;
+        }
         const prevTabId = activeWhisperTabId;
         const prevVid = activeWhisperVideoId;
         const seq = ++whisperControlSeq;
         activeWhisperTabId = sender.tab.id;
         activeWhisperVideoId = String(mensaje.videoId);
+        activeWhisperManualForce = Boolean(mensaje.manualForce);
         saveActiveWhisperSession(activeWhisperTabId, activeWhisperVideoId);
         if (prevTabId !== null && prevTabId !== activeWhisperTabId && chrome.tabs?.sendMessage) {
             chrome.tabs
@@ -769,6 +777,7 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
             if ((!mensaje.videoId || mensaje.videoId === activeWhisperVideoId) && seq === whisperControlSeq) {
                 activeWhisperTabId = null;
                 activeWhisperVideoId = '';
+                activeWhisperManualForce = false;
                 clearActiveWhisperSession();
             }
             chrome.runtime.sendMessage({ target: 'offscreen', type: 'STOP', videoId: vid }).catch(() => {});

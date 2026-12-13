@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.36',
+    version: '1.0.37',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -54,8 +54,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Evita recargar dos veces el mismo modelo de voz IA',
-    'Quita el aviso de carga apenas aparecen los subtítulos'
+    'Mantiene activo el icono IA al cambiar de modelo',
+    'Muestra un aviso en pantalla al cambiar el modelo IA'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -3395,8 +3395,10 @@ const IA_FILLED_CUTOUT_PATH = `M3.5 3H20.5A2.5 2.5 0 0 1 23 5.5V18.5A2.5 2.5 0 0
 
 function ensureIaButtonStyle(doc) {
     ensureDocStyle(doc, IA_CC_STYLE_ID, [
-        '.supratube-ia-cc-btn { display: inline-flex !important; align-items: center !important; justify-content: center !important; opacity: 0.92 !important; color: #fff !important; cursor: pointer !important; vertical-align: middle !important; }',
+        '.supratube-ia-cc-btn { position: relative !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; opacity: 0.92 !important; color: #fff !important; cursor: pointer !important; vertical-align: middle !important; }',
         '.supratube-ia-cc-btn:hover, .supratube-ia-cc-btn[data-active="1"] { opacity: 1 !important; }',
+        '.supratube-ia-cc-btn::after { content: "" !important; position: absolute !important; left: 50% !important; bottom: 6px !important; transform: translateX(-50%) scaleX(0) !important; width: 22px !important; height: 3px !important; border-radius: 1.5px !important; background-color: #f00 !important; opacity: 0 !important; pointer-events: none !important; transition: transform 0.14s ease, opacity 0.14s ease !important; }',
+        '.supratube-ia-cc-btn[data-active="1"]::after { transform: translateX(-50%) scaleX(1) !important; opacity: 1 !important; }',
         '.supratube-ia-cc-btn .ytp-subtitles-button-icon { display: inline-flex; align-items: center; justify-content: center; }',
         '.supratube-ia-tooltip { position: absolute !important; z-index: 2002 !important; pointer-events: none !important; display: none; align-items: center; gap: 6px; background: rgba(28, 28, 28, 0.72); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); color: #fff; font-family: "YouTube Sans", "YouTube Noto", Roboto, Arial, Helvetica, sans-serif; font-size: 12px; font-weight: 500; line-height: 16px; padding: 5px 10px 5px 11px; border-radius: 18px; white-space: nowrap; box-shadow: none; user-select: none; }',
         '.supratube-ia-tooltip[data-visible="1"] { display: inline-flex !important; }',
@@ -3707,6 +3709,7 @@ function startManualAiCaptions({
     aiAudioLang = '',
     aiTranslate = undefined,
     aiTranslateLang = '',
+    changeNotice = '',
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null,
     requestFn = gmRequest
@@ -3772,6 +3775,7 @@ function startManualAiCaptions({
             aiAudioLang: audioLang,
             srtKey,
             manualForce: true,
+            changeNotice,
             doc,
             win,
             requestFn
@@ -3788,7 +3792,8 @@ function startManualAiCaptions({
             win,
             requestFn,
             manualForce: true,
-            initialMessage: initialMsg
+            changeNotice,
+            initialMessage: changeNotice || initialMsg
         });
     if (!ok) {
         player.removeAttribute?.('data-supratube-ai-subs-active');
@@ -3876,17 +3881,41 @@ function restartActiveAiCaptionsIfRunning({
     aiAudioLang = '',
     aiTranslate = undefined,
     aiTranslateLang = '',
+    changeNotice = '',
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null,
     requestFn = gmRequest
 } = {}) {
     if (!player || !videoId || !doc || !win) return false;
     const ctrl = getFallbackCtrl(win);
-    if (ctrl.whisperVid !== videoId || ctrl.activeVid !== videoId) return false;
-    const wasManual = Boolean(ctrl.whisperManualForce);
-    clearFallbackCaptions(doc, win);
+    const isRunning =
+        (ctrl.whisperVid === videoId && ctrl.activeVid === videoId) ||
+        (ctrl.manualOverlayActive && ctrl.activeVid === videoId);
+    if (!isRunning) return false;
+    const wasManual = Boolean(ctrl.whisperManualForce || ctrl.manualOverlayActive);
+    const rawEng = String(asrEngine || '').trim().toLowerCase();
+    const effEng = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc, userLang), userLang);
+    const defaultNotice = rawEng
+        ? (rawEng === 'auto'
+            ? `Motor IA cambiado a Automático (${formatAsrEngineLabel(effEng)})`
+            : `Motor IA cambiado a ${formatAsrEngineLabel(effEng)}`)
+        : 'Configuración de subtítulos IA actualizada.';
+    const finalNotice = String(changeNotice || defaultNotice).trim();
+    clearFallbackCaptions(doc, win, { keepWhisper: true });
     if (wasManual) {
-        return startManualAiCaptions({ player, videoId, userLang, asrEngine, aiAudioLang, aiTranslate, aiTranslateLang, doc, win, requestFn });
+        return startManualAiCaptions({
+            player,
+            videoId,
+            userLang,
+            asrEngine,
+            aiAudioLang,
+            aiTranslate,
+            aiTranslateLang,
+            changeNotice: finalNotice,
+            doc,
+            win,
+            requestFn
+        });
     }
     const video = resolveActiveVideoElement(player, doc);
     if (!video) return false;
@@ -3902,7 +3931,9 @@ function restartActiveAiCaptionsIfRunning({
         doc,
         win,
         requestFn,
-        manualForce: false
+        manualForce: false,
+        changeNotice: finalNotice,
+        initialMessage: finalNotice
     });
 }
 
@@ -4174,7 +4205,11 @@ function setFallbackCcActive(player, doc, win, mode = 'layer1') {
 }
 
 /** Hide and remove the fallback caption overlay and tear down its sync loop or Whisper session. */
-function clearFallbackCaptions(doc = typeof document !== 'undefined' ? document : null, win = typeof window !== 'undefined' ? window : null) {
+function clearFallbackCaptions(
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    { keepWhisper = false } = {}
+) {
     const ctrl = getFallbackCtrl(win);
     clearTimeout(ctrl.watchdogTimer);
     ctrl.watchdogTimer = null;
@@ -4188,7 +4223,7 @@ function clearFallbackCaptions(doc = typeof document !== 'undefined' ? document 
     ctrl.forceOverlay = false;
     restoreFallbackCcButton(win);
     if (typeof ctrl.stopWhisper === 'function') {
-        try { ctrl.stopWhisper(); } catch {}
+        try { ctrl.stopWhisper({ keepWhisper }); } catch {}
         ctrl.stopWhisper = null;
     }
     if (typeof ctrl.stopInPageStt === 'function') {
@@ -4196,7 +4231,7 @@ function clearFallbackCaptions(doc = typeof document !== 'undefined' ? document 
         ctrl.stopInPageStt = null;
     }
     if (typeof ctrl.stopPretranscribe === 'function') {
-        try { ctrl.stopPretranscribe(); } catch {}
+        try { ctrl.stopPretranscribe({ keepWhisper }); } catch {}
         ctrl.stopPretranscribe = null;
     }
     ctrl.tickFallbackLoop = null;
@@ -4232,7 +4267,7 @@ function clearFallbackCaptions(doc = typeof document !== 'undefined' ? document 
         tip.setAttribute?.('data-visible', '0');
         if (tip.style) tip.style.display = 'none';
     }
-    syncAiSubtitleButtonState(doc, win);
+    if (!keepWhisper) syncAiSubtitleButtonState(doc, win);
 }
 
 const ROLLUP_TIMELINE_CACHE = new WeakMap();
@@ -6827,6 +6862,7 @@ function startAiPretranscribeFallback({
     srtKey,
     manualForce = true,
     silentBackground = false,
+    changeNotice = '',
     doc,
     win,
     requestFn = gmRequest
@@ -7045,8 +7081,14 @@ function startAiPretranscribeFallback({
         });
         ctrl.tickFallbackLoop?.();
 
+        const noticeText = String(changeNotice || '').trim();
         const curSecInit = Number(video?.currentTime) || 0;
-        if (cornerConfigShown || isTimeCovered(curSecInit) || hasVisibleOverlayText()) {
+        if (noticeText) {
+            clearTimeout(loadingCapTimer);
+            loadingCapTimer = null;
+            cornerConfigShown = true;
+            showCorner(noticeText, 4500);
+        } else if (cornerConfigShown || isTimeCovered(curSecInit) || hasVisibleOverlayText()) {
             markSubtitlesVisiblyActive();
         } else {
             showCorner(`Cargando ${formatAsrEngineLabel(engine)}...`, 0);
@@ -7643,10 +7685,12 @@ function startAiPretranscribeFallback({
             }
         };
     } else {
-        ctrl.stopPretranscribe = () => {
+        ctrl.stopPretranscribe = ({ keepWhisper = false } = {}) => {
             cleanupLocalOnly();
             video?.removeAttribute?.('data-supratube-whisper-target');
-            dispatchWhisperCmd(win, { action: 'stop', videoId });
+            if (!keepWhisper) {
+                dispatchWhisperCmd(win, { action: 'stop', videoId });
+            }
         };
     }
 
@@ -7667,6 +7711,8 @@ function startAiPretranscribeFallback({
         asrEngine: engine,
         aiAudioLang: prefAudioLang,
         manualForce: Boolean(manualForce),
+        silentBackground: Boolean(silentBackground),
+        forceInit: Boolean(changeNotice),
         pretranscribeOnly: true,
         workerCount
     });
@@ -7685,6 +7731,7 @@ function startWhisperLiveFallback({
     win,
     requestFn = gmRequest,
     manualForce = false,
+    changeNotice = '',
     initialMessage = ''
 }) {
     const hasBridge = doc?.documentElement?.dataset?.supratubeWhisperBridge === '1';
@@ -7879,7 +7926,12 @@ function startWhisperLiveFallback({
         return true;
     };
 
-    if (initialMessage || manualForce) {
+    const noticeText = String(changeNotice || '').trim();
+    if (noticeText) {
+        cornerConfigShown = true;
+        waitingPlayBanner = false;
+        showCornerBanner(noticeText, 4500);
+    } else if (initialMessage || manualForce) {
         waitingPlayBanner = Boolean(video?.paused);
         showCornerBanner(initialMessage || 'Haz clic en ⚙ para acceder a la configuración.', waitingPlayBanner ? 0 : 4200);
     }
@@ -8028,7 +8080,7 @@ function startWhisperLiveFallback({
     };
 
     win?.addEventListener?.('supratube-whisper-evt', onEvt);
-    ctrl.stopWhisper = () => {
+    ctrl.stopWhisper = ({ keepWhisper = false } = {}) => {
         clearTimeout(fadeTimer);
         if (bridgeWatchdog) {
             clearTimeout(bridgeWatchdog);
@@ -8042,7 +8094,9 @@ function startWhisperLiveFallback({
         video?.removeEventListener?.('play', onVideoPlay);
         win?.removeEventListener?.('supratube-whisper-evt', onEvt);
         video?.removeAttribute?.('data-supratube-whisper-target');
-        dispatchWhisperCmd(win, { action: 'stop', videoId });
+        if (!keepWhisper) {
+            dispatchWhisperCmd(win, { action: 'stop', videoId });
+        }
     };
 
     if (manualForce) {
@@ -8055,7 +8109,7 @@ function startWhisperLiveFallback({
         if (typeof bridgeWatchdog?.unref === 'function') bridgeWatchdog.unref();
     }
 
-    dispatchWhisperCmd(win, { action: 'start', videoId, targetLang: effectiveTargetLang, spokenLang, asrEngine: engine, aiAudioLang: prefAudioLang, manualForce: Boolean(manualForce) });
+    dispatchWhisperCmd(win, { action: 'start', videoId, targetLang: effectiveTargetLang, spokenLang, asrEngine: engine, aiAudioLang: prefAudioLang, manualForce: Boolean(manualForce), forceInit: Boolean(noticeText) });
     return true;
 }
 
@@ -11788,6 +11842,8 @@ function getEffectiveUserLang() {
     return S.userNativeLang || geoLang || navLang || 'es';
 }
 
+const isTabVisible = () => typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden');
+
 function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
     const targetVid = vid || getVideoId() || S.videoId;
     if (targetVid && S.videoId !== targetVid) {
@@ -11866,18 +11922,20 @@ async function runSubtitlesForCurrentVideo() {
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
         if (S.settings.transcriptDownload !== false || S.settings.autoSubtitles) {
             prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
-            startBackgroundAiPretranscribe({
-                player: activePlayer,
-                videoId: vid,
-                userLang: getEffectiveUserLang(),
-                asrEngine: S.settings?.asrEngine || 'auto',
-                aiAudioLang: S.settings?.aiAudioLang || 'auto',
-                aiTranslate: S.settings?.aiTranslate !== false,
-                aiTranslateLang: S.settings?.aiTranslateLang || 'auto',
-                doc: document,
-                win: window,
-                requestFn: gmRequest
-            });
+            if (isTabVisible()) {
+                startBackgroundAiPretranscribe({
+                    player: activePlayer,
+                    videoId: vid,
+                    userLang: getEffectiveUserLang(),
+                    asrEngine: S.settings?.asrEngine || 'auto',
+                    aiAudioLang: S.settings?.aiAudioLang || 'auto',
+                    aiTranslate: S.settings?.aiTranslate !== false,
+                    aiTranslateLang: S.settings?.aiTranslateLang || 'auto',
+                    doc: document,
+                    win: window,
+                    requestFn: gmRequest
+                });
+            }
         }
         if (applied) {
             S.subsAppliedForVideo = vid;
@@ -12171,45 +12229,57 @@ function boot() {
         const prevTranslateLang = S.settings?.aiTranslateLang || 'auto';
         S.settings = nextSettings;
         syncThreeDotsMenu();
+        const activeVid = getVideoId() || S.videoId;
+        let restartedAi = false;
         if (!S.settings.autoSubtitles) {
             clearFallbackCaptions(document, window);
-        } else if (
-            S.videoId &&
-            (
-                (prevEngine && nextSettings?.asrEngine && prevEngine !== nextSettings.asrEngine) ||
-                ((prevAudioLang || 'auto') !== (nextSettings?.aiAudioLang || 'auto')) ||
+        } else if (activeVid) {
+            const engineChanged = Boolean(prevEngine && nextSettings?.asrEngine && prevEngine !== nextSettings.asrEngine);
+            const audioLangChanged = (prevAudioLang || 'auto') !== (nextSettings?.aiAudioLang || 'auto');
+            const translateChanged =
                 (prevTranslate !== (nextSettings?.aiTranslate !== false)) ||
-                (prevTranslateLang !== (nextSettings?.aiTranslateLang || 'auto'))
-            )
-        ) {
-            const restarted = restartActiveAiCaptionsIfRunning({
-                player: getPlayer(),
-                videoId: S.videoId,
-                userLang: getEffectiveUserLang(),
-                asrEngine: nextSettings.asrEngine,
-                aiAudioLang: nextSettings.aiAudioLang || 'auto',
-                aiTranslate: nextSettings?.aiTranslate !== false,
-                aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
-                doc: document,
-                win: window,
-                requestFn: gmRequest
-            });
-            if (!restarted && !isFallbackCaptionsActive(window, S.videoId)) {
-                stopBackgroundAiPretranscribe(window);
-                const activeP = getPlayer();
-                if (activeP) {
-                    startBackgroundAiPretranscribe({
-                        player: activeP,
-                        videoId: S.videoId,
-                        userLang: getEffectiveUserLang(),
-                        asrEngine: nextSettings.asrEngine || 'auto',
-                        aiAudioLang: nextSettings.aiAudioLang || 'auto',
-                        aiTranslate: nextSettings?.aiTranslate !== false,
-                        aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
-                        doc: document,
-                        win: window,
-                        requestFn: gmRequest
-                    });
+                (prevTranslateLang !== (nextSettings?.aiTranslateLang || 'auto'));
+            if (engineChanged || audioLangChanged || translateChanged) {
+                let changeNotice = '';
+                if (engineChanged) {
+                    const eff = resolveAsrEngineChoice(nextSettings.asrEngine, getEffectiveUserLang());
+                    const label = formatAsrEngineLabel(eff);
+                    changeNotice = String(nextSettings.asrEngine).trim().toLowerCase() === 'auto'
+                        ? `Motor IA cambiado a Automático (${label})`
+                        : `Motor IA cambiado a ${label}`;
+                } else {
+                    changeNotice = 'Configuración de subtítulos IA actualizada.';
+                }
+                restartedAi = restartActiveAiCaptionsIfRunning({
+                    player: getPlayer(),
+                    videoId: activeVid,
+                    userLang: getEffectiveUserLang(),
+                    asrEngine: nextSettings.asrEngine,
+                    aiAudioLang: nextSettings.aiAudioLang || 'auto',
+                    aiTranslate: nextSettings?.aiTranslate !== false,
+                    aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
+                    changeNotice,
+                    doc: document,
+                    win: window,
+                    requestFn: gmRequest
+                });
+                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid)) {
+                    stopBackgroundAiPretranscribe(window);
+                    const activeP = getPlayer();
+                    if (activeP && isTabVisible()) {
+                        startBackgroundAiPretranscribe({
+                            player: activeP,
+                            videoId: activeVid,
+                            userLang: getEffectiveUserLang(),
+                            asrEngine: nextSettings.asrEngine || 'auto',
+                            aiAudioLang: nextSettings.aiAudioLang || 'auto',
+                            aiTranslate: nextSettings?.aiTranslate !== false,
+                            aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
+                            doc: document,
+                            win: window,
+                            requestFn: gmRequest
+                        });
+                    }
                 }
             }
         }
@@ -12226,7 +12296,7 @@ function boot() {
         refreshProgressBar();
         if (S.videoId) {
             apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p);
-            if (S.settings.autoSubtitles) {
+            if (S.settings.autoSubtitles && !restartedAi && !isFallbackCaptionsActive(window, activeVid)) {
                 S.subsAppliedForVideo = null;
                 runSubtitlesForCurrentVideo();
             }

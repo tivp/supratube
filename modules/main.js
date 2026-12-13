@@ -18,7 +18,9 @@ import {
     startBackgroundAiPretranscribe,
     stopBackgroundAiPretranscribe,
     restartActiveAiCaptionsIfRunning,
-    prefetchTorrentAudioIndex
+    prefetchTorrentAudioIndex,
+    resolveAsrEngineChoice,
+    formatAsrEngineLabel
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
@@ -166,6 +168,8 @@ function getEffectiveUserLang() {
     return S.userNativeLang || geoLang || navLang || 'es';
 }
 
+const isTabVisible = () => typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden');
+
 function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
     const targetVid = vid || getVideoId() || S.videoId;
     if (targetVid && S.videoId !== targetVid) {
@@ -244,18 +248,20 @@ async function runSubtitlesForCurrentVideo() {
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
         if (S.settings.transcriptDownload !== false || S.settings.autoSubtitles) {
             prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
-            startBackgroundAiPretranscribe({
-                player: activePlayer,
-                videoId: vid,
-                userLang: getEffectiveUserLang(),
-                asrEngine: S.settings?.asrEngine || 'auto',
-                aiAudioLang: S.settings?.aiAudioLang || 'auto',
-                aiTranslate: S.settings?.aiTranslate !== false,
-                aiTranslateLang: S.settings?.aiTranslateLang || 'auto',
-                doc: document,
-                win: window,
-                requestFn: gmRequest
-            });
+            if (isTabVisible()) {
+                startBackgroundAiPretranscribe({
+                    player: activePlayer,
+                    videoId: vid,
+                    userLang: getEffectiveUserLang(),
+                    asrEngine: S.settings?.asrEngine || 'auto',
+                    aiAudioLang: S.settings?.aiAudioLang || 'auto',
+                    aiTranslate: S.settings?.aiTranslate !== false,
+                    aiTranslateLang: S.settings?.aiTranslateLang || 'auto',
+                    doc: document,
+                    win: window,
+                    requestFn: gmRequest
+                });
+            }
         }
         if (applied) {
             S.subsAppliedForVideo = vid;
@@ -549,45 +555,57 @@ function boot() {
         const prevTranslateLang = S.settings?.aiTranslateLang || 'auto';
         S.settings = nextSettings;
         syncThreeDotsMenu();
+        const activeVid = getVideoId() || S.videoId;
+        let restartedAi = false;
         if (!S.settings.autoSubtitles) {
             clearFallbackCaptions(document, window);
-        } else if (
-            S.videoId &&
-            (
-                (prevEngine && nextSettings?.asrEngine && prevEngine !== nextSettings.asrEngine) ||
-                ((prevAudioLang || 'auto') !== (nextSettings?.aiAudioLang || 'auto')) ||
+        } else if (activeVid) {
+            const engineChanged = Boolean(prevEngine && nextSettings?.asrEngine && prevEngine !== nextSettings.asrEngine);
+            const audioLangChanged = (prevAudioLang || 'auto') !== (nextSettings?.aiAudioLang || 'auto');
+            const translateChanged =
                 (prevTranslate !== (nextSettings?.aiTranslate !== false)) ||
-                (prevTranslateLang !== (nextSettings?.aiTranslateLang || 'auto'))
-            )
-        ) {
-            const restarted = restartActiveAiCaptionsIfRunning({
-                player: getPlayer(),
-                videoId: S.videoId,
-                userLang: getEffectiveUserLang(),
-                asrEngine: nextSettings.asrEngine,
-                aiAudioLang: nextSettings.aiAudioLang || 'auto',
-                aiTranslate: nextSettings?.aiTranslate !== false,
-                aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
-                doc: document,
-                win: window,
-                requestFn: gmRequest
-            });
-            if (!restarted && !isFallbackCaptionsActive(window, S.videoId)) {
-                stopBackgroundAiPretranscribe(window);
-                const activeP = getPlayer();
-                if (activeP) {
-                    startBackgroundAiPretranscribe({
-                        player: activeP,
-                        videoId: S.videoId,
-                        userLang: getEffectiveUserLang(),
-                        asrEngine: nextSettings.asrEngine || 'auto',
-                        aiAudioLang: nextSettings.aiAudioLang || 'auto',
-                        aiTranslate: nextSettings?.aiTranslate !== false,
-                        aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
-                        doc: document,
-                        win: window,
-                        requestFn: gmRequest
-                    });
+                (prevTranslateLang !== (nextSettings?.aiTranslateLang || 'auto'));
+            if (engineChanged || audioLangChanged || translateChanged) {
+                let changeNotice = '';
+                if (engineChanged) {
+                    const eff = resolveAsrEngineChoice(nextSettings.asrEngine, getEffectiveUserLang());
+                    const label = formatAsrEngineLabel(eff);
+                    changeNotice = String(nextSettings.asrEngine).trim().toLowerCase() === 'auto'
+                        ? `Motor IA cambiado a Automático (${label})`
+                        : `Motor IA cambiado a ${label}`;
+                } else {
+                    changeNotice = 'Configuración de subtítulos IA actualizada.';
+                }
+                restartedAi = restartActiveAiCaptionsIfRunning({
+                    player: getPlayer(),
+                    videoId: activeVid,
+                    userLang: getEffectiveUserLang(),
+                    asrEngine: nextSettings.asrEngine,
+                    aiAudioLang: nextSettings.aiAudioLang || 'auto',
+                    aiTranslate: nextSettings?.aiTranslate !== false,
+                    aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
+                    changeNotice,
+                    doc: document,
+                    win: window,
+                    requestFn: gmRequest
+                });
+                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid)) {
+                    stopBackgroundAiPretranscribe(window);
+                    const activeP = getPlayer();
+                    if (activeP && isTabVisible()) {
+                        startBackgroundAiPretranscribe({
+                            player: activeP,
+                            videoId: activeVid,
+                            userLang: getEffectiveUserLang(),
+                            asrEngine: nextSettings.asrEngine || 'auto',
+                            aiAudioLang: nextSettings.aiAudioLang || 'auto',
+                            aiTranslate: nextSettings?.aiTranslate !== false,
+                            aiTranslateLang: nextSettings?.aiTranslateLang || 'auto',
+                            doc: document,
+                            win: window,
+                            requestFn: gmRequest
+                        });
+                    }
                 }
             }
         }
@@ -604,7 +622,7 @@ function boot() {
         refreshProgressBar();
         if (S.videoId) {
             apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p);
-            if (S.settings.autoSubtitles) {
+            if (S.settings.autoSubtitles && !restartedAi && !isFallbackCaptionsActive(window, activeVid)) {
                 S.subsAppliedForVideo = null;
                 runSubtitlesForCurrentVideo();
             }

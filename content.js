@@ -273,7 +273,7 @@
         return out;
     }
 
-    async function startWhisperCapture({ videoId, targetLang = 'es', spokenLang = '', asrEngine = 'turbo', aiAudioLang = 'auto', manualForce = false, pretranscribeOnly = false, forceInit = false, workerCount = 2 }) {
+    async function startWhisperCapture({ videoId, targetLang = 'es', spokenLang = '', asrEngine = 'turbo', aiAudioLang = 'auto', manualForce = false, silentBackground = false, pretranscribeOnly = false, forceInit = false, workerCount = 2 }) {
         if (!videoId) return;
         const vidEl =
             document.querySelector(`video[data-supratube-whisper-target="${videoId}"]`) ||
@@ -284,7 +284,7 @@
         if (!vidEl && !pretranscribeOnly) return;
 
         const effWorkers = Math.max(1, Math.min(2, Number(workerCount) || 2));
-        const sig = `${videoId}:${targetLang}:${String(spokenLang || '')}:${String(asrEngine || 'turbo')}:${String(aiAudioLang || 'auto')}:${Boolean(manualForce)}:${Boolean(pretranscribeOnly)}:${effWorkers}`;
+        const sig = `${videoId}:${targetLang}:${String(spokenLang || '')}:${String(asrEngine || 'turbo')}:${String(aiAudioLang || 'auto')}:${Boolean(manualForce)}:${Boolean(silentBackground)}:${Boolean(pretranscribeOnly)}:${effWorkers}`;
         if (!forceInit && whisperSession.sig === sig && (pretranscribeOnly || whisperSession.video === vidEl)) {
             if (whisperSession.active && whisperSession.videoId === videoId) {
                 window.dispatchEvent(new CustomEvent('supratube-whisper-evt', {
@@ -317,6 +317,7 @@
                         asrEngine: String(asrEngine || 'turbo'),
                         aiAudioLang: String(aiAudioLang || 'auto'),
                         manualForce: Boolean(manualForce),
+                        silentBackground: Boolean(silentBackground),
                         workerCount: effWorkers
                     },
                     r => resolve(chrome.runtime.lastError ? { ok: false, error: chrome.runtime.lastError.message || 'offscreen unavailable' } : (r || { ok: false }))

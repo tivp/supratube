@@ -24,6 +24,7 @@ import {
     startManualAiCaptions,
     startBackgroundAiPretranscribe,
     stopBackgroundAiPretranscribe,
+    restartActiveAiCaptionsIfRunning,
     isFallbackCaptionsActive,
     resolveAsrEngineChoice,
     formatAsrEngineLabel,
@@ -4347,4 +4348,221 @@ test('resolveAsrEngineChoice resolves auto to top-scoring engine for user native
     assert.equal(resolveAsrEngineChoice('auto', 'ru'), 'turbo');
     assert.equal(resolveAsrEngineChoice('', 'ja'), 'medium');
     assert.equal(resolveAsrEngineChoice('small', 'ja'), 'small');
+});
+
+test('restartActiveAiCaptionsIfRunning keeps IA button active with red underline, skips transient stop, and notifies model change', async () => {
+    const elements = new Map();
+    const listeners = new Map();
+    const cmds = [];
+    const attrsMap = el => {
+        if (!el._attrs) el._attrs = new Map();
+        return el._attrs;
+    };
+    const mk = tag => {
+        const el = {
+            tagName: String(tag).toUpperCase(),
+            nodeType: 1,
+            id: '',
+            className: '',
+            textContent: '',
+            children: [],
+            style: {},
+            parentElement: null,
+            nextSibling: null,
+            get firstChild() { return this.children[0] || null; },
+            setAttribute(k, v) {
+                attrsMap(this).set(k, String(v));
+                if (k === 'id') {
+                    this.id = String(v);
+                    elements.set(this.id, this);
+                }
+            },
+            getAttribute(k) { return attrsMap(this).has(k) ? attrsMap(this).get(k) : null; },
+            removeAttribute(k) { attrsMap(this).delete(k); },
+            closest(sel) {
+                let cur = this;
+                while (cur) {
+                    if (sel === '.ytp-right-controls' && String(cur.className || '').includes('ytp-right-controls')) return cur;
+                    cur = cur.parentElement;
+                }
+                return null;
+            },
+            appendChild(c) {
+                c.parentElement = this;
+                this.children.push(c);
+                if (c.id) elements.set(c.id, c);
+                return c;
+            },
+            insertBefore(c, ref) {
+                c.parentElement = this;
+                const oldIdx = this.children.indexOf(c);
+                if (oldIdx >= 0) this.children.splice(oldIdx, 1);
+                const idx = ref ? this.children.indexOf(ref) : -1;
+                if (idx >= 0) this.children.splice(idx, 0, c);
+                else this.children.push(c);
+                this.children.forEach((ch, i) => { ch.nextSibling = this.children[i + 1] || null; });
+                if (c.id) elements.set(c.id, c);
+                return c;
+            },
+            removeChild(c) {
+                const idx = this.children.indexOf(c);
+                if (idx >= 0) this.children.splice(idx, 1);
+                return c;
+            },
+            replaceChildren(...items) {
+                this.children = [];
+                items.forEach(it => this.appendChild(it));
+            },
+            remove() {
+                if (this.parentElement?.children) {
+                    const idx = this.parentElement.children.indexOf(this);
+                    if (idx >= 0) this.parentElement.children.splice(idx, 1);
+                }
+                if (this.id) elements.delete(this.id);
+            },
+            querySelector(sel) {
+                if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+                if (sel === '.ytp-subtitles-button') return ccBtn;
+                if (sel === '.ytp-right-controls') return rightControls;
+                if (sel === 'video' || sel === 'video.html5-main-video') return videoEl;
+                const queue = [...this.children];
+                while (queue.length) {
+                    const cur = queue.shift();
+                    if (sel === '.ytp-subtitles-button-icon' && String(cur.className || '').includes('ytp-subtitles-button-icon')) return cur;
+                    if (sel === 'svg' && cur.tagName === 'SVG') return cur;
+                    if (sel === 'svg path' && cur.tagName === 'PATH') return cur;
+                    if (sel === '.supratube-ia-tooltip-label' && cur.className === 'supratube-ia-tooltip-label') return cur;
+                    if (cur.children?.length) queue.push(...cur.children);
+                }
+                return null;
+            },
+            querySelectorAll(sel) {
+                if (sel.includes('supratube-ia-cc-btn')) {
+                    const b = elements.get('supratube-ia-cc-btn');
+                    return b ? [b] : [];
+                }
+                return [];
+            },
+            addEventListener() {},
+            removeEventListener() {}
+        };
+        return el;
+    };
+
+    const head = mk('head');
+    const rightControls = mk('div');
+    rightControls.className = 'ytp-right-controls';
+    const ccBtn = mk('button');
+    ccBtn.className = 'ytp-subtitles-button ytp-button';
+    rightControls.appendChild(ccBtn);
+
+    const videoEl = mk('video');
+    videoEl.currentTime = 4;
+    videoEl.duration = 120;
+    videoEl.paused = false;
+
+    const vid = 'chgModVid01';
+    const player = mk('div');
+    player.id = 'movie_player';
+    player.clientWidth = 960;
+    player.clientHeight = 540;
+    player.getDuration = () => 120;
+    player.getVideoData = () => ({ video_id: vid });
+    player.isSubtitlesOn = () => false;
+    player.appendChild(rightControls);
+    player.appendChild(videoEl);
+
+    const doc = {
+        documentElement: {
+            dataset: {
+                supratubeWhisperBridge: '1',
+                supratubeSettings: JSON.stringify({ asrEngine: 'turbo' })
+            },
+            setAttribute() {},
+            removeAttribute() {},
+            appendChild(c) { if (c.id) elements.set(c.id, c); return c; }
+        },
+        head,
+        createElement: tag => mk(tag),
+        createElementNS: (_ns, tag) => mk(tag),
+        createTextNode: txt => ({ isText: true, nodeType: 3, textContent: txt }),
+        getElementById: id => elements.get(id) || null,
+        querySelector: sel => player.querySelector(sel),
+        querySelectorAll: sel => player.querySelectorAll(sel)
+    };
+    class FakeCustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } }
+    const win = {
+        location: { href: `https://www.youtube.com/watch?v=${vid}`, pathname: '/watch' },
+        CustomEvent: FakeCustomEvent,
+        __supratubeTtState: {
+            originCuesByVid: new Map([[vid, { lang: 'es', cues: [{ start: 0, end: 8, text: 'Subtítulo provisional activo.' }] }]]),
+            cuesByVid: new Map(),
+            onFailureCallbacks: new Map()
+        },
+        __supratubeAudioTap: { installed: true, getSegments: () => [{ seq: 1, videoId: vid, startSec: 0, endSec: 5, mimeType: 'audio/mp4', initSeg: new Uint8Array([1]), bytes: new Uint8Array([2]) }] },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) {
+            if (ev?.type === 'supratube-whisper-cmd') cmds.push(ev.detail);
+            for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev);
+        },
+        setTimeout,
+        clearTimeout
+    };
+
+    ensureAiSubtitleButton({ player, doc, win, enabled: true, onToggle: () => {} });
+    const iaBtn = elements.get('supratube-ia-cc-btn');
+    assert.ok(iaBtn);
+    const iaCss = elements.get('supratube-ia-cc-style')?.textContent || '';
+    assert.match(iaCss, /\.supratube-ia-cc-btn\[data-active="1"\]::after/);
+    assert.match(iaCss, /background-color:\s*#f00/);
+
+    startManualAiCaptions({ player, videoId: vid, userLang: 'es', asrEngine: 'turbo', doc, win, requestFn: async () => ({ status: 500, text: '' }) });
+    assert.equal(iaBtn.getAttribute('data-active'), '1');
+    assert.equal(iaBtn.getAttribute('aria-pressed'), 'true');
+
+    // Simulate popup switching model from Turbo -> Large v3 while [IA] subtitles + provisional track are active:
+    cmds.length = 0;
+    doc.documentElement.dataset.supratubeSettings = JSON.stringify({ asrEngine: 'large-v3' });
+    const restarted = restartActiveAiCaptionsIfRunning({
+        player,
+        videoId: vid,
+        userLang: 'es',
+        asrEngine: 'large-v3',
+        doc,
+        win,
+        requestFn: async () => ({ status: 500, text: '' })
+    });
+    assert.equal(restarted, true);
+    assert.equal(iaBtn.getAttribute('data-active'), '1');
+    assert.equal(iaBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(iaBtn.querySelector('svg')?.getAttribute('data-ia-mode'), '1');
+    assert.equal(cmds.some(c => c.action === 'stop'), false);
+    assert.ok(cmds.some(c => c.action === 'start' && c.asrEngine === 'large-v3' && c.forceInit === true));
+
+    // Late progress and provisional updates must NOT overwrite the model change notification:
+    const readNodeText = el => (!el ? '' : (el.children?.length ? el.children.map(readNodeText).join('\n') : String(el.textContent || '')));
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'progress', videoId: vid, pct: 35 } }));
+    await new Promise(r => setTimeout(r, 30));
+    const cornerText = readNodeText(elements.get('supratube-ai-corner-box'));
+    assert.match(cornerText, /Motor IA cambiado a Whisper Large v3/);
+    assert.doesNotMatch(cornerText, /Haz clic en ⚙/);
+    assert.equal(iaBtn.getAttribute('data-active'), '1');
+
+    // Switching back to Automático notifies Automático (Whisper Turbo for es):
+    doc.documentElement.dataset.supratubeSettings = JSON.stringify({ asrEngine: 'auto' });
+    const restartedAuto = restartActiveAiCaptionsIfRunning({
+        player,
+        videoId: vid,
+        userLang: 'es',
+        asrEngine: 'auto',
+        doc,
+        win,
+        requestFn: async () => ({ status: 500, text: '' })
+    });
+    assert.equal(restartedAuto, true);
+    assert.match(readNodeText(elements.get('supratube-ai-corner-box')), /Motor IA cambiado a Automático \(Whisper Turbo\)/);
+    assert.equal(iaBtn.getAttribute('data-active'), '1');
+
+    clearFallbackCaptions(doc, win);
 });
