@@ -4,7 +4,7 @@ import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.26';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.27';
 const MODEL_BENCH_SCORES = Object.freeze({
     turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
     'large-v3': Object.freeze({ nota: '5,91/10', es: '76,2%', en: '81,6%', ru: '72,4%', zh: '42,3%', ja: '21,4%' }),
@@ -37,8 +37,16 @@ const aiTranslateLangSel = selects.find(sel => sel.dataset.setting === 'aiTransl
 function aplicarTemaPopup(tema) {
     const esDia = tema === 'light';
     document.body.classList.toggle('tema-dia', esDia);
-    if (iconoSol) iconoSol.hidden = esDia;
-    if (iconoLuna) iconoLuna.hidden = !esDia;
+    if (iconoSol) {
+        iconoSol.style.display = esDia ? 'none' : 'block';
+        if (esDia) iconoSol.setAttribute('hidden', '');
+        else iconoSol.removeAttribute('hidden');
+    }
+    if (iconoLuna) {
+        iconoLuna.style.display = esDia ? 'block' : 'none';
+        if (esDia) iconoLuna.removeAttribute('hidden');
+        else iconoLuna.setAttribute('hidden', '');
+    }
     if (btnTema) {
         const label = esDia ? 'Cambiar a tema noche' : 'Cambiar a tema día';
         btnTema.title = label;

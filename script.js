@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.26',
+    version: '1.0.27',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -41,7 +41,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     aiTranslate: true,
     aiTranslateLang: 'auto',
     aiSummary: true,
-    transcriptDownload: true
+    transcriptDownload: true,
+    thumbnailDownload: true
 });
 
 const GEO_COOKIE_NAME = 'supratube_geo_lang';
@@ -10541,7 +10542,9 @@ const __supratubeTdExports = (() => {
         isAiSubtitlesActive = null,
         onToggleAiSubtitles = null
     } = {}) {
-        let enabled = false;
+        let transcriptEnabled = false;
+        let thumbEnabled = false;
+        const isAnyEnabled = () => transcriptEnabled || thumbEnabled;
         let lastTrigger = { kind: '', ts: 0 };
         let observer = null;
         let scanScheduled = false;
@@ -10877,7 +10880,7 @@ const __supratubeTdExports = (() => {
 
         const scan = () => {
             if (!doc) return;
-            if (!enabled) {
+            if (!isAnyEnabled()) {
                 removeInjectedItems();
                 return;
             }
@@ -10916,25 +10919,43 @@ const __supratubeTdExports = (() => {
                     cleanupDropdown(dd);
                     continue;
                 }
-                const existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
                 const staleIa = match.listEl.querySelectorAll?.(`[${TD_IA_ITEM_ATTR}="1"]`) || [];
                 for (let k = 0; k < staleIa.length; k++) {
                     try { staleIa[k].remove(); } catch {}
                 }
-                const existingIaDl = match.listEl.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
-                const existingThumb = match.listEl.querySelector?.(`[${TD_THUMB_ATTR}="1"]`);
+
+                let existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
+                let existingIaDl = match.listEl.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
+                let existingThumb = match.listEl.querySelector?.(`[${TD_THUMB_ATTR}="1"]`);
+
+                if (!transcriptEnabled) {
+                    if (existingTd) { try { existingTd.remove(); } catch {} existingTd = null; }
+                    if (existingIaDl) { try { existingIaDl.remove(); } catch {} existingIaDl = null; }
+                }
+                if (!thumbEnabled && existingThumb) {
+                    try { existingThumb.remove(); } catch {}
+                    existingThumb = null;
+                }
+
                 const curVid = getVideoId(win?.location?.href || '');
                 const busyText = iaDownloadBusyVid && curVid && iaDownloadBusyVid === curVid ? iaDownloadStatus : '';
-                if (curVid) {
+                if (thumbEnabled && curVid) {
                     prewarmThumbnail(curVid, match.kind === 'shorts');
                 }
-                if (existingTd && existingIaDl && existingThumb) {
-                    const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
-                    if (busyText) {
-                        existingIaDl.setAttribute('data-busy', '1');
-                        if (dlLabel) dlLabel.textContent = busyText;
-                    } else if (existingIaDl.getAttribute?.('data-busy') !== '1' && dlLabel) {
-                        dlLabel.textContent = 'Descargar transcripción IA';
+
+                const needTd = transcriptEnabled && !existingTd;
+                const needIaDl = transcriptEnabled && !existingIaDl;
+                const needThumb = thumbEnabled && !existingThumb;
+
+                if (!needTd && !needIaDl && !needThumb) {
+                    if (existingIaDl) {
+                        const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
+                        if (busyText) {
+                            existingIaDl.setAttribute('data-busy', '1');
+                            if (dlLabel) dlLabel.textContent = busyText;
+                        } else if (existingIaDl.getAttribute?.('data-busy') !== '1' && dlLabel) {
+                            dlLabel.textContent = 'Descargar transcripción IA';
+                        }
                     }
                     continue;
                 }
@@ -10959,12 +10980,12 @@ const __supratubeTdExports = (() => {
                     }
                 };
 
-                if (!existingTd) {
+                if (needTd) {
                     insertItem(tdCreateMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
                         handleActivate(btn, labelEl, dd);
                     }));
                 }
-                if (!existingIaDl) {
+                if (needIaDl) {
                     insertItem(tdCreateIaDownloadMenuItem(
                         doc,
                         match.kind,
@@ -10977,7 +10998,7 @@ const __supratubeTdExports = (() => {
                         }
                     ));
                 }
-                if (!existingThumb) {
+                if (needThumb) {
                     insertItem(tdCreateThumbMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
                         handleThumbActivate(btn, labelEl, dd);
                     }));
@@ -10986,7 +11007,7 @@ const __supratubeTdExports = (() => {
         };
 
         const scheduleScan = () => {
-            if (scanScheduled || !enabled) return;
+            if (scanScheduled || !isAnyEnabled()) return;
             scanScheduled = true;
             setTimeout(() => {
                 scanScheduled = false;
@@ -11006,9 +11027,26 @@ const __supratubeTdExports = (() => {
             }
         };
 
+        const setOptions = ({ transcript, thumbnail } = {}) => {
+            if (typeof transcript === 'boolean') transcriptEnabled = transcript;
+            if (typeof thumbnail === 'boolean') thumbEnabled = thumbnail;
+            if (isAnyEnabled()) {
+                ensureListenersAndObserver();
+                scan();
+            } else {
+                removeInjectedItems();
+            }
+        };
+
         const setEnabled = val => {
-            enabled = Boolean(val);
-            if (enabled) {
+            if (val && typeof val === 'object') {
+                setOptions(val);
+                return;
+            }
+            const next = Boolean(val);
+            transcriptEnabled = next;
+            thumbEnabled = next;
+            if (isAnyEnabled()) {
                 ensureListenersAndObserver();
                 scan();
             } else {
@@ -11017,7 +11055,8 @@ const __supratubeTdExports = (() => {
         };
 
         const destroy = () => {
-            enabled = false;
+            transcriptEnabled = false;
+            thumbEnabled = false;
             removeInjectedItems();
             try { doc?.getElementById?.(TD_TOAST_ID)?.remove?.(); } catch {}
             try { doc?.removeEventListener?.('click', onDocClickCapture, true); } catch {}
@@ -11027,7 +11066,7 @@ const __supratubeTdExports = (() => {
             }
         };
 
-        return { setEnabled, scan, destroy };
+        return { setEnabled, setOptions, scan, destroy };
     }
 
     return {
@@ -11559,7 +11598,7 @@ const S = {
                 onToggleAiSubtitles: ({ videoId }) => toggleAiSubtitlesForVideo(videoId),
                 requestFn: gmRequest
             })
-            : { setEnabled() {}, scan() {}, destroy() {} };
+            : { setEnabled() {}, setOptions() {}, scan() {}, destroy() {} };
     })(),
     _player: null,
     _video: null,
@@ -12027,7 +12066,17 @@ function boot() {
         }, 60);
     });
     resolveUserNativeLang().then(lang => { S.userNativeLang = lang; }).catch(() => {});
-    S._tdCtrl.setEnabled(S.settings.transcriptDownload !== false);
+    function syncThreeDotsMenu() {
+        const transcript = S.settings.transcriptDownload !== false;
+        const thumbnail = S.settings.thumbnailDownload !== false;
+        if (typeof S._tdCtrl.setOptions === 'function') {
+            S._tdCtrl.setOptions({ transcript, thumbnail });
+        } else {
+            S._tdCtrl.setEnabled(transcript || thumbnail);
+        }
+    }
+
+    syncThreeDotsMenu();
 
     S._unsubSettings = subscribeSettings(window, document, nextSettings => {
         const prevEngine = S.settings?.asrEngine;
@@ -12035,7 +12084,7 @@ function boot() {
         const prevTranslate = S.settings?.aiTranslate !== false;
         const prevTranslateLang = S.settings?.aiTranslateLang || 'auto';
         S.settings = nextSettings;
-        S._tdCtrl.setEnabled(S.settings.transcriptDownload !== false);
+        syncThreeDotsMenu();
         if (!S.settings.autoSubtitles) {
             clearFallbackCaptions(document, window);
         } else if (
@@ -12140,7 +12189,7 @@ function boot() {
             }
         }
         S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
-        if (S.settings.transcriptDownload !== false) S._tdCtrl.scan();
+        if (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false) S._tdCtrl.scan();
         syncIaButton();
     }, 800);
 

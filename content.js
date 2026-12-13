@@ -33,7 +33,8 @@
         aiTranslate: true,
         aiTranslateLang: 'auto',
         aiSummary: true,
-        transcriptDownload: true
+        transcriptDownload: true,
+        thumbnailDownload: true
     };
 
     const syncSettingsToPage = (raw, dispatchEvent) => {

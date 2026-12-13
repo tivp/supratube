@@ -62,7 +62,7 @@ const S = {
                 onToggleAiSubtitles: ({ videoId }) => toggleAiSubtitlesForVideo(videoId),
                 requestFn: gmRequest
             })
-            : { setEnabled() {}, scan() {}, destroy() {} };
+            : { setEnabled() {}, setOptions() {}, scan() {}, destroy() {} };
     })(),
     _player: null,
     _video: null,
@@ -530,7 +530,17 @@ function boot() {
         }, 60);
     });
     resolveUserNativeLang().then(lang => { S.userNativeLang = lang; }).catch(() => {});
-    S._tdCtrl.setEnabled(S.settings.transcriptDownload !== false);
+    function syncThreeDotsMenu() {
+        const transcript = S.settings.transcriptDownload !== false;
+        const thumbnail = S.settings.thumbnailDownload !== false;
+        if (typeof S._tdCtrl.setOptions === 'function') {
+            S._tdCtrl.setOptions({ transcript, thumbnail });
+        } else {
+            S._tdCtrl.setEnabled(transcript || thumbnail);
+        }
+    }
+
+    syncThreeDotsMenu();
 
     S._unsubSettings = subscribeSettings(window, document, nextSettings => {
         const prevEngine = S.settings?.asrEngine;
@@ -538,7 +548,7 @@ function boot() {
         const prevTranslate = S.settings?.aiTranslate !== false;
         const prevTranslateLang = S.settings?.aiTranslateLang || 'auto';
         S.settings = nextSettings;
-        S._tdCtrl.setEnabled(S.settings.transcriptDownload !== false);
+        syncThreeDotsMenu();
         if (!S.settings.autoSubtitles) {
             clearFallbackCaptions(document, window);
         } else if (
@@ -643,7 +653,7 @@ function boot() {
             }
         }
         S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
-        if (S.settings.transcriptDownload !== false) S._tdCtrl.scan();
+        if (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false) S._tdCtrl.scan();
         syncIaButton();
     }, 800);
 

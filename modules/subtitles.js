@@ -9419,7 +9419,9 @@ export const __supratubeTdExports = (() => {
         isAiSubtitlesActive = null,
         onToggleAiSubtitles = null
     } = {}) {
-        let enabled = false;
+        let transcriptEnabled = false;
+        let thumbEnabled = false;
+        const isAnyEnabled = () => transcriptEnabled || thumbEnabled;
         let lastTrigger = { kind: '', ts: 0 };
         let observer = null;
         let scanScheduled = false;
@@ -9755,7 +9757,7 @@ export const __supratubeTdExports = (() => {
 
         const scan = () => {
             if (!doc) return;
-            if (!enabled) {
+            if (!isAnyEnabled()) {
                 removeInjectedItems();
                 return;
             }
@@ -9794,25 +9796,43 @@ export const __supratubeTdExports = (() => {
                     cleanupDropdown(dd);
                     continue;
                 }
-                const existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
                 const staleIa = match.listEl.querySelectorAll?.(`[${TD_IA_ITEM_ATTR}="1"]`) || [];
                 for (let k = 0; k < staleIa.length; k++) {
                     try { staleIa[k].remove(); } catch {}
                 }
-                const existingIaDl = match.listEl.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
-                const existingThumb = match.listEl.querySelector?.(`[${TD_THUMB_ATTR}="1"]`);
+
+                let existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
+                let existingIaDl = match.listEl.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
+                let existingThumb = match.listEl.querySelector?.(`[${TD_THUMB_ATTR}="1"]`);
+
+                if (!transcriptEnabled) {
+                    if (existingTd) { try { existingTd.remove(); } catch {} existingTd = null; }
+                    if (existingIaDl) { try { existingIaDl.remove(); } catch {} existingIaDl = null; }
+                }
+                if (!thumbEnabled && existingThumb) {
+                    try { existingThumb.remove(); } catch {}
+                    existingThumb = null;
+                }
+
                 const curVid = getVideoId(win?.location?.href || '');
                 const busyText = iaDownloadBusyVid && curVid && iaDownloadBusyVid === curVid ? iaDownloadStatus : '';
-                if (curVid) {
+                if (thumbEnabled && curVid) {
                     prewarmThumbnail(curVid, match.kind === 'shorts');
                 }
-                if (existingTd && existingIaDl && existingThumb) {
-                    const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
-                    if (busyText) {
-                        existingIaDl.setAttribute('data-busy', '1');
-                        if (dlLabel) dlLabel.textContent = busyText;
-                    } else if (existingIaDl.getAttribute?.('data-busy') !== '1' && dlLabel) {
-                        dlLabel.textContent = 'Descargar transcripción IA';
+
+                const needTd = transcriptEnabled && !existingTd;
+                const needIaDl = transcriptEnabled && !existingIaDl;
+                const needThumb = thumbEnabled && !existingThumb;
+
+                if (!needTd && !needIaDl && !needThumb) {
+                    if (existingIaDl) {
+                        const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
+                        if (busyText) {
+                            existingIaDl.setAttribute('data-busy', '1');
+                            if (dlLabel) dlLabel.textContent = busyText;
+                        } else if (existingIaDl.getAttribute?.('data-busy') !== '1' && dlLabel) {
+                            dlLabel.textContent = 'Descargar transcripción IA';
+                        }
                     }
                     continue;
                 }
@@ -9837,12 +9857,12 @@ export const __supratubeTdExports = (() => {
                     }
                 };
 
-                if (!existingTd) {
+                if (needTd) {
                     insertItem(tdCreateMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
                         handleActivate(btn, labelEl, dd);
                     }));
                 }
-                if (!existingIaDl) {
+                if (needIaDl) {
                     insertItem(tdCreateIaDownloadMenuItem(
                         doc,
                         match.kind,
@@ -9855,7 +9875,7 @@ export const __supratubeTdExports = (() => {
                         }
                     ));
                 }
-                if (!existingThumb) {
+                if (needThumb) {
                     insertItem(tdCreateThumbMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
                         handleThumbActivate(btn, labelEl, dd);
                     }));
@@ -9864,7 +9884,7 @@ export const __supratubeTdExports = (() => {
         };
 
         const scheduleScan = () => {
-            if (scanScheduled || !enabled) return;
+            if (scanScheduled || !isAnyEnabled()) return;
             scanScheduled = true;
             setTimeout(() => {
                 scanScheduled = false;
@@ -9884,9 +9904,26 @@ export const __supratubeTdExports = (() => {
             }
         };
 
+        const setOptions = ({ transcript, thumbnail } = {}) => {
+            if (typeof transcript === 'boolean') transcriptEnabled = transcript;
+            if (typeof thumbnail === 'boolean') thumbEnabled = thumbnail;
+            if (isAnyEnabled()) {
+                ensureListenersAndObserver();
+                scan();
+            } else {
+                removeInjectedItems();
+            }
+        };
+
         const setEnabled = val => {
-            enabled = Boolean(val);
-            if (enabled) {
+            if (val && typeof val === 'object') {
+                setOptions(val);
+                return;
+            }
+            const next = Boolean(val);
+            transcriptEnabled = next;
+            thumbEnabled = next;
+            if (isAnyEnabled()) {
                 ensureListenersAndObserver();
                 scan();
             } else {
@@ -9895,7 +9932,8 @@ export const __supratubeTdExports = (() => {
         };
 
         const destroy = () => {
-            enabled = false;
+            transcriptEnabled = false;
+            thumbEnabled = false;
             removeInjectedItems();
             try { doc?.getElementById?.(TD_TOAST_ID)?.remove?.(); } catch {}
             try { doc?.removeEventListener?.('click', onDocClickCapture, true); } catch {}
@@ -9905,7 +9943,7 @@ export const __supratubeTdExports = (() => {
             }
         };
 
-        return { setEnabled, scan, destroy };
+        return { setEnabled, setOptions, scan, destroy };
     }
 
     return {

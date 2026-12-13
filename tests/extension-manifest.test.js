@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.26' }),
+                getManifest: () => ({ version: '1.0.27' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -108,7 +108,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.26',
+            extVersion: '1.0.27',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -118,7 +118,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.26' }),
+                getManifest: () => ({ version: '1.0.27' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -193,7 +193,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.26' }),
+                getManifest: () => ({ version: '1.0.27' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -370,7 +370,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.26'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.27'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -434,9 +434,14 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /id="btn-tema-popup"/);
     assert.match(popupHtml, /class="icono-sol"/);
     assert.match(popupHtml, /class="icono-luna"/);
+    assert.match(popupHtml, /\.btn-tema\s+\.icono-luna\s*\{[^}]*display:\s*none;/s);
+    assert.match(popupHtml, /body\.tema-dia\s+\.btn-tema\s+\.icono-sol\s*\{[^}]*display:\s*none;/s);
     assert.match(popupHtml, /body\.tema-dia\s*\{/);
     assert.match(popupJs, /POPUP_THEME_KEY/);
     assert.match(popupJs, /tema-dia/);
+    assert.match(popupJs, /iconoSol\.style\.display/);
+    assert.match(popupJs, /iconoLuna\.style\.display/);
+    assert.match(popupHtml, /<input type="checkbox" data-setting="thumbnailDownload"/);
     assert.match(popupHtml, /<input type="checkbox" data-setting="aiTranslate"/);
     assert.match(popupHtml, /<select[^>]*data-setting="aiTranslateLang"[^>]*>/);
     const transLangSelectMatch = popupHtml.match(/<select[^>]*data-setting="aiTranslateLang"[^>]*>([\s\S]*?)<\/select>/);
@@ -533,7 +538,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.26' }),
+                getManifest: () => ({ version: '1.0.27' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -576,7 +581,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.26');
+    assert.equal(statusRes?.swVersion, '1.0.27');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {
@@ -651,7 +656,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.26' }),
+                getManifest: () => ({ version: '1.0.27' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },

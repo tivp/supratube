@@ -62,6 +62,31 @@
             background: #33373c;
             border-color: #4d535c;
         }
+        .btn-tema:focus {
+            outline: none;
+        }
+        .btn-tema:focus-visible {
+            outline: 2px solid #4da3ff;
+            outline-offset: 1px;
+        }
+        .btn-tema svg {
+            display: block;
+            width: 16px;
+            height: 16px;
+            pointer-events: none;
+        }
+        .btn-tema .icono-sol {
+            display: block;
+        }
+        .btn-tema .icono-luna {
+            display: none;
+        }
+        body.tema-dia .btn-tema .icono-sol {
+            display: none;
+        }
+        body.tema-dia .btn-tema .icono-luna {
+            display: block;
+        }
         .controles {
             display: flex;
             flex-direction: column;
@@ -361,14 +386,14 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.26 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.27 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="12" cy="12" r="4"></circle>
                     <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
                 </svg>
-                <svg class="icono-luna" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                <svg class="icono-luna" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
                 </svg>
             </button>
@@ -456,6 +481,10 @@
             <label class="toggle-row">
                 <span>Descargar transcripción (menú 3 puntos)</span>
                 <input type="checkbox" data-setting="transcriptDownload" checked>
+            </label>
+            <label class="toggle-row">
+                <span>Descargar miniatura HD (menú 3 puntos)</span>
+                <input type="checkbox" data-setting="thumbnailDownload" checked>
             </label>
         </div>
         <div class="nota">

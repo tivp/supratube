@@ -1518,5 +1518,29 @@ test('controller Ver miniatura HD opens max-res thumbnail in a new tab synchrono
     });
 
     await new Promise(r => setTimeout(r, 200));
+
+    // Reopen dropdown after thumbBtn auto-closed it, then test independent checkbox toggling:
+    dd.style.display = 'block';
+    dd.offsetWidth = 280;
+    dd.offsetHeight = 200;
+
+    // transcript off + thumbnail on -> keeps only Ver miniatura HD
+    ctrl.setOptions({ transcript: false, thumbnail: true });
+    assert.equal(dd.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
+    assert.equal(dd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
+    assert.equal(dd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 1);
+
+    // transcript on + thumbnail off -> keeps transcript items only and removes Ver miniatura HD
+    ctrl.setOptions({ transcript: true, thumbnail: false });
+    assert.equal(dd.querySelectorAll('[data-supratube-td-item="1"]').length, 1);
+    assert.equal(dd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 1);
+    assert.equal(dd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 0);
+
+    // Both off -> removes all injected items cleanly
+    ctrl.setOptions({ transcript: false, thumbnail: false });
+    assert.equal(dd.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
+    assert.equal(dd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
+    assert.equal(dd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 0);
+
     ctrl.destroy();
 });
