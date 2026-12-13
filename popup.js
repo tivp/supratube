@@ -1,11 +1,15 @@
 // Popup de SupraTube: toggles persistentes y sincronización de módulos desde GitHub.
 
-import { DEFAULT_SETTINGS, UPDATE_NOTES } from './modules/config.js';
+import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForLang } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
+const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.33';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.34';
 let langIconUid = 0;
+
+// Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
+const CROWN_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M2.5 18.5h19l-1.3-10-4.7 3.8L12 5.2l-3.5 7.1-4.7-3.8-1.3 10z" fill="#fbbf24" stroke="#b45309" stroke-width="1.5" stroke-linejoin="round"/><path d="M4.2 17.5h15.6v1.8a1 1 0 0 1-1 1H5.2a1 1 0 0 1-1-1v-1.8z" fill="#f59e0b" stroke="#b45309" stroke-width="1.3"/><circle cx="12" cy="4.4" r="1.4" fill="#fde047" stroke="#b45309" stroke-width="1"/><circle cx="3.6" cy="7.6" r="1.2" fill="#fde047" stroke="#b45309" stroke-width="1"/><circle cx="20.4" cy="7.6" r="1.2" fill="#fde047" stroke="#b45309" stroke-width="1"/><circle cx="12" cy="14.6" r="1.25" fill="#ef4444"/><circle cx="7.8" cy="15.2" r="0.95" fill="#38bdf8"/><circle cx="16.2" cy="15.2" r="0.95" fill="#38bdf8"/></svg>';
 
 // Bandera estilo FatCow (rectángulo satinado con borde sutil) y globo globalista SVG adaptativo al tema.
 const LANG_ICON_SVGS = Object.freeze({
@@ -95,11 +99,142 @@ if (btnTema) {
     });
 }
 
+function normalizeBaseLangPopup(raw) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean) return 'es';
+    if (clean.startsWith('zh')) return 'zh';
+    return clean.split('-')[0] || 'es';
+}
+
+let popupNativeLang = normalizeBaseLangPopup(navigator.language || 'es');
+
+function getBestEngineForPopupLang() {
+    return pickBestAsrEngineForLang(popupNativeLang);
+}
+
 const langPickerControllers = [];
 
 function closeAllLangPickers(except = null) {
     for (const ctrl of langPickerControllers) {
         if (ctrl !== except) ctrl.close();
+    }
+}
+
+function initEnginePicker() {
+    const wrappers = document.querySelectorAll('.engine-picker[data-engine-picker]');
+    for (const wrap of wrappers) {
+        const sel = wrap.querySelector('select[data-setting]');
+        if (!sel) continue;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'lang-picker-btn';
+        btn.setAttribute('aria-haspopup', 'listbox');
+        btn.setAttribute('aria-expanded', 'false');
+
+        const iconSpan = document.createElement('span');
+        iconSpan.className = 'lang-picker-icon';
+        const labelSpan = document.createElement('span');
+        labelSpan.className = 'lang-picker-label';
+        const chev = document.createElement('span');
+        chev.className = 'lang-picker-chevron';
+        chev.innerHTML = '<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>';
+
+        btn.append(iconSpan, labelSpan, chev);
+
+        const menu = document.createElement('div');
+        menu.className = 'lang-picker-menu';
+        menu.setAttribute('role', 'listbox');
+
+        const optionButtons = [];
+        for (const opt of Array.from(sel.options)) {
+            const optBtn = document.createElement('button');
+            optBtn.type = 'button';
+            optBtn.className = 'lang-picker-opt';
+            optBtn.setAttribute('role', 'option');
+            optBtn.dataset.value = opt.value;
+
+            if (opt.value === 'auto') {
+                const oIcon = document.createElement('span');
+                oIcon.className = 'lang-picker-icon';
+                setLangIconHtml(oIcon, 'auto');
+                optBtn.appendChild(oIcon);
+            }
+
+            const oText = document.createElement('span');
+            oText.textContent = opt.textContent;
+            optBtn.appendChild(oText);
+
+            const crownSpan = document.createElement('span');
+            crownSpan.className = 'engine-crown-icon';
+            crownSpan.innerHTML = CROWN_SVG;
+            crownSpan.title = 'Mejor puntuación para tu idioma natal';
+            crownSpan.style.display = 'none';
+            optBtn.appendChild(crownSpan);
+
+            optBtn.addEventListener('click', () => {
+                if (sel.disabled) return;
+                sel.value = opt.value;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+                ctrl.close();
+                btn.focus();
+            });
+            menu.appendChild(optBtn);
+            optionButtons.push({ optBtn, crownSpan });
+        }
+
+        const ctrl = {
+            sync() {
+                const selectedOpt = sel.selectedOptions?.[0] || sel.options[0];
+                const val = selectedOpt?.value || 'auto';
+                const bestEngine = getBestEngineForPopupLang();
+
+                if (val === 'auto') {
+                    iconSpan.style.display = 'inline-flex';
+                    setLangIconHtml(iconSpan, 'auto');
+                } else if (val === bestEngine) {
+                    iconSpan.style.display = 'inline-flex';
+                    iconSpan.innerHTML = CROWN_SVG;
+                } else {
+                    iconSpan.style.display = 'none';
+                    iconSpan.replaceChildren();
+                }
+
+                labelSpan.textContent = selectedOpt?.textContent || 'Automático';
+                btn.disabled = Boolean(sel.disabled);
+
+                for (const { optBtn, crownSpan } of optionButtons) {
+                    const oVal = optBtn.dataset.value;
+                    const active = oVal === val;
+                    optBtn.classList.toggle('selected', active);
+                    optBtn.setAttribute('aria-selected', String(active));
+                    crownSpan.style.display = oVal !== 'auto' && oVal === bestEngine ? 'inline-flex' : 'none';
+                }
+            },
+            close() {
+                menu.classList.remove('open', 'open-up');
+                btn.setAttribute('aria-expanded', 'false');
+            }
+        };
+
+        btn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            if (sel.disabled) return;
+            const willOpen = !menu.classList.contains('open');
+            closeAllLangPickers(ctrl);
+            if (!willOpen) {
+                ctrl.close();
+                return;
+            }
+            const rect = btn.getBoundingClientRect();
+            menu.classList.toggle('open-up', rect.bottom + 240 > window.innerHeight);
+            menu.classList.add('open');
+            btn.setAttribute('aria-expanded', 'true');
+        });
+
+        wrap.append(btn, menu);
+        ctrl.sync();
+        langPickerControllers.push(ctrl);
     }
 }
 
@@ -219,8 +354,10 @@ function syncTranslateControls(enabled) {
 let extensionIdActual = '';
 
 function actualizarTarjetaPruebas(engine) {
-    const info = MODEL_BENCH_SCORES[engine] || MODEL_BENCH_SCORES.turbo;
-    if (notaModeloEl) notaModeloEl.textContent = info.nota;
+    const effective = engine === 'auto' ? getBestEngineForPopupLang() : engine;
+    const info = MODEL_BENCH_SCORES[effective] || MODEL_BENCH_SCORES.turbo;
+    const bench = ASR_BENCH_SCORES[effective];
+    if (notaModeloEl) notaModeloEl.textContent = bench?.nota || info.nota;
     if (pruebaEsEl) pruebaEsEl.textContent = info.es;
     if (pruebaEnEl) pruebaEnEl.textContent = info.en;
     if (pruebaRuEl) pruebaRuEl.textContent = info.ru;
@@ -262,12 +399,16 @@ function aplicarTogglesDOM(settings) {
     syncLangPickers();
 }
 
+initEnginePicker();
 initLangPickers();
 actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);
 syncTranslateControls(Boolean(DEFAULT_SETTINGS.aiTranslate));
 
-chrome.storage.local.get(SETTINGS_KEY, datos => {
+chrome.storage.local.get([SETTINGS_KEY, NATIVE_LANG_KEY], datos => {
     if (!chrome.runtime.lastError) {
+        if (datos?.[NATIVE_LANG_KEY]) {
+            popupNativeLang = normalizeBaseLangPopup(datos[NATIVE_LANG_KEY]);
+        }
         aplicarTogglesDOM(datos?.[SETTINGS_KEY]);
     }
 });

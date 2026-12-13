@@ -1,4 +1,4 @@
-import { CC_AUTO_STORAGE_KEY } from './config.js';
+import { CC_AUTO_STORAGE_KEY, pickBestAsrEngineForLang } from './config.js';
 import {
     normalizeBaseLang,
     extractLangFromAudioTrackId,
@@ -1804,8 +1804,9 @@ function showAiCornerBanner(player, doc, win, { langLabel, subLine = 'Haz clic e
     return box;
 }
 
-function resolveAsrEngineChoice(raw) {
+export function resolveAsrEngineChoice(raw, nativeLang = '') {
     const clean = String(raw || '').trim().toLowerCase();
+    if (!clean || clean === 'auto') return pickBestAsrEngineForLang(nativeLang);
     if (clean === 'large-v3' || clean === 'largev3' || clean === 'large') return 'large-v3';
     if (clean === 'large-v2' || clean === 'largev2') return 'large-v2';
     if (clean === 'medium') return 'medium';
@@ -1829,15 +1830,15 @@ export function formatAsrEngineLabel(raw) {
     return 'Whisper Turbo';
 }
 
-function readPreferredAsrEngine(doc) {
+function readPreferredAsrEngine(doc, nativeLang = '') {
     try {
         const raw = doc?.documentElement?.dataset?.supratubeSettings;
         if (raw) {
             const parsed = JSON.parse(raw);
-            return resolveAsrEngineChoice(parsed?.asrEngine);
+            return resolveAsrEngineChoice(parsed?.asrEngine, nativeLang);
         }
     } catch {}
-    return 'turbo';
+    return resolveAsrEngineChoice('auto', nativeLang);
 }
 
 function readPreferredAiAudioLang(doc) {
@@ -2558,7 +2559,7 @@ export function startManualAiCaptions({
 
     const transPrefs = resolveAiTranslatePrefs(doc, { aiTranslate, aiTranslateLang, userLang });
     const baseUser = transPrefs.targetLang;
-    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
+    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc, userLang), userLang);
     const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
     ctrl.sameLangVideos.delete(videoId);
     ctrl.manualForcePendingVid = videoId;
@@ -2599,6 +2600,7 @@ export function startManualAiCaptions({
             video,
             videoId,
             userLang: baseUser,
+            nativeLang: userLang,
             asrEngine: engine,
             aiAudioLang: audioLang,
             srtKey,
@@ -2612,6 +2614,7 @@ export function startManualAiCaptions({
             video,
             videoId,
             userLang: baseUser,
+            nativeLang: userLang,
             asrEngine: engine,
             aiAudioLang: audioLang,
             doc,
@@ -2654,7 +2657,7 @@ export function startBackgroundAiPretranscribe({
 
     const transPrefs = resolveAiTranslatePrefs(doc, { aiTranslate, aiTranslateLang, userLang });
     const baseUser = transPrefs.targetLang;
-    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
+    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc, userLang), userLang);
     const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
     const srtKey = `${videoId}:${transPrefs.cacheTag}:${engine}:${audioLang}`;
     if (ctrl.bgPreVid === videoId && ctrl.bgPreKey === srtKey) return true;
@@ -2672,6 +2675,7 @@ export function startBackgroundAiPretranscribe({
         video,
         videoId,
         userLang: baseUser,
+        nativeLang: userLang,
         asrEngine: engine,
         aiAudioLang: audioLang,
         srtKey,
@@ -2725,6 +2729,7 @@ export function restartActiveAiCaptionsIfRunning({
         video,
         videoId,
         userLang: transPrefs.targetLang,
+        nativeLang: userLang,
         asrEngine,
         aiAudioLang,
         doc,
@@ -5646,6 +5651,7 @@ function startAiPretranscribeFallback({
     video,
     videoId,
     userLang = 'es',
+    nativeLang = '',
     asrEngine = '',
     aiAudioLang = '',
     srtKey,
@@ -5688,7 +5694,8 @@ function startAiPretranscribeFallback({
     const effectiveTargetLang = manualForce ? `-${wantBase}` : wantBase;
     const prefAudioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
     const spokenLang = inferVideoSpokenLang(player, doc, win, '', prefAudioLang);
-    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
+    const effectiveNative = nativeLang || wantBase;
+    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc, effectiveNative), effectiveNative);
     const tap = win.__supratubeAudioTap;
 
     let track = ctrl.aiSrtByVid.get(srtKey);
@@ -6472,6 +6479,7 @@ function startWhisperLiveFallback({
     video,
     videoId,
     userLang,
+    nativeLang = '',
     asrEngine = '',
     aiAudioLang = '',
     doc,
@@ -6487,7 +6495,8 @@ function startWhisperLiveFallback({
     const effectiveTargetLang = manualForce ? `-${wantBase}` : wantBase;
     const prefAudioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
     const spokenLang = inferVideoSpokenLang(player, doc, win, '', prefAudioLang);
-    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
+    const effectiveNative = nativeLang || wantBase;
+    const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc, effectiveNative), effectiveNative);
 
     if (ctrl.whisperVid === videoId) {
         if (manualForce) {
@@ -7012,7 +7021,7 @@ async function runFallbackSubtitles({
                     (typeof win?.AudioContext === 'function' || typeof win?.webkitAudioContext === 'function' || typeof win?.OfflineAudioContext === 'function')
                 );
                 if (hasBridge && (hasTap || canTorrent)) {
-                    const engine = resolveAsrEngineChoice(readPreferredAsrEngine(doc));
+                    const engine = resolveAsrEngineChoice(readPreferredAsrEngine(doc, targetBase), targetBase);
                     const audioLang = readPreferredAiAudioLang(doc) || 'auto';
                     startAiPretranscribeFallback({
                         player,
@@ -8906,7 +8915,7 @@ export const __supratubeTdExports = (() => {
 
         const transPrefs = resolveAiTranslatePrefs(doc, { aiTranslate, aiTranslateLang, userLang });
         const baseUser = transPrefs.targetLang;
-        const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc));
+        const engine = resolveAsrEngineChoice(asrEngine || readPreferredAsrEngine(doc, userLang), userLang);
         const modelLabel = formatAsrEngineLabel(engine);
         const audioLang = (aiAudioLang || readPreferredAiAudioLang(doc) || 'auto');
         const srtKey = `${vid}:${transPrefs.cacheTag}:${engine}:${audioLang}`;
@@ -9613,7 +9622,8 @@ export const __supratubeTdExports = (() => {
                 return;
             }
 
-            const chosenEngine = resolveAsrEngineChoice((typeof getAsrEngine === 'function' ? getAsrEngine() : '') || readPreferredAsrEngine(doc));
+            const nativeLang = typeof getUserLang === 'function' ? getUserLang() : '';
+            const chosenEngine = resolveAsrEngineChoice((typeof getAsrEngine === 'function' ? getAsrEngine() : '') || readPreferredAsrEngine(doc, nativeLang), nativeLang);
             const chosenAudioLang = (typeof getAiAudioLang === 'function' ? getAiAudioLang() : '') || readPreferredAiAudioLang(doc) || 'auto';
             const chosenTranslate = typeof getAiTranslate === 'function' ? Boolean(getAiTranslate()) : undefined;
             const chosenTranslateLang = (typeof getAiTranslateLang === 'function' ? getAiTranslateLang() : '') || '';
@@ -9635,7 +9645,7 @@ export const __supratubeTdExports = (() => {
             try {
                 const result = await aiExtractorFn({
                     videoId: vid,
-                    userLang: typeof getUserLang === 'function' ? getUserLang() : 'es',
+                    userLang: nativeLang || 'es',
                     asrEngine: chosenEngine,
                     aiAudioLang: chosenAudioLang,
                     ...(typeof chosenTranslate === 'boolean' ? { aiTranslate: chosenTranslate } : {}),

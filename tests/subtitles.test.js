@@ -25,6 +25,7 @@ import {
     startBackgroundAiPretranscribe,
     stopBackgroundAiPretranscribe,
     isFallbackCaptionsActive,
+    resolveAsrEngineChoice,
     formatAsrEngineLabel,
     detectTextLanguageHint,
     formatTraditionalTwoLines,
@@ -4313,4 +4314,14 @@ test('resolveAiTranslatePrefs toggles translation off (none/raw) or resolves sel
         targetLang: 'ja',
         cacheTag: 'ja'
     });
+});
+
+test('resolveAsrEngineChoice resolves auto to top-scoring engine for user native language', () => {
+    assert.equal(resolveAsrEngineChoice('auto', 'ja'), 'medium');
+    assert.equal(resolveAsrEngineChoice('auto', 'en'), 'large-v3');
+    assert.equal(resolveAsrEngineChoice('auto', 'zh-CN'), 'large-v3');
+    assert.equal(resolveAsrEngineChoice('auto', 'es-419'), 'turbo');
+    assert.equal(resolveAsrEngineChoice('auto', 'ru'), 'turbo');
+    assert.equal(resolveAsrEngineChoice('', 'ja'), 'medium');
+    assert.equal(resolveAsrEngineChoice('small', 'ja'), 'small');
 });

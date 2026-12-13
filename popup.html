@@ -283,6 +283,31 @@
             color: #ffffff;
             font-weight: 600;
         }
+        .engine-picker .lang-picker-btn {
+            min-width: 204px;
+            max-width: 224px;
+        }
+        .engine-picker .lang-picker-label {
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .engine-picker .lang-picker-menu {
+            min-width: 238px;
+            max-height: 260px;
+            overflow-y: auto;
+        }
+        .engine-crown-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 15px;
+            height: 14px;
+            flex-shrink: 0;
+            margin-left: auto;
+        }
+        .engine-crown-icon svg {
+            display: block;
+        }
         .pruebas-modelo-box {
             margin: 2px 0;
             padding: 9px 11px;
@@ -558,7 +583,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.33 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.34 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -591,19 +616,22 @@
                 <span>Subtítulos automáticos por IP</span>
                 <input type="checkbox" data-setting="autoSubtitles" checked>
             </label>
-            <label class="toggle-row">
+            <div class="toggle-row lang-row">
                 <span>Motor IA (en vivo)</span>
-                <select data-setting="asrEngine">
-                    <option value="turbo">Whisper Turbo · WebGPU (6,16/10)</option>
-                    <option value="large-v3">Whisper Large v3 · WebGPU (5,91/10)</option>
-                    <option value="medium">Whisper Medium · WebGPU (5,91/10)</option>
-                    <option value="large-v2">Whisper Large v2 · WebGPU (5,78/10)</option>
-                    <option value="small">Whisper Small · Rápido (5,68/10)</option>
-                    <option value="base">Whisper Base · Ligero (4,92/10)</option>
-                    <option value="tiny">Whisper Tiny · Ultra ligero (4,29/10)</option>
-                    <option value="parakeet">Parakeet v3 · WASM (3,86/10)</option>
-                </select>
-            </label>
+                <div class="lang-picker engine-picker" data-engine-picker="asrEngine">
+                    <select class="lang-select-native" data-setting="asrEngine">
+                        <option value="auto">Automático</option>
+                        <option value="turbo">Whisper Turbo · WebGPU (6,16/10)</option>
+                        <option value="large-v3">Whisper Large v3 · WebGPU (5,91/10)</option>
+                        <option value="medium">Whisper Medium · WebGPU (5,91/10)</option>
+                        <option value="large-v2">Whisper Large v2 · WebGPU (5,78/10)</option>
+                        <option value="small">Whisper Small · Rápido (5,68/10)</option>
+                        <option value="base">Whisper Base · Ligero (4,92/10)</option>
+                        <option value="tiny">Whisper Tiny · Ultra ligero (4,29/10)</option>
+                        <option value="parakeet">Parakeet v3 · WASM (3,86/10)</option>
+                    </select>
+                </div>
+            </div>
             <div id="pruebas-modelo-box" class="pruebas-modelo-box">
                 <div class="pruebas-modelo-header">
                     <span>Pruebas que dan nota al modelo</span>

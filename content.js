@@ -28,7 +28,7 @@
         greenBar: true,
         auto1080p: true,
         autoSubtitles: true,
-        asrEngine: 'turbo',
+        asrEngine: 'auto',
         aiAudioLang: 'auto',
         aiTranslate: true,
         aiTranslateLang: 'auto',
@@ -68,6 +68,18 @@
             syncSettingsToPage(cambios[SETTINGS_KEY].newValue, true);
         }
     };
+    const syncGeoNativeLangToStorage = () => {
+        try {
+            const cookie = String(document.cookie || '');
+            const m = cookie.match(/(?:^|;\s*)supratube_geo_lang=([^;]+)/);
+            if (!m) return;
+            const parsed = JSON.parse(decodeURIComponent(m[1]));
+            const lang = String(parsed?.lang || '').trim().toLowerCase().split('-')[0];
+            if (lang) chrome.storage.local.set({ supratube_native_lang: lang });
+        } catch {}
+    };
+    syncGeoNativeLangToStorage();
+    setTimeout(syncGeoNativeLangToStorage, 2500);
     try {
         chrome.storage.onChanged.addListener(onStorageChanged);
     } catch {

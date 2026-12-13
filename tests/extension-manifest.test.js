@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { ORDEN_MODULOS } from '../modules/config.js';
+import { ORDEN_MODULOS, pickBestAsrEngineForLang } from '../modules/config.js';
 import { compileBundle } from '../tools/build-bundle.mjs';
 
 test('manifest.json is valid MV3 with crystal icons, userScripts, and required host permissions', () => {
@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.33' }),
+                getManifest: () => ({ version: '1.0.34' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -114,7 +114,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.33',
+            extVersion: '1.0.34',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -124,7 +124,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.33' }),
+                getManifest: () => ({ version: '1.0.34' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -199,7 +199,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.33' }),
+                getManifest: () => ({ version: '1.0.34' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -376,7 +376,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.33'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.34'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -404,19 +404,30 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /<div class="titulo">SupraTube<\/div>/);
     assert.doesNotMatch(popupHtml, /Maximus Motor/i);
     assert.match(popupHtml, /Gemini 4 Hydrogen Extra/);
+    assert.match(popupHtml, /data-engine-picker="asrEngine"/);
     assert.match(popupHtml, /<select[^>]*data-setting="asrEngine"[^>]*>/);
     const engineSelectMatch = popupHtml.match(/<select[^>]*data-setting="asrEngine"[^>]*>([\s\S]*?)<\/select>/);
     assert.ok(engineSelectMatch);
     const engineOptions = [...engineSelectMatch[1].matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)];
-    assert.ok(engineOptions.length >= 7, 'asrEngine combolist must offer at least 7 transcription models');
-    assert.equal(engineOptions.length, 8);
+    assert.ok(engineOptions.length >= 8, 'asrEngine combolist must offer Automático plus at least 7 transcription models');
+    assert.equal(engineOptions.length, 9);
     assert.deepEqual(
         engineOptions.map(m => m[1]),
-        ['turbo', 'large-v3', 'medium', 'large-v2', 'small', 'base', 'tiny', 'parakeet']
+        ['auto', 'turbo', 'large-v3', 'medium', 'large-v2', 'small', 'base', 'tiny', 'parakeet']
     );
-    for (const [, , optText] of engineOptions) {
-        assert.match(optText, /\(\d,\d{2}\/10\)$/);
+    assert.equal(engineOptions[0][2], 'Automático');
+    for (const [, optVal, optText] of engineOptions.slice(1)) {
+        assert.match(optText, /\(\d,\d{2}\/10\)$/, `${optVal} option should show score`);
     }
+    assert.match(popupJs, /CROWN_SVG\s*=\s*'<svg/);
+    assert.match(popupJs, /initEnginePicker/);
+    assert.doesNotMatch(popupJs, /\u{1F451}/u, 'Crown icon must be custom SVG, not emoji');
+    assert.equal(pickBestAsrEngineForLang('es'), 'turbo');
+    assert.equal(pickBestAsrEngineForLang('en'), 'large-v3');
+    assert.equal(pickBestAsrEngineForLang('ru'), 'turbo');
+    assert.equal(pickBestAsrEngineForLang('zh'), 'large-v3');
+    assert.equal(pickBestAsrEngineForLang('ja'), 'medium');
+    assert.equal(pickBestAsrEngineForLang('fr'), 'turbo');
     assert.doesNotMatch(popupHtml, /\(10\/10\)/);
     assert.doesNotMatch(popupHtml, /sherpa/i);
     assert.doesNotMatch(popupHtml, /<option value="whisper">/);
@@ -575,7 +586,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.33' }),
+                getManifest: () => ({ version: '1.0.34' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -618,7 +629,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.33');
+    assert.equal(statusRes?.swVersion, '1.0.34');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {
@@ -693,7 +704,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.33' }),
+                getManifest: () => ({ version: '1.0.34' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },

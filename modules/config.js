@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.33',
+    version: '1.0.34',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,
-    asrEngine: 'turbo',
+    asrEngine: 'auto',
     aiAudioLang: 'auto',
     aiTranslate: true,
     aiTranslateLang: 'auto',
@@ -44,9 +44,40 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Espacios corregidos en la parte inferior del popup',
-    'Notas de actualización en español simple con viñetas'
+    'Opción Automático en Motor IA según tu idioma natal',
+    'Corona SVG en el modelo con mejor nota para tu idioma'
 ]);
+
+export const ASR_BENCH_SCORES = Object.freeze({
+    turbo: Object.freeze({ nota: '6,16/10', es: 79.3, en: 81.3, ru: 75.3, zh: 40.0, ja: 19.9 }),
+    'large-v3': Object.freeze({ nota: '5,91/10', es: 76.2, en: 81.6, ru: 72.4, zh: 42.3, ja: 21.4 }),
+    medium: Object.freeze({ nota: '5,91/10', es: 76.4, en: 76.4, ru: 67.3, zh: 42.2, ja: 21.5 }),
+    'large-v2': Object.freeze({ nota: '5,78/10', es: 75.3, en: 75.7, ru: 70.5, zh: 42.1, ja: 20.9 }),
+    small: Object.freeze({ nota: '5,68/10', es: 69.0, en: 74.4, ru: 64.8, zh: 37.8, ja: 20.5 }),
+    base: Object.freeze({ nota: '4,92/10', es: 56.1, en: 66.8, ru: 49.7, zh: 32.9, ja: 17.8 }),
+    tiny: Object.freeze({ nota: '4,29/10', es: 48.9, en: 60.5, ru: 36.4, zh: 29.7, ja: 11.9 }),
+    parakeet: Object.freeze({ nota: '3,86/10', es: 77.5, en: 71.1, ru: 20.5, zh: 0.0, ja: 0.0 })
+});
+
+export function pickBestAsrEngineForLang(nativeLang) {
+    const clean = String(nativeLang || '').trim().toLowerCase();
+    const base = (clean === 'zh' || clean === 'ja' || clean === 'es' || clean === 'en' || clean === 'ru')
+        ? clean
+        : (clean.startsWith('zh') ? 'zh' : clean.split('-')[0]);
+    if (base !== 'es' && base !== 'en' && base !== 'ru' && base !== 'zh' && base !== 'ja') {
+        return 'turbo';
+    }
+    let bestEngine = 'turbo';
+    let bestScore = -1;
+    for (const [engine, scores] of Object.entries(ASR_BENCH_SCORES)) {
+        const s = Number(scores?.[base] ?? -1);
+        if (s > bestScore) {
+            bestScore = s;
+            bestEngine = engine;
+        }
+    }
+    return bestEngine;
+}
 
 export const GEO_COOKIE_NAME = 'supratube_geo_lang';
 export const CC_AUTO_STORAGE_KEY = 'supratube_cc_auto';
