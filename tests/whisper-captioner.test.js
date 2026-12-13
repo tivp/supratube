@@ -137,10 +137,14 @@ test('selectRealtimeAsrSpec routes the Top-3 MrBeast 5-language models (turbo, m
     assert.equal(normalizeAsrEngine(''), 'turbo');
     assert.equal(normalizeAsrEngine('moonshine'), 'turbo');
     assert.equal(normalizeAsrEngine('sherpa'), 'turbo');
+    assert.equal(normalizeAsrEngine('large-v3'), 'large-v3');
+    assert.equal(normalizeAsrEngine('large-v2'), 'large-v2');
     assert.equal(normalizeAsrEngine('medium'), 'medium');
     assert.equal(normalizeAsrEngine('parakeet'), 'parakeet');
     assert.equal(normalizeAsrEngine('small'), 'small');
     assert.equal(normalizeAsrEngine('whisper'), 'small');
+    assert.equal(normalizeAsrEngine('base'), 'base');
+    assert.equal(normalizeAsrEngine('tiny'), 'tiny');
     assert.equal(normalizeAiAudioLang('es-419'), 'es');
     assert.equal(normalizeAiAudioLang('ru-RU'), 'ru');
     assert.equal(normalizeAiAudioLang('zh-Hans'), 'zh');
@@ -203,6 +207,21 @@ test('selectRealtimeAsrSpec routes the Top-3 MrBeast 5-language models (turbo, m
     const smallGpuNoF16 = selectRealtimeAsrSpec('en', true, 'small', false);
     assert.deepEqual(smallGpuNoF16.candidates[0].dtype, { encoder_model: 'fp32', decoder_model_merged: 'q4' });
     assert.ok(smallGpuNoF16.candidates.every(c => !/moonshine|sherpa/i.test(c.id)));
+
+    const largeV3Spec = selectRealtimeAsrSpec('ru', true, 'large-v3', true);
+    assert.equal(largeV3Spec.candidates[0].id, 'onnx-community/whisper-large-v3-ONNX');
+    assert.deepEqual(largeV3Spec.candidates[0].dtype, { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' });
+
+    const largeV2Spec = selectRealtimeAsrSpec('zh', true, 'large-v2', true);
+    assert.equal(largeV2Spec.candidates[0].id, 'onnx-community/whisper-large-v2-ONNX');
+
+    const baseSpec = selectRealtimeAsrSpec('es', true, 'base', true);
+    assert.equal(baseSpec.candidates[0].id, 'onnx-community/whisper-base');
+    assert.equal(baseSpec.candidates[1].device, 'wasm');
+
+    const tinySpec = selectRealtimeAsrSpec('ja', true, 'tiny', true);
+    assert.equal(tinySpec.candidates[0].id, 'onnx-community/whisper-tiny');
+    assert.equal(tinySpec.candidates[1].device, 'wasm');
 });
 
 test('formatStreamingTailText truncates cleanly on word boundaries without losing trailing speech', () => {

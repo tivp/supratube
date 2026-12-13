@@ -693,12 +693,16 @@ const PARAKEET_V3_REPO = Object.freeze({
 const SUPPORTED_AI_AUDIO_LANGS = new Set(['auto', 'es', 'en', 'ru', 'zh', 'ja']);
 const DEFAULT_ASR_ENGINE = 'turbo';
 
-/** Normalize user-selected ASR engine name ('turbo' WebGPU #1, 'medium' WebGPU #2, 'small' WebGPU #3, or legacy 'parakeet'). */
+/** Normalize user-selected ASR engine name across all 8 benchmarked local engines. */
 export function normalizeAsrEngine(engine = DEFAULT_ASR_ENGINE) {
     const clean = String(engine || '').trim().toLowerCase();
+    if (clean === 'large-v3' || clean === 'largev3' || clean === 'large') return 'large-v3';
+    if (clean === 'large-v2' || clean === 'largev2') return 'large-v2';
     if (clean === 'medium') return 'medium';
     if (clean === 'parakeet') return 'parakeet';
     if (clean === 'small' || clean === 'whisper') return 'small';
+    if (clean === 'base') return 'base';
+    if (clean === 'tiny') return 'tiny';
     return 'turbo';
 }
 
@@ -728,16 +732,16 @@ export function detectTranscriptTextLang(text = '', fallback = '') {
     return normBase(fallback);
 }
 
-/** Select the optimal real-time ASR spec among the 3 verified MrBeast 5-language models (turbo, medium, small). */
+/** Select the optimal real-time ASR spec among the 8 benchmarked MrBeast 5-language models. */
 export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferredEngine = DEFAULT_ASR_ENGINE, hasShaderF16 = true) {
     const engine = normalizeAsrEngine(preferredEngine);
     const base = normBase(spokenLang);
 
-    const whisperTurboGpu = hasWebGpu
+    const makeLargeGpu = (key, id) => (hasWebGpu
         ? {
             engine: 'whisper',
-            key: 'turbo',
-            id: 'onnx-community/whisper-large-v3-turbo',
+            key,
+            id,
             device: 'webgpu',
             dtype: hasShaderF16
                 ? { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' }
@@ -745,21 +749,43 @@ export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferr
             lang: base || null,
             session_options: {}
         }
-        : null;
+        : null);
 
-    const whisperMediumGpu = hasWebGpu
+    const makeCompactGpu = (key, id) => (hasWebGpu
         ? {
             engine: 'whisper',
-            key: 'medium',
-            id: 'onnx-community/whisper-medium-ONNX',
+            key,
+            id,
             device: 'webgpu',
             dtype: hasShaderF16
-                ? { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' }
-                : { encoder_model: 'q4', decoder_model_merged: 'q4' },
+                ? { encoder_model: 'fp16', decoder_model_merged: 'q4' }
+                : { encoder_model: 'fp32', decoder_model_merged: 'q4' },
             lang: base || null,
             session_options: {}
         }
-        : null;
+        : null);
+
+    const makeCompactWasm = (key, id) => ({
+        engine: 'whisper',
+        key,
+        id,
+        device: 'wasm',
+        dtype: 'q8',
+        lang: base || null,
+        session_options: { graphOptimizationLevel: 'basic' }
+    });
+
+    const whisperLargeV3Gpu = makeLargeGpu('large-v3', 'onnx-community/whisper-large-v3-ONNX');
+    const whisperLargeV2Gpu = makeLargeGpu('large-v2', 'onnx-community/whisper-large-v2-ONNX');
+    const whisperTurboGpu = makeLargeGpu('turbo', 'onnx-community/whisper-large-v3-turbo');
+    const whisperMediumGpu = makeLargeGpu('medium', 'onnx-community/whisper-medium-ONNX');
+    const whisperSmallGpu = makeCompactGpu('small', 'onnx-community/whisper-small');
+    const whisperBaseGpu = makeCompactGpu('base', 'onnx-community/whisper-base');
+    const whisperTinyGpu = makeCompactGpu('tiny', 'onnx-community/whisper-tiny');
+
+    const whisperSmallWasm = makeCompactWasm('small', 'onnx-community/whisper-small');
+    const whisperBaseWasm = makeCompactWasm('base', 'onnx-community/whisper-base');
+    const whisperTinyWasm = makeCompactWasm('tiny', 'onnx-community/whisper-tiny');
 
     const parakeetWasm = {
         engine: 'parakeet',
@@ -772,42 +798,18 @@ export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferr
         files: PARAKEET_V3_REPO.files
     };
 
-    const whisperSmallGpu = hasWebGpu
-        ? {
-            engine: 'whisper',
-            key: 'small',
-            id: 'onnx-community/whisper-small',
-            device: 'webgpu',
-            dtype: hasShaderF16
-                ? { encoder_model: 'fp16', decoder_model_merged: 'q4' }
-                : { encoder_model: 'fp32', decoder_model_merged: 'q4' },
-            lang: base || null,
-            session_options: {}
-        }
-        : null;
-
-    const whisperSmallWasm = {
-        engine: 'whisper',
-        key: 'small',
-        id: 'onnx-community/whisper-small',
-        device: 'wasm',
-        dtype: 'q8',
-        lang: base || null,
-        session_options: { graphOptimizationLevel: 'basic' }
-    };
-
-    const whisperBaseWasm = {
-        engine: 'whisper',
-        key: 'small',
-        id: 'onnx-community/whisper-base',
-        device: 'wasm',
-        dtype: 'q8',
-        lang: base || null,
-        session_options: { graphOptimizationLevel: 'basic' }
-    };
-
     const candidates = [];
-    if (engine === 'medium') {
+    if (engine === 'large-v3') {
+        if (whisperLargeV3Gpu) candidates.push(whisperLargeV3Gpu);
+        if (whisperTurboGpu) candidates.push(whisperTurboGpu);
+        if (whisperSmallGpu) candidates.push(whisperSmallGpu);
+        candidates.push(whisperSmallWasm);
+    } else if (engine === 'large-v2') {
+        if (whisperLargeV2Gpu) candidates.push(whisperLargeV2Gpu);
+        if (whisperTurboGpu) candidates.push(whisperTurboGpu);
+        if (whisperSmallGpu) candidates.push(whisperSmallGpu);
+        candidates.push(whisperSmallWasm);
+    } else if (engine === 'medium') {
         if (whisperMediumGpu) candidates.push(whisperMediumGpu);
         if (whisperSmallGpu) candidates.push(whisperSmallGpu);
         candidates.push(whisperSmallWasm, whisperBaseWasm);
@@ -818,8 +820,13 @@ export function selectRealtimeAsrSpec(spokenLang = '', hasWebGpu = true, preferr
     } else if (engine === 'small') {
         if (whisperSmallGpu) candidates.push(whisperSmallGpu);
         candidates.push(whisperSmallWasm, whisperBaseWasm);
+    } else if (engine === 'base') {
+        if (whisperBaseGpu) candidates.push(whisperBaseGpu);
+        candidates.push(whisperBaseWasm, whisperTinyWasm);
+    } else if (engine === 'tiny') {
+        if (whisperTinyGpu) candidates.push(whisperTinyGpu);
+        candidates.push(whisperTinyWasm);
     } else {
-        // Default: #1 Whisper Large-v3-Turbo (WebGPU) -> #2 Whisper Medium (WebGPU) -> #3 Whisper Small
         if (whisperTurboGpu) candidates.push(whisperTurboGpu);
         if (whisperMediumGpu) candidates.push(whisperMediumGpu);
         if (whisperSmallGpu) candidates.push(whisperSmallGpu);

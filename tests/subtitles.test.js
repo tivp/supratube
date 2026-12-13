@@ -29,6 +29,7 @@ import {
     detectTextLanguageHint,
     formatTraditionalTwoLines,
     createLiveTraditionalSegmenter,
+    cloneYouTubeSettingsGearSvg,
     renderOverlayCaptionLines,
     wrapIntoRollupLines,
     resolveRollupCueDisplay,
@@ -2051,7 +2052,7 @@ test('manual [IA] survives in-flight auto fallback, keeps paused readiness banne
     assert.equal(box?.children[0]?.children?.[0]?.style.display, 'inline-block');
     assert.equal(box?.children[0]?.children?.[0]?.style.lineHeight, '1.24');
     assert.equal(box?.children[0]?.children?.[0]?.style.padding, '0.09em 0.34em');
-    assert.equal(box?.children[0]?.children?.[0]?.style.borderRadius, '4px');
+    assert.equal(box?.children[0]?.children?.[0]?.style.borderRadius, '0px');
 
     clearFallbackCaptions(fakeDoc, fakeWin);
 });
@@ -2898,7 +2899,7 @@ test('AI mode purges stale v1 corner drag position, places corner notice top-lef
     assert.equal(box?.children[0]?.children?.[0]?.style.display, 'inline-block');
     assert.equal(box?.children[0]?.children?.[0]?.style.lineHeight, '1.24');
     assert.equal(box?.children[0]?.children?.[0]?.style.padding, '0.09em 0.34em');
-    assert.equal(box?.children[0]?.children?.[0]?.style.borderRadius, '4px');
+    assert.equal(box?.children[0]?.children?.[0]?.style.borderRadius, '0px');
     emitCap('. Lo mas importante', '. Lo mas importante');
     assert.equal(box?.children[0]?.textContent, 'Pepito dijo. Lo mas importante');
     emitCap('que piñas del monje', 'que piñas del monje');
@@ -2912,18 +2913,39 @@ test('AI mode purges stale v1 corner drag position, places corner notice top-lef
     assert.equal(elements.get('supratube-ai-corner-box'), undefined);
 });
 
-test('renderOverlayCaptionLines creates stacked non-overlapping rounded caption lines for Watch and Shorts', () => {
+test('renderOverlayCaptionLines creates stacked non-overlapping square-cornered caption lines and scrapes YouTube gear SVG', () => {
     const createNode = tag => ({
+        nodeType: 1,
         tagName: String(tag).toUpperCase(),
         className: '',
         textContent: '',
+        attrs: {},
         style: {},
         children: [],
+        setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.className = String(v); },
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        removeAttribute(k) { delete this.attrs[k]; },
+        querySelector(sel) {
+            if (sel === '.supratube-yt-gear-icon') return this.children.find(c => c?.className === 'supratube-yt-gear-icon') || null;
+            return null;
+        },
+        querySelectorAll() { return []; },
         appendChild(c) { if (c && typeof c === 'object' && !c.isText) this.children.push(c); return c; }
     });
+    const scrapedSvg = createNode('svg');
+    scrapedSvg.cloneNode = () => {
+        const copy = createNode('svg');
+        copy.attrs.clonedFromYt = '1';
+        return copy;
+    };
+    const fakePlayer = {
+        querySelector: sel => (sel === '.ytp-settings-button svg' ? scrapedSvg : null)
+    };
     const fakeDoc = {
         createElement: tag => createNode(tag),
-        createTextNode: txt => ({ isText: true, textContent: txt })
+        createElementNS: (_ns, tag) => createNode(tag),
+        createTextNode: txt => ({ isText: true, textContent: txt }),
+        querySelector: () => null
     };
 
     const seg1 = createNode('span');
@@ -2932,21 +2954,34 @@ test('renderOverlayCaptionLines creates stacked non-overlapping rounded caption 
     assert.equal(seg1.style.flexDirection, 'column');
     assert.equal(seg1.style.gap, '0px');
     assert.equal(seg1.children.length, 1);
-    assert.equal(seg1.children[0].style.borderRadius, '4px');
+    assert.equal(seg1.children[0].style.borderRadius, '0px');
     assert.equal(seg1.children[0].style.lineHeight, '1.24');
     assert.equal(seg1.children[0].style.padding, '0.09em 0.34em');
 
     const seg2 = createNode('span');
     renderOverlayCaptionLines(seg2, 'En cuanto te encuentres mejor, les llamaré\nteléfono. Mejor', fakeDoc, { isShorts: false, fontPx: 22, align: 'left' });
     assert.equal(seg2.children.length, 2);
-    assert.equal(seg2.children[0].style.borderRadius, '4px 4px 4px 0px');
-    assert.equal(seg2.children[1].style.borderRadius, '0px 0px 4px 4px');
+    assert.equal(seg2.children[0].style.borderRadius, '0px');
+    assert.equal(seg2.children[1].style.borderRadius, '0px');
 
     const segShorts = createNode('span');
     renderOverlayCaptionLines(segShorts, 'Línea corta\nSegunda línea mucho más larga', fakeDoc, { isShorts: true, fontPx: 22, align: 'center' });
     assert.equal(segShorts.style.alignItems, 'center');
-    assert.equal(segShorts.children[0].style.borderRadius, '4px 4px 0px 0px');
-    assert.equal(segShorts.children[1].style.borderRadius, '4px 4px 4px 4px');
+    assert.equal(segShorts.children[0].style.borderRadius, '0px');
+    assert.equal(segShorts.children[1].style.borderRadius, '0px');
+
+    const gearBanner = createNode('span');
+    renderOverlayCaptionLines(
+        gearBanner,
+        'Español (generado automáticamente)\nHaz clic en ⚙ para acceder a la configuración.',
+        fakeDoc,
+        { isShorts: false, fontPx: 18, align: 'left', player: fakePlayer }
+    );
+    const gearIcon = gearBanner.children[1].querySelector('.supratube-yt-gear-icon');
+    assert.ok(gearIcon, 'corner line must embed cloned YouTube settings gear SVG');
+    assert.equal(gearIcon.attrs.clonedFromYt, '1');
+    const fallbackGear = cloneYouTubeSettingsGearSvg(fakeDoc, null);
+    assert.ok(fallbackGear && fallbackGear.className === 'supratube-yt-gear-icon');
 });
 
 test('MP4/WebM container timestamp parsers, SRT cue merger, and priority segment selector work cleanly', () => {
@@ -4144,11 +4179,17 @@ test('v1.0.20 shows YouTube-style [IA] hover tooltip with A key badge, toggles v
     const k1 = sendKey('a');
     assert.equal(k1.prevented, true);
     assert.equal(toggles, 1);
-    assert.equal(tip.children[0]?.textContent, 'Desactivar subtítulos IA');
+    assert.equal(tip.children[0]?.textContent, 'Subtítulos IA');
+
+    // Clicking the [IA] button toggles and hides the hover tooltip immediately (never leaves a deactivate box on screen)
+    iaBtn.dispatch('click');
+    assert.equal(tip.getAttribute('data-visible'), '0');
+    assert.equal(tip.style.display, 'none');
+    assert.equal(toggles, 2);
 
     const k2 = sendKey('A');
     assert.equal(k2.prevented, true);
-    assert.equal(toggles, 2);
+    assert.equal(toggles, 3);
     assert.equal(tip.children[0]?.textContent, 'Subtítulos IA');
 
     iaBtn.dispatch('mouseleave');
@@ -4220,10 +4261,15 @@ test('v1.0.20 shows YouTube-style [IA] hover tooltip with A key badge, toggles v
     );
 });
 
-test('wrapIntoRollupLines splits spaceless CJK lines cleanly and formatAsrEngineLabel supports Whisper Medium', () => {
-    assert.equal(formatAsrEngineLabel('medium'), 'Whisper Medium');
+test('wrapIntoRollupLines splits spaceless CJK lines cleanly and formatAsrEngineLabel supports all 8 ASR engines', () => {
     assert.equal(formatAsrEngineLabel('turbo'), 'Whisper Turbo');
+    assert.equal(formatAsrEngineLabel('large-v3'), 'Whisper Large v3');
+    assert.equal(formatAsrEngineLabel('medium'), 'Whisper Medium');
+    assert.equal(formatAsrEngineLabel('large-v2'), 'Whisper Large v2');
     assert.equal(formatAsrEngineLabel('small'), 'Whisper Small');
+    assert.equal(formatAsrEngineLabel('base'), 'Whisper Base');
+    assert.equal(formatAsrEngineLabel('tiny'), 'Whisper Tiny');
+    assert.equal(formatAsrEngineLabel('parakeet'), 'Parakeet v3');
 
     const jaLines = wrapIntoRollupLines('今回はハンガーゲームを再現しました！十二チームが二十五万ドルのために戦います！', 40);
     assert.ok(jaLines.length >= 2);

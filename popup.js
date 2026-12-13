@@ -3,11 +3,16 @@
 import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.23';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.24';
 const MODEL_BENCH_SCORES = Object.freeze({
     turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
+    'large-v3': Object.freeze({ nota: '5,91/10', es: '76,2%', en: '81,6%', ru: '72,4%', zh: '42,3%', ja: '21,4%' }),
     medium: Object.freeze({ nota: '5,91/10', es: '76,4%', en: '76,4%', ru: '67,3%', zh: '42,2%', ja: '21,5%' }),
-    small: Object.freeze({ nota: '5,68/10', es: '69,0%', en: '74,4%', ru: '64,8%', zh: '37,8%', ja: '20,5%' })
+    'large-v2': Object.freeze({ nota: '5,78/10', es: '75,3%', en: '75,7%', ru: '70,5%', zh: '42,1%', ja: '20,9%' }),
+    small: Object.freeze({ nota: '5,68/10', es: '69,0%', en: '74,4%', ru: '64,8%', zh: '37,8%', ja: '20,5%' }),
+    base: Object.freeze({ nota: '4,92/10', es: '56,1%', en: '66,8%', ru: '49,7%', zh: '32,9%', ja: '17,8%' }),
+    tiny: Object.freeze({ nota: '4,29/10', es: '48,9%', en: '60,5%', ru: '36,4%', zh: '29,7%', ja: '11,9%' }),
+    parakeet: Object.freeze({ nota: '3,86/10', es: '77,5%', en: '71,1%', ru: '20,5%', zh: '0,0%', ja: '0,0%' })
 });
 const checkboxes = Array.from(document.querySelectorAll('input[data-setting]'));
 const selects = Array.from(document.querySelectorAll('select[data-setting]'));

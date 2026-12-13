@@ -1525,14 +1525,117 @@ function configureSegWrapperStyle(segEl, { isShorts = false, fontPx = 20, fontWe
     });
 }
 
-/** Render multiline caption text as flush stacked <span> rows with YouTube-style rounded outer corners and upward roll-up support. */
+const YT_FALLBACK_GEAR_SVG_PATH =
+    'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z';
+
+/** Scrape and clone the live YouTube player's settings gear SVG (.ytp-settings-button svg), falling back to YouTube's gear path. */
+export function cloneYouTubeSettingsGearSvg(doc, player = null) {
+    if (!doc) return null;
+    const srcSvg =
+        player?.querySelector?.('.ytp-settings-button svg') ||
+        doc?.querySelector?.('.ytp-settings-button svg') ||
+        null;
+    let svgEl = null;
+    if (srcSvg && typeof srcSvg.cloneNode === 'function') {
+        svgEl = srcSvg.cloneNode(true);
+        const uses = svgEl.querySelectorAll?.('use') || [];
+        for (let i = 0; i < uses.length; i++) {
+            try { uses[i].remove?.(); } catch {}
+        }
+        const descendants = svgEl.querySelectorAll?.('*') || [];
+        for (let i = 0; i < descendants.length; i++) {
+            const node = descendants[i];
+            node.removeAttribute?.('id');
+            const tag = String(node.tagName || '').toLowerCase();
+            if (tag === 'title' || tag === 'desc') {
+                try { node.remove?.(); } catch {}
+                continue;
+            }
+            if (tag === 'path') {
+                const curFill = node.getAttribute?.('fill');
+                if (!curFill || curFill !== 'none') node.setAttribute?.('fill', '#ffffff');
+            }
+        }
+    } else if (typeof doc.createElementNS === 'function' || typeof doc.createElement === 'function') {
+        svgEl = createSvgNode(doc, 'svg', { viewBox: '0 0 24 24', fill: '#ffffff' });
+        const pathEl = createSvgNode(doc, 'path', { d: YT_FALLBACK_GEAR_SVG_PATH, fill: '#ffffff' });
+        svgEl.appendChild?.(pathEl);
+    }
+    if (!svgEl) return null;
+    svgEl.removeAttribute?.('id');
+    svgEl.setAttribute?.('class', 'supratube-yt-gear-icon');
+    svgEl.setAttribute?.('aria-hidden', 'true');
+    svgEl.setAttribute?.('width', '1.08em');
+    svgEl.setAttribute?.('height', '1.08em');
+    if (svgEl.style) {
+        Object.assign(svgEl.style, {
+            width: '1.08em',
+            height: '1.08em',
+            verticalAlign: '-0.17em',
+            display: 'inline-block',
+            margin: '0 0.08em',
+            fill: '#ffffff',
+            pointerEvents: 'none'
+        });
+    }
+    return svgEl;
+}
+
+function setCaptionLineContent(lineSpan, lineText, doc, player = null) {
+    if (!lineSpan) return;
+    if (
+        !lineText.includes('⚙') ||
+        lineSpan.nodeType !== 1 ||
+        typeof doc?.createTextNode !== 'function' ||
+        typeof doc?.createElement !== 'function' ||
+        typeof lineSpan.appendChild !== 'function'
+    ) {
+        if (lineSpan.textContent !== lineText) lineSpan.textContent = lineText;
+        lineSpan.__supratubeRawText = lineText;
+        return;
+    }
+    if (lineSpan.__supratubeRawText === lineText && lineSpan.querySelector?.('.supratube-yt-gear-icon')) {
+        return;
+    }
+    while (lineSpan.firstChild && typeof lineSpan.removeChild === 'function') {
+        lineSpan.removeChild(lineSpan.firstChild);
+    }
+    if (Array.isArray(lineSpan.children)) lineSpan.children.length = 0;
+    const parts = lineText.split('⚙');
+    for (let p = 0; p < parts.length; p++) {
+        if (parts[p]) {
+            lineSpan.appendChild(doc.createTextNode(parts[p]));
+        }
+        if (p < parts.length - 1) {
+            const srGlyph = doc.createElement('span');
+            if (srGlyph.style) {
+                Object.assign(srGlyph.style, {
+                    position: 'absolute',
+                    width: '0px',
+                    height: '0px',
+                    fontSize: '0px',
+                    opacity: '0',
+                    overflow: 'hidden',
+                    pointerEvents: 'none'
+                });
+            }
+            srGlyph.textContent = '⚙';
+            lineSpan.appendChild(srGlyph);
+            const gearSvg = cloneYouTubeSettingsGearSvg(doc, player);
+            if (gearSvg) lineSpan.appendChild(gearSvg);
+        }
+    }
+    lineSpan.__supratubeRawText = lineText;
+}
+
+/** Render multiline caption text as flush stacked <span> rows with native YouTube square corners and upward roll-up support. */
 export function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
     if (!segEl) return segEl;
     const prev = segEl.__supratubeLineStyle || {};
     const cfg = {
         isShorts: opts.isShorts ?? prev.isShorts ?? false,
         fontPx: opts.fontPx ?? prev.fontPx ?? 20,
-        fontWeight: String(opts.fontWeight ?? prev.fontWeight ?? '500'),
+        fontWeight: String(opts.fontWeight ?? prev.fontWeight ?? (opts.isShorts ? '600' : '400')),
         align: opts.align ?? prev.align ?? (opts.isShorts ? 'center' : 'left')
     };
     configureSegWrapperStyle(segEl, cfg);
@@ -1585,30 +1688,11 @@ export function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
     const createEl = typeof doc?.createElement === 'function' ? tag => doc.createElement(tag) : null;
     for (let i = 0; i < lines.length; i++) {
         const lineText = lines[i];
-        let radius = '4px';
-        if (lines.length > 1) {
-            if (cfg.align === 'center') {
-                if (i === 0) {
-                    radius = lineText.length > lines[1].length ? '4px 4px 4px 4px' : '4px 4px 0px 0px';
-                } else if (i === lines.length - 1) {
-                    radius = lineText.length > lines[i - 1].length ? '4px 4px 4px 4px' : '0px 0px 4px 4px';
-                } else {
-                    radius = '0px';
-                }
-            } else {
-                if (i === 0) {
-                    radius = `4px 4px ${lineText.length > lines[1].length ? '4px' : '0px'} 0px`;
-                } else if (i === lines.length - 1) {
-                    radius = `0px ${lineText.length > lines[i - 1].length ? '4px' : '0px'} 4px 4px`;
-                } else {
-                    radius = '0px';
-                }
-            }
-        }
+        const radius = '0px';
 
         if (canReuseSpans) {
             const lineSpan = segEl.children[i];
-            if (lineSpan.textContent !== lineText) lineSpan.textContent = lineText;
+            setCaptionLineContent(lineSpan, lineText, doc, opts.player);
             if (lineSpan.style) {
                 lineSpan.style.fontSize = `${cfg.fontPx}px`;
                 lineSpan.style.fontWeight = cfg.fontWeight;
@@ -1629,11 +1713,11 @@ export function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
                     padding: '0.09em 0.34em',
                     margin: '0px',
                     borderRadius: radius,
-                    textShadow: '0 1px 2px rgba(0, 0, 0, 0.9)',
+                    textShadow: cfg.isShorts ? '0 1px 2px rgba(0, 0, 0, 0.85)' : 'none',
                     whiteSpace: 'pre-wrap'
                 });
             }
-            lineSpan.textContent = lineText;
+            setCaptionLineContent(lineSpan, lineText, doc, opts.player);
             if (i > 0 && typeof doc?.createTextNode === 'function') {
                 segEl.appendChild?.(doc.createTextNode('\n'));
             }
@@ -1691,7 +1775,7 @@ function ensureAiCornerBox(player, doc, win) {
     });
     const segEl = box.children?.[0];
     if (segEl) {
-        configureSegWrapperStyle(segEl, { isShorts, fontPx, fontWeight: '500', align: 'left' });
+        configureSegWrapperStyle(segEl, { isShorts, fontPx, fontWeight: '400', align: 'left' });
     }
     return box;
 }
@@ -1704,7 +1788,7 @@ function showAiCornerBanner(player, doc, win, { langLabel, subLine = 'Haz clic e
     const line1 = String(langLabel || 'Español (generado automáticamente)').trim();
     const line2 = String(subLine || '').trim();
     const text = line2 ? `${line1}\n${line2}` : line1;
-    if (span) renderOverlayCaptionLines(span, text, doc, { align: 'left' });
+    if (span) renderOverlayCaptionLines(span, text, doc, { align: 'left', fontWeight: '400', player });
     box.style.display = 'block';
     clearTimeout(ctrl.cornerTimer);
     ctrl.cornerTimer = null;
@@ -1719,18 +1803,26 @@ function showAiCornerBanner(player, doc, win, { langLabel, subLine = 'Haz clic e
 
 function resolveAsrEngineChoice(raw) {
     const clean = String(raw || '').trim().toLowerCase();
+    if (clean === 'large-v3' || clean === 'largev3' || clean === 'large') return 'large-v3';
+    if (clean === 'large-v2' || clean === 'largev2') return 'large-v2';
     if (clean === 'medium') return 'medium';
     if (clean === 'parakeet') return 'parakeet';
     if (clean === 'small' || clean === 'whisper') return 'small';
+    if (clean === 'base') return 'base';
+    if (clean === 'tiny') return 'tiny';
     return 'turbo';
 }
 
 /** Human-readable display label for the selected local ASR engine. */
 export function formatAsrEngineLabel(raw) {
     const engine = resolveAsrEngineChoice(raw);
+    if (engine === 'large-v3') return 'Whisper Large v3';
+    if (engine === 'large-v2') return 'Whisper Large v2';
     if (engine === 'medium') return 'Whisper Medium';
     if (engine === 'parakeet') return 'Parakeet v3';
     if (engine === 'small') return 'Whisper Small';
+    if (engine === 'base') return 'Whisper Base';
+    if (engine === 'tiny') return 'Whisper Tiny';
     return 'Whisper Turbo';
 }
 
@@ -2009,7 +2101,7 @@ function ensureFallbackBox(player, doc, win) {
         userSelect: 'none',
         touchAction: 'none',
         border: '1px solid transparent',
-        borderRadius: '4px',
+        borderRadius: '0px',
         padding: '2px',
         textAlign: isShorts ? 'center' : 'left'
     });
@@ -2023,7 +2115,7 @@ function ensureFallbackBox(player, doc, win) {
         configureSegWrapperStyle(segEl, {
             isShorts,
             fontPx,
-            fontWeight: isShorts ? '600' : '500',
+            fontWeight: isShorts ? '600' : '400',
             align: isShorts ? 'center' : 'left'
         });
     }
@@ -2101,9 +2193,9 @@ function ensureIaButtonStyle(doc) {
         '.supratube-ia-cc-btn { display: inline-flex !important; align-items: center !important; justify-content: center !important; opacity: 0.92 !important; color: #fff !important; cursor: pointer !important; vertical-align: middle !important; }',
         '.supratube-ia-cc-btn:hover, .supratube-ia-cc-btn[data-active="1"] { opacity: 1 !important; }',
         '.supratube-ia-cc-btn .ytp-subtitles-button-icon { display: inline-flex; align-items: center; justify-content: center; }',
-        '.supratube-ia-tooltip { position: absolute !important; z-index: 2002 !important; pointer-events: none !important; display: none; align-items: center; gap: 6px; background: rgba(28, 28, 28, 0.92); color: #fff; font-family: "YouTube Noto", Roboto, Arial, Helvetica, sans-serif; font-size: 12.5px; font-weight: 500; line-height: 16px; padding: 5px 9px; border-radius: 6px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); user-select: none; }',
+        '.supratube-ia-tooltip { position: absolute !important; z-index: 2002 !important; pointer-events: none !important; display: none; align-items: center; gap: 6px; background: rgba(28, 28, 28, 0.72); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); color: #fff; font-family: "YouTube Sans", "YouTube Noto", Roboto, Arial, Helvetica, sans-serif; font-size: 12px; font-weight: 500; line-height: 16px; padding: 5px 10px 5px 11px; border-radius: 18px; white-space: nowrap; box-shadow: none; user-select: none; }',
         '.supratube-ia-tooltip[data-visible="1"] { display: inline-flex !important; }',
-        '.supratube-ia-tooltip-key { display: inline-flex; align-items: center; justify-content: center; padding: 1px 5px; min-width: 15px; height: 16px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 11px; font-weight: 600; line-height: 1; }',
+        '.supratube-ia-tooltip-key { display: inline-flex; align-items: center; justify-content: center; padding: 0 4.5px; min-width: 16px; height: 16px; border-radius: 4px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.38); color: rgba(255, 255, 255, 0.92); font-size: 11px; font-weight: 500; line-height: 1; box-sizing: border-box; }',
         '[data-supratube-ai-subs-active="1"] .ytp-caption-window-container,',
         'html[data-supratube-ai-subs-active="1"] #shorts-player .ytp-caption-window-container,',
         'html[data-supratube-ai-subs-active="1"] #movie_player .ytp-caption-window-container { display: none !important; visibility: hidden !important; opacity: 0 !important; }',
@@ -2162,10 +2254,10 @@ function renderIaButtonIcon(btn, doc, active) {
     }
 }
 
-function syncIaTooltipLabel(doc, active) {
+function syncIaTooltipLabel(doc) {
     const tip = doc?.getElementById?.(IA_TOOLTIP_ID);
     if (!tip) return;
-    const label = active ? 'Desactivar subtítulos IA' : 'Subtítulos IA';
+    const label = 'Subtítulos IA';
     const labelEl = tip.querySelector?.('.supratube-ia-tooltip-label') || tip.children?.[0];
     if (labelEl && labelEl.textContent !== label) {
         labelEl.textContent = label;
@@ -2237,7 +2329,7 @@ function ensureIaKeyboardShortcut(doc, win) {
 
 function applyIaButtonState(btn, doc, active) {
     if (!btn) return;
-    const label = active ? 'Desactivar subtítulos IA' : 'Subtítulos IA';
+    const label = 'Subtítulos IA';
     const tooltip = `${label} (${IA_SHORTCUT_KEY})`;
     btn.setAttribute?.('data-active', active ? '1' : '0');
     btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
@@ -2247,7 +2339,7 @@ function applyIaButtonState(btn, doc, active) {
     btn.setAttribute?.('data-title-no-tooltip', label);
     btn.setAttribute?.('aria-keyshortcuts', IA_SHORTCUT_KEY);
     renderIaButtonIcon(btn, doc, active);
-    syncIaTooltipLabel(doc, active);
+    syncIaTooltipLabel(doc);
 }
 
 /** Sync active state of all injected SupraTube IA caption buttons with current Whisper session. */
@@ -2384,7 +2476,7 @@ export function ensureAiSubtitleButton({
         for (const evName of ['pointerenter', 'mouseenter', 'focus']) {
             btn.addEventListener?.(evName, showTip);
         }
-        for (const evName of ['pointerleave', 'mouseleave', 'blur']) {
+        for (const evName of ['pointerleave', 'mouseleave', 'blur', 'click']) {
             btn.addEventListener?.(evName, hideTip);
         }
     }
@@ -2916,6 +3008,11 @@ export function clearFallbackCaptions(doc = typeof document !== 'undefined' ? do
     const existing = doc?.getElementById?.(FALLBACK_BOX_ID);
     if (existing) {
         try { existing.remove(); } catch {}
+    }
+    const tip = doc?.getElementById?.(IA_TOOLTIP_ID);
+    if (tip) {
+        tip.setAttribute?.('data-visible', '0');
+        if (tip.style) tip.style.display = 'none';
     }
     syncAiSubtitleButtonState(doc, win);
 }
@@ -9416,15 +9513,14 @@ export const __supratubeTdExports = (() => {
                     continue;
                 }
                 const existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
-                const existingIa = match.listEl.querySelector?.(`[${TD_IA_ITEM_ATTR}="1"]`);
+                const staleIa = match.listEl.querySelectorAll?.(`[${TD_IA_ITEM_ATTR}="1"]`) || [];
+                for (let k = 0; k < staleIa.length; k++) {
+                    try { staleIa[k].remove(); } catch {}
+                }
                 const existingIaDl = match.listEl.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
                 const curVid = getVideoId(win?.location?.href || '');
-                const iaActive = checkAiActive(curVid);
                 const busyText = iaDownloadBusyVid && curVid && iaDownloadBusyVid === curVid ? iaDownloadStatus : '';
-                if (existingTd && existingIa && existingIaDl) {
-                    const iconWrap = existingIa.querySelector?.('.supratube-td-icon');
-                    const sublabel = existingIa.querySelector?.('.supratube-td-sublabel');
-                    tdUpdateIaMenuItemState(doc, existingIa, iconWrap, sublabel, iaActive);
+                if (existingTd && existingIaDl) {
                     const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
                     if (busyText) {
                         existingIaDl.setAttribute('data-busy', '1');
@@ -9459,19 +9555,6 @@ export const __supratubeTdExports = (() => {
                     insertItem(tdCreateMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
                         handleActivate(btn, labelEl, dd);
                     }));
-                }
-                if (!existingIa) {
-                    insertItem(tdCreateIaMenuItem(
-                        doc,
-                        match.kind,
-                        Math.round(sibH),
-                        sibColor,
-                        isDark,
-                        iaActive,
-                        (btn, iconWrap, sublabelEl) => {
-                            handleIaActivate(btn, iconWrap, sublabelEl, dd);
-                        }
-                    ));
                 }
                 if (!existingIaDl) {
                     insertItem(tdCreateIaDownloadMenuItem(

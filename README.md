@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.23-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.24-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -24,7 +24,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 | 3 | Calidad en 1080p | Fija la imagen en 1080p (o 1080p Premium si tu cuenta lo incluye) sin abrir ventanas de pago. |
 | 4 | Audio en tu idioma | Elige tu pista de audio en videos con varios doblajes y respeta si luego cambias de idioma. |
 | 5 | Subtítulos por país | Detecta tu idioma según tu país y activa subtítulos en videos extranjeros, en Watch y en Shorts. |
-| 6 | Subtítulos IA locales | Incluye 3 modelos locales de voz a texto que descargan fragmentos de fondo y crean subtítulos claros. |
+| 6 | Subtítulos IA locales | Incluye 8 modelos locales de voz a texto que descargan fragmentos de fondo y crean subtítulos claros. |
 | 7 | Atajos del chat IA | Agrega dos botones verdes (*Resume de verdad* y *Versión corregida*) en el panel de chat de YouTube. |
 | 8 | Descarga en `.txt` | Permite bajar en `.txt` la transcripción oficial o la generada por IA desde el menú de tres puntos. |
 | 9 | Actualización rápida | Prende o apaga cada función en la extensión y descarga nuevas versiones desde GitHub en un clic. |
@@ -57,7 +57,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 
 | Componente | Herramienta o servicio | Licencia / uso |
 | :--- | :--- | :--- |
-| Voz a texto local | [Whisper Large-v3-Turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo), [Whisper Medium](https://huggingface.co/onnx-community/whisper-medium-ONNX), [Whisper Small](https://huggingface.co/onnx-community/whisper-small) y [NVIDIA Parakeet-TDT v3](https://huggingface.co/ysdede/parakeet-tdt-0.6b-v3-onnx) | Apache-2.0 / MIT |
+| Voz a texto local | [Whisper Large-v3-Turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo), [Whisper Large-v3](https://huggingface.co/onnx-community/whisper-large-v3-ONNX), [Whisper Medium](https://huggingface.co/onnx-community/whisper-medium-ONNX), [Whisper Large-v2](https://huggingface.co/onnx-community/whisper-large-v2-ONNX), [Whisper Small](https://huggingface.co/onnx-community/whisper-small), [Whisper Base](https://huggingface.co/onnx-community/whisper-base), [Whisper Tiny](https://huggingface.co/onnx-community/whisper-tiny) y [NVIDIA Parakeet-TDT v3](https://huggingface.co/ysdede/parakeet-tdt-0.6b-v3-onnx) | Apache-2.0 / MIT |
 | Detección de voz y ejecución WASM | [Silero VAD v5](https://github.com/snakers4/silero-vad), [ONNX Runtime Web](https://github.com/microsoft/onnxruntime), [Transformers.js](https://github.com/huggingface/transformers.js) | MIT / Apache-2.0 |
 | Ícono y servicios públicos | [Heroicons](https://heroicons.com); `ipapi.co`, `freeipapi.com`, `ipwho.is`, `api.country.is`, Google Translate y MyMemory | MIT / APIs públicas |
 

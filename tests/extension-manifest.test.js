@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.23' }),
+                getManifest: () => ({ version: '1.0.24' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -108,7 +108,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.23',
+            extVersion: '1.0.24',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -118,7 +118,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.23' }),
+                getManifest: () => ({ version: '1.0.24' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -193,7 +193,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.23' }),
+                getManifest: () => ({ version: '1.0.24' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -370,7 +370,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.23'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.24'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -399,13 +399,21 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.doesNotMatch(popupHtml, /Maximus Motor/i);
     assert.match(popupHtml, /Gemini 4 Hydrogen Extra/);
     assert.match(popupHtml, /<select[^>]*data-setting="asrEngine"[^>]*>/);
-    assert.match(popupHtml, /<option value="turbo">[^<]*\(\d,\d{2}\/10\)<\/option>/);
-    assert.match(popupHtml, /<option value="medium">[^<]*\(\d,\d{2}\/10\)<\/option>/);
-    assert.match(popupHtml, /<option value="small">[^<]*\(\d,\d{2}\/10\)<\/option>/);
+    const engineSelectMatch = popupHtml.match(/<select[^>]*data-setting="asrEngine"[^>]*>([\s\S]*?)<\/select>/);
+    assert.ok(engineSelectMatch);
+    const engineOptions = [...engineSelectMatch[1].matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)];
+    assert.ok(engineOptions.length >= 7, 'asrEngine combolist must offer at least 7 transcription models');
+    assert.equal(engineOptions.length, 8);
+    assert.deepEqual(
+        engineOptions.map(m => m[1]),
+        ['turbo', 'large-v3', 'medium', 'large-v2', 'small', 'base', 'tiny', 'parakeet']
+    );
+    for (const [, , optText] of engineOptions) {
+        assert.match(optText, /\(\d,\d{2}\/10\)$/);
+    }
     assert.doesNotMatch(popupHtml, /\(10\/10\)/);
     assert.doesNotMatch(popupHtml, /sherpa/i);
     assert.doesNotMatch(popupHtml, /<option value="whisper">/);
-    assert.doesNotMatch(popupHtml, /<option value="parakeet">/);
     assert.match(popupHtml, /<select[^>]*data-setting="aiAudioLang"[^>]*>/);
     const langSelectMatch = popupHtml.match(/<select[^>]*data-setting="aiAudioLang"[^>]*>([\s\S]*?)<\/select>/);
     assert.ok(langSelectMatch);
@@ -432,8 +440,13 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /La transcripción en japonés contra la transcripción IA/);
     assert.match(popupJs, /MODEL_BENCH_SCORES/);
     assert.match(popupJs, /turbo:/);
+    assert.match(popupJs, /'large-v3':/);
     assert.match(popupJs, /medium:/);
+    assert.match(popupJs, /'large-v2':/);
     assert.match(popupJs, /small:/);
+    assert.match(popupJs, /base:/);
+    assert.match(popupJs, /tiny:/);
+    assert.match(popupJs, /parakeet:/);
     assert.equal(fs.existsSync(path.resolve('vendor/silero_vad.onnx')), true);
     assert.ok(manifest.host_permissions.includes('https://api.mymemory.translated.net/*'));
 
@@ -497,7 +510,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.23' }),
+                getManifest: () => ({ version: '1.0.24' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -540,7 +553,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.23');
+    assert.equal(statusRes?.swVersion, '1.0.24');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {
@@ -615,7 +628,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.23' }),
+                getManifest: () => ({ version: '1.0.24' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
