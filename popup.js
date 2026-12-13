@@ -4,7 +4,24 @@ import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.28';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.29';
+let langIconUid = 0;
+
+// Bandera estilo FatCow (rectángulo satinado con borde sutil) y planeta Tierra SVG (sin emoji).
+const LANG_ICON_SVGS = Object.freeze({
+    auto: '<svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><defs><radialGradient id="st-e-__UID__" cx="35%" cy="30%" r="70%"><stop offset="0%" stop-color="#67e8f9"/><stop offset="45%" stop-color="#2563eb"/><stop offset="100%" stop-color="#172554"/></radialGradient><clipPath id="st-ec-__UID__"><circle cx="9" cy="9" r="7.4"/></clipPath></defs><circle cx="9" cy="9" r="7.4" fill="url(#st-e-__UID__)"/><g clip-path="url(#st-ec-__UID__)"><path d="M2.2 6.2c1.4-.9 2.9-.5 3.6.7.6 1-.3 2.1.4 3.1.5.7 1.4 1.1 1.2 2.4-.2 1.2-1 2.2-2 2.9l-3.6-2.4z" fill="#22c55e"/><path d="M5.1 6.7c.7-.3 1.2.2 1.1.9-.1.5-.7.8-1 .4-.4-.4-.5-1-.1-1.3z" fill="#4ade80"/><path d="M10.1 4.1c1.6-.6 3.7.2 4.6 1.7.7 1.1.3 2.5-.8 3-1 .5-1.5 1.3-1.4 2.4.1.9-.6 1.8-1.4 1.8-.9 0-1.4-.9-1.3-2 .1-1-.8-1.4-1.1-2.3-.3-.9.3-2.1 1-2.9.4-.6-.1-1.4.4-1.7z" fill="#22c55e"/><path d="M11.1 5.1c1-.2 2 .3 2.2 1 .2.6-.5 1-1.2.9-.7-.1-1.4-.4-1.6-1-.1-.4.2-.8.6-.9z" fill="#4ade80"/><ellipse cx="9" cy="9" rx="7.2" ry="2.7" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="0.6"/><ellipse cx="9" cy="9" rx="3.4" ry="7.3" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.6"/><ellipse cx="6.6" cy="5.2" rx="3.1" ry="1.6" transform="rotate(-25 6.6 5.2)" fill="rgba(255,255,255,0.28)"/></g><circle cx="9" cy="9" r="7.4" fill="none" stroke="rgba(15,23,42,0.45)" stroke-width="0.8"/></svg>',
+    es: '<svg viewBox="0 0 18 12" width="18" height="12" aria-hidden="true"><defs><clipPath id="st-c-__UID__"><rect width="18" height="12" rx="1.6"/></clipPath></defs><g clip-path="url(#st-c-__UID__)"><rect width="18" height="12" fill="#c60b1e"/><rect y="3" width="18" height="6" fill="#ffc400"/><rect x="4" y="4.2" width="2.2" height="3.2" rx="0.4" fill="#ad1519"/><rect x="4.5" y="4.8" width="1.2" height="1.8" fill="#ffc400"/><rect x="4.2" y="3.6" width="1.8" height="0.7" fill="#d97706"/><rect width="18" height="5.5" fill="rgba(255,255,255,0.2)"/></g><rect x="0.4" y="0.4" width="17.2" height="11.2" rx="1.4" fill="none" stroke="rgba(0,0,0,0.34)" stroke-width="0.8"/></svg>',
+    en: '<svg viewBox="0 0 18 12" width="18" height="12" aria-hidden="true"><defs><clipPath id="st-c-__UID__"><rect width="18" height="12" rx="1.6"/></clipPath></defs><g clip-path="url(#st-c-__UID__)"><rect width="18" height="12" fill="#012169"/><path d="M0 0L18 12M18 0L0 12" stroke="#ffffff" stroke-width="2.3"/><path d="M0 0L18 12M18 0L0 12" stroke="#c8102e" stroke-width="1.1"/><path d="M9 0V12M0 6H18" stroke="#ffffff" stroke-width="3.6"/><path d="M9 0V12M0 6H18" stroke="#c8102e" stroke-width="2.1"/><rect width="18" height="5.5" fill="rgba(255,255,255,0.18)"/></g><rect x="0.4" y="0.4" width="17.2" height="11.2" rx="1.4" fill="none" stroke="rgba(0,0,0,0.34)" stroke-width="0.8"/></svg>',
+    ru: '<svg viewBox="0 0 18 12" width="18" height="12" aria-hidden="true"><defs><clipPath id="st-c-__UID__"><rect width="18" height="12" rx="1.6"/></clipPath></defs><g clip-path="url(#st-c-__UID__)"><rect width="18" height="4" fill="#ffffff"/><rect y="4" width="18" height="4" fill="#0039a6"/><rect y="8" width="18" height="4" fill="#d52b1e"/><rect width="18" height="5.5" fill="rgba(255,255,255,0.18)"/></g><rect x="0.4" y="0.4" width="17.2" height="11.2" rx="1.4" fill="none" stroke="rgba(0,0,0,0.34)" stroke-width="0.8"/></svg>',
+    zh: '<svg viewBox="0 0 18 12" width="18" height="12" aria-hidden="true"><defs><clipPath id="st-c-__UID__"><rect width="18" height="12" rx="1.6"/></clipPath></defs><g clip-path="url(#st-c-__UID__)"><rect width="18" height="12" fill="#de2910"/><polygon points="3.6,1.8 4.15,3.5 5.9,3.5 4.5,4.5 5.05,6.2 3.6,5.15 2.15,6.2 2.7,4.5 1.3,3.5 3.05,3.5" fill="#ffde00"/><circle cx="7" cy="2" r="0.65" fill="#ffde00"/><circle cx="8.1" cy="3.3" r="0.65" fill="#ffde00"/><circle cx="8.1" cy="5.1" r="0.65" fill="#ffde00"/><circle cx="6.9" cy="6.4" r="0.65" fill="#ffde00"/><rect width="18" height="5.5" fill="rgba(255,255,255,0.18)"/></g><rect x="0.4" y="0.4" width="17.2" height="11.2" rx="1.4" fill="none" stroke="rgba(0,0,0,0.34)" stroke-width="0.8"/></svg>',
+    ja: '<svg viewBox="0 0 18 12" width="18" height="12" aria-hidden="true"><defs><clipPath id="st-c-__UID__"><rect width="18" height="12" rx="1.6"/></clipPath></defs><g clip-path="url(#st-c-__UID__)"><rect width="18" height="12" fill="#ffffff"/><circle cx="9" cy="6" r="3.4" fill="#bc002d"/><rect width="18" height="5.5" fill="rgba(255,255,255,0.2)"/></g><rect x="0.4" y="0.4" width="17.2" height="11.2" rx="1.4" fill="none" stroke="rgba(0,0,0,0.34)" stroke-width="0.8"/></svg>'
+});
+
+function setLangIconHtml(el, langCode) {
+    if (!el) return;
+    const raw = LANG_ICON_SVGS[langCode] || LANG_ICON_SVGS.auto;
+    el.innerHTML = raw.replace(/__UID__/g, String(++langIconUid));
+}
 const MODEL_BENCH_SCORES = Object.freeze({
     turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
     'large-v3': Object.freeze({ nota: '5,91/10', es: '76,2%', en: '81,6%', ru: '72,4%', zh: '42,3%', ja: '21,4%' }),
@@ -78,10 +95,125 @@ if (btnTema) {
     });
 }
 
+const langPickerControllers = [];
+
+function closeAllLangPickers(except = null) {
+    for (const ctrl of langPickerControllers) {
+        if (ctrl !== except) ctrl.close();
+    }
+}
+
+function initLangPickers() {
+    const wrappers = document.querySelectorAll('.lang-picker[data-lang-picker]');
+    for (const wrap of wrappers) {
+        const sel = wrap.querySelector('select[data-setting]');
+        if (!sel) continue;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'lang-picker-btn';
+        btn.setAttribute('aria-haspopup', 'listbox');
+        btn.setAttribute('aria-expanded', 'false');
+
+        const iconSpan = document.createElement('span');
+        iconSpan.className = 'lang-picker-icon';
+        const labelSpan = document.createElement('span');
+        labelSpan.className = 'lang-picker-label';
+        const chev = document.createElement('span');
+        chev.className = 'lang-picker-chevron';
+        chev.innerHTML = '<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>';
+
+        btn.append(iconSpan, labelSpan, chev);
+
+        const menu = document.createElement('div');
+        menu.className = 'lang-picker-menu';
+        menu.setAttribute('role', 'listbox');
+
+        const optionButtons = [];
+        for (const opt of Array.from(sel.options)) {
+            const optBtn = document.createElement('button');
+            optBtn.type = 'button';
+            optBtn.className = 'lang-picker-opt';
+            optBtn.setAttribute('role', 'option');
+            optBtn.dataset.value = opt.value;
+
+            const oIcon = document.createElement('span');
+            oIcon.className = 'lang-picker-icon';
+            setLangIconHtml(oIcon, opt.value);
+
+            const oText = document.createElement('span');
+            oText.textContent = opt.textContent;
+
+            optBtn.append(oIcon, oText);
+            optBtn.addEventListener('click', () => {
+                if (sel.disabled) return;
+                sel.value = opt.value;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+                ctrl.close();
+                btn.focus();
+            });
+            menu.appendChild(optBtn);
+            optionButtons.push(optBtn);
+        }
+
+        const ctrl = {
+            sync() {
+                const selectedOpt = sel.selectedOptions?.[0] || sel.options[0];
+                const val = selectedOpt?.value || 'auto';
+                setLangIconHtml(iconSpan, val);
+                labelSpan.textContent = selectedOpt?.textContent || 'Automático';
+                btn.disabled = Boolean(sel.disabled);
+                for (const ob of optionButtons) {
+                    const active = ob.dataset.value === val;
+                    ob.classList.toggle('selected', active);
+                    ob.setAttribute('aria-selected', String(active));
+                }
+            },
+            close() {
+                menu.classList.remove('open', 'open-up');
+                btn.setAttribute('aria-expanded', 'false');
+            }
+        };
+
+        btn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            if (sel.disabled) return;
+            const willOpen = !menu.classList.contains('open');
+            closeAllLangPickers(ctrl);
+            if (!willOpen) {
+                ctrl.close();
+                return;
+            }
+            const rect = btn.getBoundingClientRect();
+            menu.classList.toggle('open-up', rect.bottom + 210 > window.innerHeight);
+            menu.classList.add('open');
+            btn.setAttribute('aria-expanded', 'true');
+        });
+
+        wrap.append(btn, menu);
+        ctrl.sync();
+        langPickerControllers.push(ctrl);
+    }
+
+    document.addEventListener('click', ev => {
+        if (!ev.target?.closest?.('.lang-picker')) {
+            closeAllLangPickers();
+        }
+    });
+    document.addEventListener('keydown', ev => {
+        if (ev.key === 'Escape') closeAllLangPickers();
+    });
+}
+
+function syncLangPickers() {
+    for (const ctrl of langPickerControllers) ctrl.sync();
+}
+
 function syncTranslateControls(enabled) {
     const isOn = Boolean(enabled);
     if (aiTranslateLangSel) aiTranslateLangSel.disabled = !isOn;
     if (filaTraduccionEl) filaTraduccionEl.classList.toggle('disabled', !isOn);
+    syncLangPickers();
 }
 
 let extensionIdActual = '';
@@ -127,8 +259,10 @@ function aplicarTogglesDOM(settings) {
     const asrSelect = selects.find(s => s.dataset.setting === 'asrEngine');
     actualizarTarjetaPruebas(asrSelect?.value || merged.asrEngine);
     syncTranslateControls(Boolean(merged.aiTranslate));
+    syncLangPickers();
 }
 
+initLangPickers();
 actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);
 syncTranslateControls(Boolean(DEFAULT_SETTINGS.aiTranslate));
 
@@ -143,6 +277,7 @@ for (const el of [...checkboxes, ...selects]) {
         const next = leerTogglesDOM();
         actualizarTarjetaPruebas(next.asrEngine);
         syncTranslateControls(Boolean(next.aiTranslate));
+        syncLangPickers();
         chrome.storage.local.set({ [SETTINGS_KEY]: next });
     });
 }
