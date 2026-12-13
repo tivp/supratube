@@ -4,7 +4,7 @@ import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.27';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.28';
 const MODEL_BENCH_SCORES = Object.freeze({
     turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
     'large-v3': Object.freeze({ nota: '5,91/10', es: '76,2%', en: '81,6%', ru: '72,4%', zh: '42,3%', ja: '21,4%' }),

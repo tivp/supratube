@@ -50,7 +50,7 @@
             border-radius: 7px;
             border: 1px solid #3a3f46;
             background: #2a2d30;
-            color: #fbbf24;
+            color: #f3f4f6;
             display: inline-flex;
             align-items: center;
             justify-content: center;
@@ -61,6 +61,7 @@
         .btn-tema:hover {
             background: #33373c;
             border-color: #4d535c;
+            color: #fbbf24;
         }
         .btn-tema:focus {
             outline: none;
@@ -308,8 +309,9 @@
             color: #334155;
         }
         body.tema-dia .btn-tema:hover {
-            background: #e2e8f0;
-            border-color: #94a3b8;
+            background: #232527;
+            border-color: #181a1c;
+            color: #f8fafc;
         }
         body.tema-dia .toggle-row {
             background: #f8fafc;
@@ -386,7 +388,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.27 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.28 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -479,11 +481,11 @@
                 <input type="checkbox" data-setting="aiSummary" checked>
             </label>
             <label class="toggle-row">
-                <span>Descargar transcripción (menú 3 puntos)</span>
+                <span>Descargar subtítulos IA (menú 3 puntos)</span>
                 <input type="checkbox" data-setting="transcriptDownload" checked>
             </label>
             <label class="toggle-row">
-                <span>Descargar miniatura HD (menú 3 puntos)</span>
+                <span>Ver miniatura HD (menú 3 puntos)</span>
                 <input type="checkbox" data-setting="thumbnailDownload" checked>
             </label>
         </div>
@@ -501,7 +503,7 @@
                 Activar permiso UserScripts en Chrome
             </button>
             <a class="repo-link" href="https://github.com/tivp/supratube" target="_blank" rel="noopener noreferrer">
-                github.com/tivp/supratube · Scripts citados y fuentes
+                github.com/tivp/supratube
             </a>
             <div class="pie-creditos">
                 Asistido por Gemini 4 Hydrogen Extra en Antigravity (15/11/2026) · Respetamos toda queja.
