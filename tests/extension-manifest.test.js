@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.34' }),
+                getManifest: () => ({ version: '1.0.35' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -114,7 +114,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.34',
+            extVersion: '1.0.35',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -124,7 +124,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.34' }),
+                getManifest: () => ({ version: '1.0.35' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -199,7 +199,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.34' }),
+                getManifest: () => ({ version: '1.0.35' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -376,7 +376,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.34'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.35'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -403,7 +403,7 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /<title>SupraTube<\/title>/);
     assert.match(popupHtml, /<div class="titulo">SupraTube<\/div>/);
     assert.doesNotMatch(popupHtml, /Maximus Motor/i);
-    assert.match(popupHtml, /Gemini 4 Hydrogen Extra/);
+    assert.doesNotMatch(popupHtml, /pie-creditos|Asistido por Gemini/i);
     assert.match(popupHtml, /data-engine-picker="asrEngine"/);
     assert.match(popupHtml, /<select[^>]*data-setting="asrEngine"[^>]*>/);
     const engineSelectMatch = popupHtml.match(/<select[^>]*data-setting="asrEngine"[^>]*>([\s\S]*?)<\/select>/);
@@ -586,7 +586,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.34' }),
+                getManifest: () => ({ version: '1.0.35' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -629,7 +629,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.34');
+    assert.equal(statusRes?.swVersion, '1.0.35');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {
@@ -704,7 +704,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.34' }),
+                getManifest: () => ({ version: '1.0.35' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },

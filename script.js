@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.34',
+    version: '1.0.35',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -54,8 +54,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Opción Automático en Motor IA según tu idioma natal',
-    'Corona SVG en el modelo con mejor nota para tu idioma'
+    'Se quitó el pie de créditos del popup',
+    'Interfaz inferior más limpia'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
