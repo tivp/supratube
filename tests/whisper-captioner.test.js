@@ -530,3 +530,28 @@ test('v1.0.19 acoustic onset backtracking, spokenTokenWeight, pause-skipping ali
     assert.ok(longSegs.length >= 2);
     assert.ok(longSegs[1].words?.length > 0 && longSegs[1].words[0].s >= longSegs[0].endSec - 0.05);
 });
+
+test('v1.0.20 punctuation no longer delays next-sentence onset and interim segmenter rolls immediately on 1 incoming word', () => {
+    // 1. Trailing sentence punctuation adds 0 extra delay weight vs non-punctuated words:
+    assert.equal(spokenTokenWeight('noviembre.'), spokenTokenWeight('noviembre'));
+
+    // 2. Even on a 2-sentence cue separated by a pause, "Primero" aligns immediately after the pause without punctuation drag:
+    const probs = new Float32Array(50).fill(0.85);
+    for (let f = 24; f < 30; f++) probs[f] = 0.03; // pause frames 24..29 (~0.77s..0.96s), leaving 24 active frames for 'noviembre' & 20 for 'Primero'
+    const aligned = alignWordsToVoiceDensity('noviembre. Primero', probs, {
+        frameSize: 512,
+        sampleRate: 16000,
+        segStartSec: 0,
+        voiceStartSample: 0,
+        voiceEndSample: 50 * 512
+    });
+    assert.equal(aligned.length, 2);
+    assert.ok(aligned[1].s <= 1.0, `expected 'Primero' to jump right after pause (<=1.0s), got s=${aligned[1].s}`);
+
+    // 3. createLiveTraditionalSegmenter in interim mode rolls long prevClause bottom line onto row 0 when 1 word arrives:
+    const liveSeg = createLiveTraditionalSegmenter({ maxCueChars: 76, maxLineChars: 42 });
+    const row12 = liveSeg.push('evidente, mover la fecha. El estreno se mantuvo en el 17 de noviembre. ¿Por qué?', { mode: 'final', nowMs: 1000 });
+    assert.ok(row12.includes('17 de noviembre. ¿Por qué?'));
+    const jumped = liveSeg.push('Primero', { mode: 'interim', nowMs: 1400 });
+    assert.equal(jumped, 'mantuvo en el 17 de noviembre. ¿Por qué?\nPrimero');
+});

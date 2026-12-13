@@ -510,7 +510,7 @@ export function decodeHtmlEntities(str, passes = 1) {
     return out;
 }
 
-/** Parse YouTube json3 timedtext payload into sorted second-based cue objects. */
+/** Parse YouTube json3 timedtext payload into sorted second-based cue objects, preserving word offsets when present. */
 export function parseJson3Cues(dataOrText) {
     let data = dataOrText;
     if (typeof dataOrText === 'string') {
@@ -527,11 +527,46 @@ export function parseJson3Cues(dataOrText) {
     for (let i = 0; i < data.events.length; i++) {
         const ev = data.events[i];
         if (!Array.isArray(ev?.segs) || !ev.segs.length) continue;
-        const text = ev.segs.map(s => s?.utf8 || '').join('').replace(/\s+/g, ' ').trim();
+        const text = ev.segs.map(s => s?.utf8 || '').join('').replace(/\u200b/g, '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
-        const start = (Number(ev.tStartMs) || 0) / 1000;
+        const tStartMs = Number(ev.tStartMs) || 0;
+        const start = tStartMs / 1000;
         const dur = (Number(ev.dDurationMs) || 0) / 1000;
-        out.push({ start, end: dur > 0 ? start + dur : start + 4, text });
+        const end = dur > 0 ? start + dur : start + 4;
+        const prev = out.length ? out[out.length - 1] : null;
+        if (prev && Math.abs(prev.start - start) < 0.05 && prev.text === text) {
+            continue;
+        }
+        if (prev && start > prev.start + 0.04 && prev.end > start) {
+            prev.end = start;
+        }
+
+        const hasOffsets = ev.segs.some(s => (Number(s?.tOffsetMs) || 0) > 0);
+        let words = null;
+        if (hasOffsets) {
+            words = [];
+            for (let k = 0; k < ev.segs.length; k++) {
+                const seg = ev.segs[k];
+                const segToks = String(seg?.utf8 || '').replace(/\u200b/g, '').trim().split(/\s+/).filter(Boolean);
+                if (!segToks.length) continue;
+                const baseSec = (tStartMs + (Number(seg?.tOffsetMs) || 0)) / 1000;
+                for (let wIdx = 0; wIdx < segToks.length; wIdx++) {
+                    const wStart = +Math.max(start, baseSec + wIdx * 0.14).toFixed(3);
+                    if (words.length) {
+                        const prevW = words[words.length - 1];
+                        if (wStart > prevW.s) prevW.e = +Math.max(prevW.s + 0.04, wStart).toFixed(3);
+                    }
+                    words.push({ w: segToks[wIdx], s: wStart, e: +(wStart + 0.25).toFixed(3) });
+                }
+            }
+            if (words.length) {
+                const lastW = words[words.length - 1];
+                lastW.e = +Math.max(lastW.s + 0.04, end).toFixed(3);
+            } else {
+                words = null;
+            }
+        }
+        out.push({ start, end, text, ...(words ? { words } : {}) });
     }
     return out;
 }
@@ -1167,10 +1202,17 @@ export function createLiveTraditionalSegmenter({ maxCueChars = 76, maxLineChars 
         }
 
         const recentInterim = Boolean(prevClause) && nowMs - prevTs <= 2000;
-        const previewText = (recentInterim && prevClause.length <= 36)
-            ? `${prevClause} ${cleanRest}`
-            : cleanRest;
-        return formatTraditionalTwoLines(previewText, effMaxLine);
+        if (recentInterim && prevClause.length <= 36) {
+            return formatTraditionalTwoLines(`${prevClause} ${cleanRest}`, effMaxLine);
+        }
+        if (recentInterim && cleanRest.length <= effMaxLine) {
+            const prevLines = formatTraditionalTwoLines(prevClause, effMaxLine).split('\n');
+            const prevBottom = prevLines[prevLines.length - 1] || '';
+            if (prevBottom) {
+                return `${prevBottom}\n${cleanRest}`;
+            }
+        }
+        return formatTraditionalTwoLines(cleanRest, effMaxLine);
     };
 
     return { push, reset };
@@ -2043,6 +2085,8 @@ function ensureShortsCaptionStyle(doc) {
 
 const IA_CC_BTN_ID = 'supratube-ia-cc-btn';
 const IA_CC_STYLE_ID = 'supratube-ia-cc-style';
+const IA_TOOLTIP_ID = 'supratube-ia-tooltip';
+export const IA_SHORTCUT_KEY = 'a';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const IA_GLYPHS_PATH = 'M6.8 7.8H8.8V16.2H6.8ZM13 7.8H15L17.2 16.2H15.3L14.8 14.3H13.2L12.7 16.2H10.8ZM14 9.6L13.45 12.7H14.55Z';
 const IA_OUTLINE_BOX_PATH = 'M4.5 4H19.5A2.5 2.5 0 0 1 22 6.5V17.5A2.5 2.5 0 0 1 19.5 20H4.5A2.5 2.5 0 0 1 2 17.5V6.5A2.5 2.5 0 0 1 4.5 4Z';
@@ -2053,6 +2097,9 @@ function ensureIaButtonStyle(doc) {
         '.supratube-ia-cc-btn { display: inline-flex !important; align-items: center !important; justify-content: center !important; opacity: 0.92 !important; color: #fff !important; cursor: pointer !important; vertical-align: middle !important; }',
         '.supratube-ia-cc-btn:hover, .supratube-ia-cc-btn[data-active="1"] { opacity: 1 !important; }',
         '.supratube-ia-cc-btn .ytp-subtitles-button-icon { display: inline-flex; align-items: center; justify-content: center; }',
+        '.supratube-ia-tooltip { position: absolute !important; z-index: 2002 !important; pointer-events: none !important; display: none; align-items: center; gap: 6px; background: rgba(28, 28, 28, 0.92); color: #fff; font-family: "YouTube Noto", Roboto, Arial, Helvetica, sans-serif; font-size: 12.5px; font-weight: 500; line-height: 16px; padding: 5px 9px; border-radius: 6px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); user-select: none; }',
+        '.supratube-ia-tooltip[data-visible="1"] { display: inline-flex !important; }',
+        '.supratube-ia-tooltip-key { display: inline-flex; align-items: center; justify-content: center; padding: 1px 5px; min-width: 15px; height: 16px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); color: #fff; font-size: 11px; font-weight: 600; line-height: 1; }',
         '[data-supratube-ai-subs-active="1"] .ytp-caption-window-container,',
         'html[data-supratube-ai-subs-active="1"] #shorts-player .ytp-caption-window-container,',
         'html[data-supratube-ai-subs-active="1"] #movie_player .ytp-caption-window-container { display: none !important; visibility: hidden !important; opacity: 0 !important; }',
@@ -2111,16 +2158,92 @@ function renderIaButtonIcon(btn, doc, active) {
     }
 }
 
+function syncIaTooltipLabel(doc, active) {
+    const tip = doc?.getElementById?.(IA_TOOLTIP_ID);
+    if (!tip) return;
+    const label = active ? 'Desactivar subtítulos IA' : 'Subtítulos IA';
+    const labelEl = tip.querySelector?.('.supratube-ia-tooltip-label') || tip.children?.[0];
+    if (labelEl && labelEl.textContent !== label) {
+        labelEl.textContent = label;
+    }
+}
+
+function ensureIaTooltip(player, doc) {
+    if (!player || !doc?.createElement) return null;
+    let tip = player.querySelector?.(`#${IA_TOOLTIP_ID}`) || doc.getElementById?.(IA_TOOLTIP_ID) || null;
+    if (!tip) {
+        tip = doc.createElement('div');
+        tip.id = IA_TOOLTIP_ID;
+        tip.className = 'supratube-ia-tooltip';
+        tip.setAttribute?.('data-visible', '0');
+        tip.setAttribute?.('role', 'tooltip');
+        if (tip.style) tip.style.display = 'none';
+        const labelSpan = doc.createElement('span');
+        labelSpan.className = 'supratube-ia-tooltip-label';
+        labelSpan.textContent = 'Subtítulos IA';
+        const keySpan = doc.createElement('span');
+        keySpan.className = 'supratube-ia-tooltip-key';
+        keySpan.textContent = IA_SHORTCUT_KEY.toUpperCase();
+        tip.appendChild?.(labelSpan);
+        tip.appendChild?.(keySpan);
+        player.appendChild?.(tip);
+    } else if (tip.parentElement && tip.parentElement !== player) {
+        player.appendChild?.(tip);
+    }
+    return tip;
+}
+
+function isEditableShortcutTarget(el) {
+    let cur = el;
+    for (let depth = 0; cur && depth < 5; depth++) {
+        const tag = String(cur.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (cur.isContentEditable || cur.getAttribute?.('contenteditable') === 'true') return true;
+        if (typeof cur.closest === 'function' && cur.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')) {
+            return true;
+        }
+        cur = cur.parentElement || null;
+    }
+    return false;
+}
+
+function ensureIaKeyboardShortcut(doc, win) {
+    if (!win || typeof win.addEventListener !== 'function' || win.__supratubeIaKeyBound) return;
+    win.__supratubeIaKeyBound = true;
+    win.addEventListener('keydown', ev => {
+        if (!ev || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || ev.repeat) return;
+        if (String(ev.key || '').toLowerCase() !== IA_SHORTCUT_KEY) return;
+        const pathTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : null;
+        if (isEditableShortcutTarget(pathTarget || ev.target) || isEditableShortcutTarget(doc?.activeElement)) return;
+        const curCtrl = getFallbackCtrl(win);
+        if (typeof curCtrl.onIaToggle !== 'function') return;
+        const hasSurface = Boolean(
+            doc?.getElementById?.(IA_CC_BTN_ID) ||
+            curCtrl.activeVid ||
+            curCtrl.bgPreVid ||
+            isShortsUrl(win?.location?.pathname || '') ||
+            /^\/watch\b/.test(win?.location?.pathname || '')
+        );
+        if (!hasSurface) return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        curCtrl.onIaToggle(win, doc);
+    }, true);
+}
+
 function applyIaButtonState(btn, doc, active) {
     if (!btn) return;
     const label = active ? 'Desactivar subtítulos IA' : 'Subtítulos IA';
+    const tooltip = `${label} (${IA_SHORTCUT_KEY})`;
     btn.setAttribute?.('data-active', active ? '1' : '0');
     btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
-    btn.setAttribute?.('aria-label', label);
-    btn.setAttribute?.('title', label);
-    btn.setAttribute?.('data-tooltip-title', label);
+    btn.setAttribute?.('aria-label', tooltip);
+    btn.removeAttribute?.('title');
+    btn.setAttribute?.('data-tooltip-title', tooltip);
     btn.setAttribute?.('data-title-no-tooltip', label);
+    btn.setAttribute?.('aria-keyshortcuts', IA_SHORTCUT_KEY);
     renderIaButtonIcon(btn, doc, active);
+    syncIaTooltipLabel(doc, active);
 }
 
 /** Sync active state of all injected SupraTube IA caption buttons with current Whisper session. */
@@ -2150,11 +2273,15 @@ export function syncAiSubtitleButtonState(
     }
 }
 
-/** Remove all SupraTube IA caption buttons (on teardown or disabling feature). */
+/** Remove all SupraTube IA caption buttons and hover tooltip pills (on teardown or disabling feature). */
 export function removeAiSubtitleButtons(doc = typeof document !== 'undefined' ? document : null) {
-    if (!doc?.querySelectorAll) return;
+    if (!doc) return;
+    if (typeof doc.getElementById === 'function') {
+        try { doc.getElementById(IA_TOOLTIP_ID)?.remove?.(); } catch {}
+    }
+    if (!doc.querySelectorAll) return;
     try {
-        for (const el of Array.from(doc.querySelectorAll(`.${IA_CC_BTN_ID}, #${IA_CC_BTN_ID}`))) {
+        for (const el of Array.from(doc.querySelectorAll(`.${IA_CC_BTN_ID}, #${IA_CC_BTN_ID}, #${IA_TOOLTIP_ID}`))) {
             el.remove?.();
         }
     } catch {}
@@ -2169,13 +2296,19 @@ export function ensureAiSubtitleButton({
     onToggle = null
 } = {}) {
     if (!doc || !win) return null;
-    if (!enabled || !player || player.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || '')) {
+    const ctrl = getFallbackCtrl(win);
+    if (!enabled) {
+        ctrl.onIaToggle = null;
         removeAiSubtitleButtons(doc);
         return null;
     }
-
-    const ctrl = getFallbackCtrl(win);
     if (typeof onToggle === 'function') ctrl.onIaToggle = onToggle;
+    ensureIaKeyboardShortcut(doc, win);
+
+    if (!player || player.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || '')) {
+        removeAiSubtitleButtons(doc);
+        return null;
+    }
 
     const ccBtn = findFallbackCcButton(player, doc);
     const parent = ccBtn?.parentElement;
@@ -2183,6 +2316,7 @@ export function ensureAiSubtitleButton({
     if (typeof ccBtn.closest === 'function' && !ccBtn.closest('.ytp-right-controls')) return null;
 
     ensureIaButtonStyle(doc);
+    ensureIaTooltip(player, doc);
 
     let btn = parent.querySelector?.(`#${IA_CC_BTN_ID}`) || doc.getElementById?.(IA_CC_BTN_ID) || null;
     if (!btn) {
@@ -2202,6 +2336,53 @@ export function ensureAiSubtitleButton({
             }
             curCtrl.onIaToggle?.(win, doc);
         });
+    }
+
+    if (!btn.__supratubeTooltipBound) {
+        btn.__supratubeTooltipBound = true;
+        const showTip = () => {
+            const tip = ensureIaTooltip(player, doc);
+            if (!tip) return;
+            syncIaTooltipLabel(doc, btn.getAttribute?.('data-active') === '1');
+            tip.setAttribute?.('data-visible', '1');
+            if (tip.style) {
+                tip.style.display = 'inline-flex';
+                const pRect = player.getBoundingClientRect?.();
+                const bRect = btn.getBoundingClientRect?.();
+                if (pRect && bRect && pRect.width > 0 && bRect.width > 0) {
+                    const tw = Number(tip.offsetWidth) || Number(tip.getBoundingClientRect?.()?.width) || 128;
+                    const centerLeft = (bRect.left - pRect.left) + (bRect.width / 2) - (tw / 2);
+                    const clampedLeft = Math.max(8, Math.min(pRect.width - tw - 8, Math.round(centerLeft)));
+                    const bottomPx = Math.round(Math.max(52, (pRect.bottom - bRect.top) + 10));
+                    tip.style.left = `${clampedLeft}px`;
+                    tip.style.right = 'auto';
+                    tip.style.top = 'auto';
+                    tip.style.bottom = `${bottomPx}px`;
+                } else {
+                    tip.style.left = 'auto';
+                    tip.style.right = '96px';
+                    tip.style.top = 'auto';
+                    tip.style.bottom = '58px';
+                }
+            }
+            const ytTip = player.querySelector?.('.ytp-tooltip') || doc.querySelector?.('.ytp-tooltip');
+            if (ytTip?.style) ytTip.style.opacity = '0';
+        };
+        const hideTip = () => {
+            const tip = doc.getElementById?.(IA_TOOLTIP_ID);
+            if (tip) {
+                tip.setAttribute?.('data-visible', '0');
+                if (tip.style) tip.style.display = 'none';
+            }
+            const ytTip = player.querySelector?.('.ytp-tooltip') || doc.querySelector?.('.ytp-tooltip');
+            if (ytTip?.style) ytTip.style.opacity = '';
+        };
+        for (const evName of ['pointerenter', 'mouseenter', 'focus']) {
+            btn.addEventListener?.(evName, showTip);
+        }
+        for (const evName of ['pointerleave', 'mouseleave', 'blur']) {
+            btn.addEventListener?.(evName, hideTip);
+        }
     }
 
     if (btn.parentElement !== parent || ccBtn.nextSibling !== btn) {
@@ -2857,6 +3038,19 @@ export function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars =
                 cursor = lEnd;
             }
         }
+        lines.sort((a, b) => a.start - b.start || a.end - b.end);
+        for (let m = 0; m < lines.length; m++) {
+            lines[m].index = m;
+            if (m < lines.length - 1) {
+                const nxt = lines[m + 1];
+                const nxtFirstWord = nxt.wordStarts?.length ? nxt.wordStarts[0] : nxt.start;
+                const nextOnset = Math.max(0, Math.min(nxt.start, nxtFirstWord));
+                if (nextOnset < nxt.start) nxt.start = +nextOnset.toFixed(3);
+                if (nextOnset > lines[m].start + 0.04 && lines[m].end > nextOnset) {
+                    lines[m].end = +nextOnset.toFixed(3);
+                }
+            }
+        }
         cached = { maxLineChars: limit, len: cues.length, lines };
         ROLLUP_TIMELINE_CACHE.set(cues, cached);
     }
@@ -2866,20 +3060,18 @@ export function resolveRollupCueDisplay(cues = [], timeSec = 0, { maxLineChars =
     const t = Math.max(0, (Number(timeSec) || 0) + (Number(leadSec) || 0));
     let lo = 0;
     let hi = lines.length - 1;
-    let activeIdx = -1;
+    let latestIdx = -1;
     while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        const row = lines[mid];
-        if (t < row.start) hi = mid - 1;
-        else if (t >= row.end) lo = mid + 1;
-        else {
-            activeIdx = mid;
-            break;
+        if (lines[mid].start <= t) {
+            latestIdx = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
         }
     }
-    if (activeIdx < 0 && lo > 0 && (t - lines[lo - 1].end) <= 0.95) {
-        activeIdx = lo - 1;
-    }
+    if (latestIdx < 0) return { text: '', rollKey: '' };
+    const activeIdx = t <= lines[latestIdx].end + 0.95 ? latestIdx : -1;
     if (activeIdx < 0) return { text: '', rollKey: '' };
 
     const cur = lines[activeIdx];
@@ -2982,7 +3174,7 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks }) 
             const roll = resolveRollupCueDisplay(activeList, t, {
                 maxLineChars: 40,
                 progressive: true,
-                leadSec: video?.paused ? 0 : 0.08
+                leadSec: video?.paused ? 0 : 0.16
             });
             formatted = roll.text;
             rollKey = roll.rollKey;
@@ -5613,8 +5805,29 @@ function startAiPretranscribeFallback({
                 src.coveredUntilSec = Math.max(src.coveredUntilSec, Number(srcCues[idx].end) || 0);
             }
             src.coveredUntilSec = Math.max(src.coveredUntilSec, winEnd - 10);
+            const projectProvisionalWords = (srcWords, outTxt, sSec, eSec) => {
+                if (!Array.isArray(srcWords) || !srcWords.length) return null;
+                const toks = String(outTxt || '').trim().split(/\s+/).filter(Boolean);
+                if (!toks.length) return null;
+                const wStart = Number(srcWords[0].s) || sSec;
+                const wEnd = Math.max(wStart + 0.1, Number(srcWords[srcWords.length - 1].e) || eSec);
+                const weights = toks.map(w => Math.max(2, String(w).replace(/[\p{P}\p{S}]/gu, '').length));
+                const totW = weights.reduce((a, b) => a + b, 0) || toks.length;
+                let acc = 0;
+                return toks.map((w, m) => {
+                    const ws = +(wStart + (wEnd - wStart) * (acc / totW)).toFixed(2);
+                    acc += weights[m];
+                    const we = +Math.max(ws + 0.04, wStart + (wEnd - wStart) * (acc / totW)).toFixed(2);
+                    return { w, s: ws, e: we };
+                });
+            };
             provisionalCues = srcCues
-                .map((c, idx) => (translatedMap.has(idx) ? { start: c.start, end: c.end, text: translatedMap.get(idx) } : null))
+                .map((c, idx) => {
+                    if (!translatedMap.has(idx)) return null;
+                    const txt = translatedMap.get(idx);
+                    const pWords = projectProvisionalWords(c.words, txt, c.start, c.end);
+                    return { start: c.start, end: c.end, text: txt, ...(pWords ? { words: pWords } : {}) };
+                })
                 .filter(Boolean);
             cueTimelineVer++;
             if (!isTimeCovered(Number(video?.currentTime) || 0)) {
@@ -5636,7 +5849,8 @@ function startAiPretranscribeFallback({
             provisionalCues = srcCues.map(c => ({
                 start: c.start,
                 end: c.end,
-                text: String(c.text || '').replace(/\s+/g, ' ').trim()
+                text: String(c.text || '').replace(/\s+/g, ' ').trim(),
+                ...(Array.isArray(c.words) && c.words.length ? { words: c.words } : {})
             }));
             cueTimelineVer++;
             ctrl.tickFallbackLoop?.();
@@ -6682,6 +6896,7 @@ export function bindManualCaptionListeners(
     if (typeof onManualAction === 'function') {
         doc.__supratubeOnManualCaption = onManualAction;
     }
+    ensureIaKeyboardShortcut(doc, win);
     if (doc.__supratubeCapListenerBound) return;
     doc.__supratubeCapListenerBound = true;
     const storage = getStorageSafe(explicitStorage);

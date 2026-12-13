@@ -516,10 +516,17 @@ export function createLiveTraditionalSegmenter({ maxCueChars = 76, maxLineChars 
         }
 
         const recentInterim = Boolean(prevClause) && nowMs - prevTs <= 2000;
-        const previewText = (recentInterim && prevClause.length <= 36)
-            ? `${prevClause} ${cleanRest}`
-            : cleanRest;
-        return formatTraditionalTwoLines(previewText, effMaxLine);
+        if (recentInterim && prevClause.length <= 36) {
+            return formatTraditionalTwoLines(`${prevClause} ${cleanRest}`, effMaxLine);
+        }
+        if (recentInterim && cleanRest.length <= effMaxLine) {
+            const prevLines = formatTraditionalTwoLines(prevClause, effMaxLine).split('\n');
+            const prevBottom = prevLines[prevLines.length - 1] || '';
+            if (prevBottom) {
+                return `${prevBottom}\n${cleanRest}`;
+            }
+        }
+        return formatTraditionalTwoLines(cleanRest, effMaxLine);
     };
 
     return { push, reset };
@@ -1044,7 +1051,7 @@ export function extractSpeechSpansFromProbs(
         preRollSec = 0.32,
         postRollSec = 0.34,
         mergeGapSec = 0.14,
-        maxSpanSec = 6.2
+        maxSpanSec = 4.8
     } = {}
 ) {
     const totalSamples = pcm?.length ?? (probs?.length || 0) * frameSize;
@@ -1160,7 +1167,7 @@ export function extractSpeechSpansFromProbs(
     return out;
 }
 
-/** Estimate spoken duration weight of a token, accounting for multi-syllable numbers/currency and punctuation pauses. */
+/** Estimate spoken duration weight of a token, accounting for multi-syllable numbers/currency without delaying trailing-punctuation boundaries. */
 export function spokenTokenWeight(rawWord = '') {
     const raw = String(rawWord || '').trim();
     if (!raw) return 2;
@@ -1172,8 +1179,6 @@ export function spokenTokenWeight(rawWord = '') {
         const nonZeroDigits = raw.replace(/[^1-9]/g, '').length;
         w += nonZeroDigits * 2.2;
     }
-    if (/[.!?…]["')\]»]*$/u.test(raw)) w += 1.4;
-    else if (/[,;:]$/u.test(raw)) w += 0.7;
     return w;
 }
 

@@ -20,6 +20,7 @@ import {
     encodeBase64Bytes,
     ensureAiSubtitleButton,
     removeAiSubtitleButtons,
+    IA_SHORTCUT_KEY,
     startManualAiCaptions,
     startBackgroundAiPretranscribe,
     stopBackgroundAiPretranscribe,
@@ -3978,4 +3979,243 @@ test('v1.0.19 eliminates AI/provisional flip-flops, stabilizes timestamp rollKey
     }
     assert.equal(clientWidthReads, readsAfterTick, 'timeupdate fast path must skip repeated player.clientWidth reflows within 500ms');
     clearFallbackCaptions(doc, win);
+});
+
+test('v1.0.20 shows YouTube-style [IA] hover tooltip with A key badge, toggles via keyboard shortcut A, and jumps carousel immediately on first word of next line', () => {
+    assert.equal(IA_SHORTCUT_KEY, 'a');
+
+    // 1. Hover tooltip pill + keyboard shortcut 'A' (ignoring inputs/modifiers) without altering ccBtn parentElement child count:
+    const elements = new Map();
+    const docListeners = {};
+    const winListeners = {};
+    const makeNode = tag => {
+        const listeners = {};
+        const attrs = {};
+        return {
+            tagName: String(tag).toUpperCase(),
+            id: '',
+            className: '',
+            textContent: '',
+            style: {},
+            children: [],
+            parentElement: null,
+            setAttribute(k, v) { attrs[k] = String(v); },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+            hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+            removeAttribute(k) { delete attrs[k]; },
+            appendChild(c) {
+                c.parentElement = this;
+                this.children.push(c);
+                if (c.id) elements.set(c.id, c);
+                return c;
+            },
+            insertBefore(c, ref) {
+                c.parentElement = this;
+                const idx = ref ? this.children.indexOf(ref) : -1;
+                if (idx >= 0) this.children.splice(idx, 0, c);
+                else this.children.push(c);
+                if (c.id) elements.set(c.id, c);
+                return c;
+            },
+            replaceChildren() { this.children = []; },
+            remove() {
+                if (this.parentElement) {
+                    this.parentElement.children = this.parentElement.children.filter(x => x !== this);
+                }
+                if (this.id) elements.delete(this.id);
+            },
+            querySelector(sel) {
+                if (sel.startsWith('.')) {
+                    const cls = sel.slice(1);
+                    for (const ch of this.children) {
+                        if (String(ch.className || '').split(/\s+/).includes(cls)) return ch;
+                        const nested = ch.querySelector?.(sel);
+                        if (nested) return nested;
+                    }
+                    return null;
+                }
+                if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+                return this.children.find(ch => ch.tagName === sel.toUpperCase()) || null;
+            },
+            querySelectorAll: () => [],
+            addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+            dispatch(ev, detail = {}) { for (const fn of (listeners[ev] || [])) fn(detail); }
+        };
+    };
+
+    const controlsRoot = makeNode('div');
+    controlsRoot.className = 'ytp-right-controls';
+    const leftGroup = makeNode('div');
+    const ccBtn = makeNode('button');
+    ccBtn.className = 'ytp-subtitles-button ytp-button';
+    ccBtn.closest = sel => (sel === '.ytp-right-controls' ? controlsRoot : null);
+    leftGroup.appendChild(ccBtn);
+    controlsRoot.appendChild(leftGroup);
+
+    const player = makeNode('div');
+    player.id = 'movie_player';
+    player.getBoundingClientRect = () => ({ left: 0, top: 0, width: 960, height: 540, bottom: 540 });
+    player.appendChild(controlsRoot);
+    const ytTooltip = makeNode('div');
+    ytTooltip.className = 'ytp-tooltip';
+    player.appendChild(ytTooltip);
+
+    const doc = {
+        head: makeNode('head'),
+        documentElement: { dataset: {} },
+        activeElement: null,
+        createElement: tag => makeNode(tag),
+        createElementNS: (_ns, tag) => makeNode(tag),
+        getElementById: id => elements.get(id) || null,
+        querySelector: sel => (sel === '.ytp-subtitles-button' ? ccBtn : elements.get(sel.replace(/^#/, '')) || null),
+        querySelectorAll: sel => (sel.includes('supratube-ia') ? [...elements.values()].filter(e => e.id?.startsWith('supratube-ia')) : []),
+        addEventListener(ev, fn) { (docListeners[ev] ||= []).push(fn); }
+    };
+    const win = {
+        location: { href: 'https://www.youtube.com/watch?v=wb1935', pathname: '/watch' },
+        addEventListener(ev, fn) { (winListeners[ev] ||= []).push(fn); }
+    };
+
+    let toggles = 0;
+    let fakeActive = false;
+    const iaBtn = ensureAiSubtitleButton({
+        player,
+        doc,
+        win,
+        enabled: true,
+        onToggle: () => {
+            toggles++;
+            fakeActive = !fakeActive;
+            iaBtn.setAttribute('data-active', fakeActive ? '1' : '0');
+            if (fakeActive) {
+                win.__supratubeFallbackCtrl.whisperVid = 'wb1935';
+                win.__supratubeFallbackCtrl.activeVid = 'wb1935';
+            } else {
+                win.__supratubeFallbackCtrl.whisperVid = null;
+                win.__supratubeFallbackCtrl.activeVid = null;
+            }
+            iaBtn.dispatch('mouseenter');
+        }
+    });
+    assert.ok(iaBtn);
+    assert.equal(leftGroup.children.length, 2, 'tooltip pill must mount inside player without inflating controls group');
+    assert.equal(iaBtn.getAttribute('aria-keyshortcuts'), 'a');
+    assert.equal(iaBtn.getAttribute('title'), null);
+
+    const tip = doc.getElementById('supratube-ia-tooltip');
+    assert.ok(tip);
+    assert.equal(tip.getAttribute('data-visible'), '0');
+    assert.equal(tip.style.display, 'none');
+
+    iaBtn.getBoundingClientRect = () => ({ left: 740, top: 492, width: 48, height: 48, bottom: 540 });
+    iaBtn.dispatch('mouseenter');
+    assert.equal(tip.getAttribute('data-visible'), '1');
+    assert.equal(tip.style.display, 'inline-flex');
+    assert.equal(tip.children[0]?.textContent, 'Subtítulos IA');
+    assert.equal(tip.children[1]?.textContent, 'A');
+    assert.equal(ytTooltip.style.opacity, '0');
+
+    // Pressing 'a' or 'A' toggles AI captions and updates live tooltip label; typing in input/Ctrl+a must NOT toggle!
+    const sendKey = (key, extra = {}) => {
+        let prevented = false;
+        let stopped = false;
+        const ev = {
+            key,
+            ctrlKey: false,
+            metaKey: false,
+            altKey: false,
+            shiftKey: false,
+            defaultPrevented: false,
+            repeat: false,
+            target: player,
+            preventDefault() { prevented = true; },
+            stopPropagation() { stopped = true; },
+            ...extra
+        };
+        for (const fn of (winListeners.keydown || [])) fn(ev);
+        return { prevented, stopped };
+    };
+
+    assert.equal(sendKey('a', { ctrlKey: true }).prevented, false);
+    assert.equal(sendKey('a', { target: { tagName: 'INPUT' } }).prevented, false);
+    assert.equal(sendKey('a', { target: { isContentEditable: true } }).prevented, false);
+    assert.equal(toggles, 0);
+
+    const k1 = sendKey('a');
+    assert.equal(k1.prevented, true);
+    assert.equal(toggles, 1);
+    assert.equal(tip.children[0]?.textContent, 'Desactivar subtítulos IA');
+
+    const k2 = sendKey('A');
+    assert.equal(k2.prevented, true);
+    assert.equal(toggles, 2);
+    assert.equal(tip.children[0]?.textContent, 'Subtítulos IA');
+
+    iaBtn.dispatch('mouseleave');
+    assert.equal(tip.getAttribute('data-visible'), '0');
+    assert.equal(tip.style.display, 'none');
+    assert.equal(ytTooltip.style.opacity, '');
+
+    removeAiSubtitleButtons(doc);
+    assert.equal(doc.getElementById('supratube-ia-tooltip'), null);
+
+    // 2. Warner Bros 19:35 overlapping rolling cues jump immediately on first word ("Primero") without waiting for old row duration to expire:
+    const wbJson3 = parseJson3Cues({
+        events: [
+            {
+                tStartMs: 1170200,
+                dDurationMs: 5100,
+                segs: [{ utf8: 'evidente, mover la fecha. El estreno se' }]
+            },
+            {
+                tStartMs: 1172600,
+                dDurationMs: 5000,
+                segs: [{ utf8: 'mantuvo en el 17 de noviembre. ¿Por qué?' }]
+            },
+            {
+                tStartMs: 1174900,
+                dDurationMs: 4800,
+                segs: [
+                    { utf8: 'Primero ', tOffsetMs: 0 },
+                    { utf8: 'por ', tOffsetMs: 360 },
+                    { utf8: 'esa ', tOffsetMs: 520 },
+                    { utf8: 'vieja ', tOffsetMs: 740 },
+                    { utf8: 'obsesión. ', tOffsetMs: 1100 },
+                    { utf8: 'Warner', tOffsetMs: 1650 }
+                ]
+            }
+        ]
+    });
+    assert.equal(wbJson3[0].end, 1172.6);
+    assert.equal(wbJson3[1].end, 1174.9);
+    assert.equal(wbJson3[2].words?.length, 6);
+    assert.equal(wbJson3[2].words[0].w, 'Primero');
+    assert.equal(wbJson3[2].words[0].s, 1174.9);
+
+    // Even when passed overlapping durations directly, resolveRollupCueDisplay jumps immediately at t=1174.92 (1 word of new line!):
+    const rawOverlapCues = [
+        { start: 1170.2, end: 1175.3, text: 'evidente, mover la fecha. El estreno se' },
+        { start: 1172.6, end: 1177.6, text: 'mantuvo en el 17 de noviembre. ¿Por qué?' },
+        {
+            start: 1174.9,
+            end: 1179.7,
+            text: 'Primero por esa vieja obsesión. Warner',
+            words: [
+                { w: 'Primero', s: 1174.9, e: 1175.26 },
+                { w: 'por', s: 1175.26, e: 1175.42 },
+                { w: 'esa', s: 1175.42, e: 1175.64 },
+                { w: 'vieja', s: 1175.64, e: 1176.0 },
+                { w: 'obsesión.', s: 1176.0, e: 1176.55 },
+                { w: 'Warner', s: 1176.55, e: 1177.2 }
+            ]
+        }
+    ];
+    assert.equal(
+        resolveRollupCueDisplay(rawOverlapCues, 1174.92, { maxLineChars: 40, progressive: true }).text,
+        'mantuvo en el 17 de noviembre. ¿Por qué?\nPrimero'
+    );
+    assert.equal(
+        resolveRollupCueDisplay(rawOverlapCues, 1175.66, { maxLineChars: 40, progressive: true }).text,
+        'mantuvo en el 17 de noviembre. ¿Por qué?\nPrimero por esa vieja'
+    );
 });

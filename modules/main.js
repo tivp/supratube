@@ -198,7 +198,7 @@ function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
 
 function syncIaButton() {
     if (!S.videoId || !S.settings.autoSubtitles) {
-        removeAiSubtitleButtons(document);
+        ensureAiSubtitleButton({ doc: document, win: window, enabled: false });
         return;
     }
     ensureAiSubtitleButton({

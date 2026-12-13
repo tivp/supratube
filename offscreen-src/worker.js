@@ -853,12 +853,16 @@ async function transcribeAudioSegment(msg) {
             ? requestedAiAudioLang
             : voter.forcedLanguage();
 
-        if (i === 0 && (msg.fastFirst || msg.streamPartials) && spans.length === 1 && (endSample - startSample) > Math.round(SR * 4.4)) {
+        if (
+            (msg.fastFirst || msg.streamPartials) &&
+            (endSample - startSample) > Math.round(SR * 2.8) &&
+            (i === 0 || Date.now() - lastPartialPostAt >= 120)
+        ) {
             const previewCut = findBestSilenceCutSample(
                 [{ start: 0, end: pcm.length, pcm }],
-                startSample + Math.round(SR * 2.2),
-                Math.min(endSample - Math.round(SR * 0.8), startSample + Math.round(SR * 3.4)),
-                startSample + Math.round(SR * 2.8)
+                startSample + Math.round(SR * 1.4),
+                Math.min(endSample - Math.round(SR * 0.7), startSample + Math.round(SR * 2.2)),
+                startSample + Math.round(SR * 1.8)
             );
             const prevRes = await inferSamples(gentleConditionPcm(pcm.subarray(startSample, previewCut)), forced);
             if (stopped || runVid !== activeVideoId) return;
@@ -883,7 +887,7 @@ async function transcribeAudioSegment(msg) {
                                 pcm
                             })
                         }];
-                    await emitPartialPreview(previewSpans);
+                    await emitPartialPreview([...rawSpans, ...previewSpans]);
                     if (stopped || runVid !== activeVideoId) return;
                 }
             }
