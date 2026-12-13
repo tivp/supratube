@@ -258,7 +258,7 @@
         return out;
     }
 
-    async function startWhisperCapture({ videoId, targetLang = 'es', spokenLang = '', asrEngine = 'turbo', aiAudioLang = 'auto', manualForce = false, pretranscribeOnly = false, workerCount = 2 }) {
+    async function startWhisperCapture({ videoId, targetLang = 'es', spokenLang = '', asrEngine = 'turbo', aiAudioLang = 'auto', manualForce = false, pretranscribeOnly = false, forceInit = false, workerCount = 2 }) {
         if (!videoId) return;
         const vidEl =
             document.querySelector(`video[data-supratube-whisper-target="${videoId}"]`) ||
@@ -266,11 +266,11 @@
             document.querySelector('#shorts-player video') ||
             document.querySelector('video.html5-main-video') ||
             document.querySelector('video');
-        if (!vidEl) return;
+        if (!vidEl && !pretranscribeOnly) return;
 
         const effWorkers = Math.max(1, Math.min(2, Number(workerCount) || 2));
         const sig = `${videoId}:${targetLang}:${String(spokenLang || '')}:${String(asrEngine || 'turbo')}:${String(aiAudioLang || 'auto')}:${Boolean(manualForce)}:${Boolean(pretranscribeOnly)}:${effWorkers}`;
-        if (whisperSession.sig === sig && whisperSession.video === vidEl) {
+        if (!forceInit && whisperSession.sig === sig && (pretranscribeOnly || whisperSession.video === vidEl)) {
             if (whisperSession.active && whisperSession.videoId === videoId) {
                 window.dispatchEvent(new CustomEvent('supratube-whisper-evt', {
                     detail: { kind: 'ack', videoId }
@@ -288,7 +288,7 @@
         }
         const token = ++whisperStartSeq;
         whisperSession.pendingVideoId = videoId;
-        whisperSession.video = vidEl;
+        whisperSession.video = vidEl || null;
         whisperSession.sig = sig;
 
         const startRes = await new Promise(resolve => {
@@ -324,8 +324,8 @@
         }));
 
         if (pretranscribeOnly) {
-            disconnectProc(captureByVideo.get(vidEl));
-            whisperSession = { active: true, videoId, pendingVideoId: '', sig, video: vidEl, connected: false };
+            if (vidEl) disconnectProc(captureByVideo.get(vidEl));
+            whisperSession = { active: true, videoId, pendingVideoId: '', sig, video: vidEl || null, connected: false };
             return;
         }
 
@@ -479,20 +479,41 @@
         } else if (d.action === 'stop') {
             stopWhisperCapture(d.videoId || '');
         } else if (d.action === 'transcribe_segment' && d.videoId && d.pcm16B64) {
+            const emitSegRejected = reason => {
+                window.dispatchEvent(new CustomEvent('supratube-whisper-evt', {
+                    detail: {
+                        kind: 'segment_rejected',
+                        videoId: d.videoId,
+                        segId: d.segId || '',
+                        workerIndex: Number.isInteger(d.workerIndex) ? d.workerIndex : 0,
+                        error: reason || 'segment rejected'
+                    }
+                }));
+            };
             try {
-                chrome.runtime.sendMessage({
-                    action: 'SUPRATUBE_WHISPER_SEGMENT',
-                    videoId: d.videoId,
-                    workerIndex: Number.isInteger(d.workerIndex) ? d.workerIndex : 0,
-                    segId: d.segId || '',
-                    startSec: Number(d.startSec) || 0,
-                    endSec: Number(d.endSec) || 0,
-                    validStartSec: d.validStartSec,
-                    validEndSec: d.validEndSec,
-                    fastFirst: Boolean(d.fastFirst),
-                    pcm16B64: d.pcm16B64
-                }).catch(() => {});
-            } catch {}
+                chrome.runtime.sendMessage(
+                    {
+                        action: 'SUPRATUBE_WHISPER_SEGMENT',
+                        videoId: d.videoId,
+                        workerIndex: Number.isInteger(d.workerIndex) ? d.workerIndex : 0,
+                        segId: d.segId || '',
+                        startSec: Number(d.startSec) || 0,
+                        endSec: Number(d.endSec) || 0,
+                        validStartSec: d.validStartSec,
+                        validEndSec: d.validEndSec,
+                        fastFirst: Boolean(d.fastFirst),
+                        pcm16B64: d.pcm16B64
+                    },
+                    resp => {
+                        const le = chrome.runtime.lastError;
+                        if (le || !resp?.ok) {
+                            emitSegRejected(le?.message || resp?.error || 'segment rejected');
+                        }
+                    }
+                );
+            } catch (err) {
+                emitSegRejected(err?.message || 'segment rejected');
+            }
         } else if (d.action === 'reset' && d.videoId && whisperSession.videoId === d.videoId) {
             try {
                 chrome.runtime.sendMessage({ action: 'SUPRATUBE_WHISPER_RESET', videoId: d.videoId }).catch(() => {});

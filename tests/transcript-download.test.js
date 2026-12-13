@@ -1183,3 +1183,98 @@ test('controller Descargar transcripción IA button and extractAiVideoTranscript
     assert.match(swRes.text, /Transcrito nuevo con Parakeet v3 elegido\./);
     assert.doesNotMatch(swRes.text, /Caché vieja de Whisper Turbo/);
 });
+
+test('extractAiVideoTranscript avoids fake 1% on ack, ignores mismatched segId, and recovers cleanly from segment_rejected', async () => {
+    const vid = 'recovVid01';
+    const { doc, win } = createMenuFakeDom({ pathname: '/watch', search: `?v=${vid}`, videoTitle: 'Recuperacion 1%' });
+    doc.documentElement.dataset.supratubeWhisperBridge = '1';
+    doc.documentElement.dataset.supratubeSettings = JSON.stringify({ asrEngine: 'turbo', aiAudioLang: 'es' });
+    const player = doc.createElement('div');
+    player.id = 'movie_player';
+    player.getDuration = () => 12;
+    player.getVideoData = () => ({ video_id: vid });
+    player.getPlayerResponse = () => ({
+        videoDetails: { videoId: vid, title: 'Recuperacion Real', lengthSeconds: '12' },
+        microformat: { playerMicroformatRenderer: { publishDate: '2026-12-13' } }
+    });
+    doc.body.appendChild(player);
+
+    const directPcmSamples = new Int16Array(16000 * 12);
+    win.__supratubeAudioTap = {
+        installed: true,
+        getSegments: id => (id === vid
+            ? [{ seq: 1, videoId: vid, startSec: 0, endSec: 12, isDirectPcm: true, pcm16Slice: directPcmSamples }]
+            : [])
+    };
+
+    const listeners = new Map();
+    const cmds = [];
+    let segCalls = 0;
+    win.CustomEvent = class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } };
+    win.addEventListener = (t, fn) => {
+        if (!listeners.has(t)) listeners.set(t, new Set());
+        listeners.get(t).add(fn);
+    };
+    win.removeEventListener = (t, fn) => listeners.get(t)?.delete(fn);
+    win.dispatchEvent = ev => {
+        const d = ev?.detail;
+        if (ev?.type === 'supratube-whisper-cmd') {
+            cmds.push(d);
+            if (d.action === 'start') {
+                setTimeout(() => {
+                    win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: vid } }));
+                }, 5);
+                if (cmds.filter(c => c.action === 'start').length >= 2) {
+                    setTimeout(() => {
+                        win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', { detail: { kind: 'ready', videoId: vid } }));
+                    }, 10);
+                }
+            } else if (d.action === 'transcribe_segment') {
+                segCalls++;
+                if (segCalls === 1) {
+                    setTimeout(() => {
+                        win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', {
+                            detail: { kind: 'segment_rejected', videoId: vid, workerIndex: d.workerIndex, segId: d.segId, error: 'Sesión Whisper inactiva' }
+                        }));
+                    }, 5);
+                } else {
+                    setTimeout(() => {
+                        // First emit an unrelated stale segId -> must NOT break completion or leave slot stuck
+                        win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', {
+                            detail: { kind: 'srt_segment', videoId: vid, workerIndex: d.workerIndex, segId: 'stale:999', validStartSec: 0, validEndSec: 0, cues: [] }
+                        }));
+                        win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', {
+                            detail: {
+                                kind: 'srt_segment',
+                                videoId: vid,
+                                workerIndex: d.workerIndex,
+                                segId: d.segId,
+                                validStartSec: d.validStartSec,
+                                validEndSec: d.validEndSec,
+                                cues: [{ start: d.validStartSec, end: d.validEndSec, text: 'Transcripcion recuperada tras despertar el worker.' }]
+                            }
+                        }));
+                    }, 10);
+                }
+            }
+            return;
+        }
+        for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev);
+    };
+
+    const progress = [];
+    const res = await extractAiVideoTranscript({
+        videoId: vid,
+        userLang: 'es',
+        doc,
+        win,
+        onProgress: p => progress.push(p)
+    });
+
+    const startCmds = cmds.filter(c => c.action === 'start');
+    assert.ok(startCmds.length >= 2);
+    assert.equal(startCmds[0].forceInit, true);
+    assert.ok(progress.some(p => p.phase === 'loading_model' && p.pct === 0));
+    assert.ok(!progress.some(p => p.phase === 'transcribing' && p.pct === 1));
+    assert.match(res.text, /Transcripcion recuperada tras despertar el worker\./);
+});

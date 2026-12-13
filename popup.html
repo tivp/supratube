@@ -4,40 +4,51 @@
     <meta charset="utf-8">
     <title>SupraTube</title>
     <style>
+        * {
+            box-sizing: border-box;
+        }
         body {
             margin: 0;
-            padding: 14px 16px;
-            width: 352px;
-            background: #f8fafc;
-            color: #1e293b;
-            font: 13px/1.45 Arial, sans-serif;
+            padding: 10px;
+            width: 368px;
+            background: #324156;
+            color: #d6dbe0;
+            font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+        }
+        .popup-shell {
+            background: #232527;
+            border: 1px solid #181a1c;
+            border-radius: 10px;
+            padding: 14px 15px;
+            box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
         }
         .cabecera {
             display: flex;
             align-items: center;
             gap: 10px;
             padding-bottom: 10px;
-            border-bottom: 1px solid #cbd5e1;
+            border-bottom: 1px solid #35383d;
             margin-bottom: 10px;
         }
         .cabecera img {
-            width: 34px;
-            height: 34px;
+            width: 32px;
+            height: 32px;
             object-fit: contain;
         }
         .titulo {
             font-weight: 700;
-            font-size: 15px;
-            color: #0f172a;
+            font-size: 14.5px;
+            color: #f3f4f6;
+            letter-spacing: -0.01em;
         }
         .version {
             font-size: 11px;
-            color: #64748b;
+            color: #9aa0a6;
         }
         .controles {
             display: flex;
             flex-direction: column;
-            gap: 6px;
+            gap: 5px;
             margin: 8px 0;
         }
         .toggle-row {
@@ -45,42 +56,48 @@
             align-items: center;
             justify-content: space-between;
             gap: 8px;
-            padding: 6px 8px;
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 5px;
+            padding: 6px 9px;
+            background: #2a2d30;
+            border: 1px solid #363a40;
+            border-radius: 6px;
             font-size: 12px;
-            color: #334155;
+            color: #e4e7eb;
             cursor: pointer;
             user-select: none;
+            transition: background-color 0.14s, border-color 0.14s;
         }
         .toggle-row:hover {
-            border-color: #cbd5e1;
+            background: #2f3337;
+            border-color: #464b53;
         }
         .toggle-row input {
-            accent-color: #dc2626;
-            width: 15px;
-            height: 15px;
+            accent-color: #4da3ff;
+            width: 14px;
+            height: 14px;
             cursor: pointer;
         }
         .toggle-row select {
-            font: 600 11px Arial, sans-serif;
-            color: #1e293b;
-            background: #f8fafc;
-            border: 1px solid #cbd5e1;
-            border-radius: 4px;
+            font: 600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+            color: #f1f5f9;
+            background: #1b1d1f;
+            border: 1px solid #3d4249;
+            border-radius: 5px;
             padding: 3px 6px;
-            max-width: 218px;
+            max-width: 214px;
             cursor: pointer;
         }
+        .toggle-row select:focus {
+            outline: 1px solid #4da3ff;
+            border-color: #4da3ff;
+        }
         .pruebas-modelo-box {
-            padding: 8px 10px;
-            background: #f1f5f9;
-            border: 1px solid #cbd5e1;
-            border-radius: 6px;
+            padding: 9px 11px;
+            background: #1c1e20;
+            border: 1px solid #34383e;
+            border-radius: 7px;
             font-size: 11px;
-            line-height: 1.4;
-            color: #334155;
+            line-height: 1.45;
+            color: #bfc5cc;
         }
         .pruebas-modelo-header {
             display: flex;
@@ -88,47 +105,58 @@
             justify-content: space-between;
             gap: 8px;
             font-weight: 700;
-            color: #0f172a;
-            margin-bottom: 5px;
+            font-size: 12px;
+            color: #f3f4f6;
+            margin-bottom: 4px;
         }
         .pruebas-nota-badge {
-            padding: 1px 6px;
+            padding: 1px 7px;
             border-radius: 999px;
-            background: #0f172a;
-            color: #ffffff;
+            background: #2b4c73;
+            border: 1px solid #3b6799;
+            color: #eaf3ff;
             font-size: 10.5px;
             font-weight: 700;
             white-space: nowrap;
+        }
+        .pruebas-intro {
+            margin: 0 0 4px;
+            color: #c9cfd6;
+        }
+        .pruebas-video-link,
+        .repo-link {
+            color: #4da3ff;
+            text-decoration: none;
+            font-weight: 600;
+        }
+        .pruebas-video-link:hover,
+        .repo-link:hover {
+            color: #7cc0ff;
+            text-decoration: underline;
         }
         .pruebas-lista {
             margin: 0;
             padding-left: 16px;
             display: flex;
             flex-direction: column;
-            gap: 3px;
+            gap: 2px;
         }
         .pruebas-lista li strong {
-            color: #0f172a;
-        }
-        .pruebas-meta {
-            margin-top: 5px;
-            padding-top: 4px;
-            border-top: 1px solid #dbe4ee;
-            font-size: 10px;
-            color: #475569;
+            color: #f3f4f6;
         }
         .nota {
             margin-top: 8px;
             padding: 7px 9px;
-            background: #e2e8f0;
-            border-radius: 4px;
+            background: #1c1e20;
+            border: 1px solid #32363b;
+            border-radius: 6px;
             font-size: 11px;
-            color: #334155;
+            color: #a8b0b8;
         }
         .actualizacion-box {
             margin-top: 10px;
             padding-top: 10px;
-            border-top: 1px solid #cbd5e1;
+            border-top: 1px solid #35383d;
             display: flex;
             flex-direction: column;
             gap: 6px;
@@ -136,16 +164,16 @@
         .btn-actualizar {
             width: 100%;
             padding: 8px 10px;
-            border: 1px solid #1e3a5f;
-            border-radius: 5px;
-            background: #26394b;
-            color: #ffffff;
-            font: 700 12px Arial, sans-serif;
+            border: 1px solid #3b6799;
+            border-radius: 6px;
+            background: #2b4c73;
+            color: #f8fafc;
+            font: 600 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
             cursor: pointer;
             transition: background-color 0.15s, opacity 0.15s;
         }
         .btn-actualizar:hover:not(:disabled) {
-            background: #1a2937;
+            background: #355d8c;
         }
         .btn-actualizar:disabled {
             opacity: 0.65;
@@ -154,137 +182,142 @@
         .btn-permiso {
             width: 100%;
             padding: 6px 8px;
-            border: 1px solid #d97706;
-            border-radius: 4px;
-            background: #fef3c7;
-            color: #92400e;
-            font: 600 11px Arial, sans-serif;
+            border: 1px solid #92400e;
+            border-radius: 6px;
+            background: #3b2608;
+            color: #fcd34d;
+            font: 600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
             cursor: pointer;
         }
         .btn-permiso:hover {
-            background: #fde68a;
+            background: #4b310b;
         }
         .estado-sync {
             padding: 6px 8px;
-            border-radius: 4px;
-            background: #ffffff;
-            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            background: #1c1e20;
+            border: 1px solid #34383e;
             font-size: 11px;
-            color: #475569;
+            color: #a8b0b8;
             word-break: break-word;
         }
         .estado-sync.ok {
-            background: #ecfdf5;
-            border-color: #34d399;
-            color: #065f46;
+            background: #102a1f;
+            border-color: #246b4b;
+            color: #6ee7b7;
         }
         .estado-sync.error {
-            background: #fef2f2;
-            border-color: #f87171;
-            color: #991b1b;
+            background: #331416;
+            border-color: #7f292e;
+            color: #fca5a5;
         }
         .repo-link {
             font-size: 11px;
-            color: #2563eb;
-            text-decoration: none;
             align-self: flex-start;
         }
-        .repo-link:hover {
-            text-decoration: underline;
+        .pie-creditos {
+            margin-top: 2px;
+            padding-top: 7px;
+            border-top: 1px solid #35383d;
+            font-size: 10px;
+            color: #8c9299;
+            line-height: 1.35;
         }
     </style>
 </head>
 <body>
-    <div class="cabecera">
-        <img src="icons/icon-48.png" alt="SupraTube">
-        <div>
-            <div class="titulo">SupraTube</div>
-            <div class="version">v1.0.22 · Equilibrio simple y transparente</div>
-        </div>
-    </div>
-    <div class="controles">
-        <label class="toggle-row">
-            <span>Saltar y bloquear anuncios</span>
-            <input type="checkbox" data-setting="adSkip" checked>
-        </label>
-        <label class="toggle-row">
-            <span>Saltar patrocinadores (SponsorBlock)</span>
-            <input type="checkbox" data-setting="sponsorBlock" checked>
-        </label>
-        <label class="toggle-row">
-            <span>Barra de navegación verde</span>
-            <input type="checkbox" data-setting="greenBar" checked>
-        </label>
-        <label class="toggle-row">
-            <span>Calidad 1080p / Premium automática</span>
-            <input type="checkbox" data-setting="auto1080p" checked>
-        </label>
-        <label class="toggle-row">
-            <span>Subtítulos automáticos por IP</span>
-            <input type="checkbox" data-setting="autoSubtitles" checked>
-        </label>
-        <label class="toggle-row">
-            <span>Motor IA (en vivo)</span>
-            <select data-setting="asrEngine">
-                <option value="turbo">Whisper Turbo · WebGPU (6,16/10)</option>
-                <option value="medium">Whisper Medium · WebGPU (5,91/10)</option>
-                <option value="small">Whisper Small · Rápido (5,68/10)</option>
-            </select>
-        </label>
-        <div id="pruebas-modelo-box" class="pruebas-modelo-box">
-            <div class="pruebas-modelo-header">
-                <span>Pruebas que dan nota al modelo</span>
-                <span id="pruebas-modelo-nota" class="pruebas-nota-badge">6,16/10</span>
-            </div>
-            <ol class="pruebas-lista">
-                <li>Español: transcripción oficial vs transcripción IA (<strong id="prueba-score-es">79,3%</strong>).</li>
-                <li>Inglés: transcripción oficial vs transcripción IA (<strong id="prueba-score-en">81,3%</strong>).</li>
-                <li>Ruso: transcripción oficial vs transcripción IA (<strong id="prueba-score-ru">75,3%</strong>).</li>
-                <li>Chino: transcripción oficial vs transcripción IA (<strong id="prueba-score-zh">40,0%</strong>).</li>
-                <li>Japonés: transcripción oficial vs transcripción IA (<strong id="prueba-score-ja">19,9%</strong>).</li>
-            </ol>
-            <div class="pruebas-meta">
-                Mismo video de MrBeast (3 min, 5 idiomas). También suma cero onomatopeyas y velocidad en vivo.
+    <div class="popup-shell">
+        <div class="cabecera">
+            <img src="icons/icon-48.png" alt="SupraTube">
+            <div>
+                <div class="titulo">SupraTube</div>
+                <div class="version">v1.0.23 · Equilibrio simple y transparente</div>
             </div>
         </div>
-        <label class="toggle-row">
-            <span>Idioma de voz (IA)</span>
-            <select data-setting="aiAudioLang">
-                <option value="auto">Automático</option>
-                <option value="es">Español</option>
-                <option value="en">Inglés</option>
-                <option value="ru">Ruso</option>
-                <option value="zh">Chino</option>
-                <option value="ja">Japonés</option>
-            </select>
-        </label>
-        <label class="toggle-row">
-            <span>Botones IA ("Resume de verdad" / "Versión corregida")</span>
-            <input type="checkbox" data-setting="aiSummary" checked>
-        </label>
-        <label class="toggle-row">
-            <span>Descargar transcripción (menú 3 puntos)</span>
-            <input type="checkbox" data-setting="transcriptDownload" checked>
-        </label>
-    </div>
-    <div class="nota">
-        Moddea solo lo injusto (anuncios, calidad baja y subtítulos), conservando lo vanilla y sin botones raros encima.
-    </div>
-    <div class="actualizacion-box">
-        <button id="btn-actualizar-scripts" class="btn-actualizar" type="button">
-            Actualizar los scripts de la extensión
-        </button>
-        <div id="estado-actualizacion" class="estado-sync">
-            Comprobando estado...
+        <div class="controles">
+            <label class="toggle-row">
+                <span>Saltar y bloquear anuncios</span>
+                <input type="checkbox" data-setting="adSkip" checked>
+            </label>
+            <label class="toggle-row">
+                <span>Saltar patrocinadores (SponsorBlock)</span>
+                <input type="checkbox" data-setting="sponsorBlock" checked>
+            </label>
+            <label class="toggle-row">
+                <span>Barra de navegación verde</span>
+                <input type="checkbox" data-setting="greenBar" checked>
+            </label>
+            <label class="toggle-row">
+                <span>Calidad 1080p / Premium automática</span>
+                <input type="checkbox" data-setting="auto1080p" checked>
+            </label>
+            <label class="toggle-row">
+                <span>Subtítulos automáticos por IP</span>
+                <input type="checkbox" data-setting="autoSubtitles" checked>
+            </label>
+            <label class="toggle-row">
+                <span>Motor IA (en vivo)</span>
+                <select data-setting="asrEngine">
+                    <option value="turbo">Whisper Turbo · WebGPU (6,16/10)</option>
+                    <option value="medium">Whisper Medium · WebGPU (5,91/10)</option>
+                    <option value="small">Whisper Small · Rápido (5,68/10)</option>
+                </select>
+            </label>
+            <div id="pruebas-modelo-box" class="pruebas-modelo-box">
+                <div class="pruebas-modelo-header">
+                    <span>Pruebas que dan nota al modelo</span>
+                    <span id="pruebas-modelo-nota" class="pruebas-nota-badge">6,16/10</span>
+                </div>
+                <p class="pruebas-intro">
+                    Se usó el video <a class="pruebas-video-link" href="https://www.youtube.com/watch?v=q6fgVVmdpgY" target="_blank" rel="noopener noreferrer">/q6fgVVmdpgY</a> de MrBeast y se probó:
+                </p>
+                <ol class="pruebas-lista">
+                    <li>La transcripción en español contra la transcripción IA (<strong id="prueba-score-es">79,3%</strong>).</li>
+                    <li>La transcripción en inglés contra la transcripción IA (<strong id="prueba-score-en">81,3%</strong>).</li>
+                    <li>La transcripción en ruso contra la transcripción IA (<strong id="prueba-score-ru">75,3%</strong>).</li>
+                    <li>La transcripción en chino contra la transcripción IA (<strong id="prueba-score-zh">40,0%</strong>).</li>
+                    <li>La transcripción en japonés contra la transcripción IA (<strong id="prueba-score-ja">19,9%</strong>).</li>
+                </ol>
+            </div>
+            <label class="toggle-row">
+                <span>Idioma de voz (IA)</span>
+                <select data-setting="aiAudioLang">
+                    <option value="auto">Automático</option>
+                    <option value="es">Español</option>
+                    <option value="en">Inglés</option>
+                    <option value="ru">Ruso</option>
+                    <option value="zh">Chino</option>
+                    <option value="ja">Japonés</option>
+                </select>
+            </label>
+            <label class="toggle-row">
+                <span>Botones IA ("Resume de verdad" / "Versión corregida")</span>
+                <input type="checkbox" data-setting="aiSummary" checked>
+            </label>
+            <label class="toggle-row">
+                <span>Descargar transcripción (menú 3 puntos)</span>
+                <input type="checkbox" data-setting="transcriptDownload" checked>
+            </label>
         </div>
-        <button id="btn-permiso-userscripts" class="btn-permiso" type="button" hidden>
-            Activar permiso UserScripts en Chrome
-        </button>
-        <a class="repo-link" href="https://github.com/tivp/supratube" target="_blank" rel="noopener">
-            github.com/tivp/supratube · Scripts citados y fuentes
-        </a>
-        <div style="margin-top: 4px; font-size: 10px; color: #666; line-height: 1.3;">
-            Asistido por Gemini 4 Hydrogen Extra en Antigravity (15/11/2026) · Respetamos toda queja.
+        <div class="nota">
+            Moddea solo lo injusto (anuncios, calidad baja y subtítulos), conservando lo vanilla y sin botones raros encima.
+        </div>
+        <div class="actualizacion-box">
+            <button id="btn-actualizar-scripts" class="btn-actualizar" type="button">
+                Actualizar los scripts de la extensión
+            </button>
+            <div id="estado-actualizacion" class="estado-sync">
+                Comprobando estado...
+            </div>
+            <button id="btn-permiso-userscripts" class="btn-permiso" type="button" hidden>
+                Activar permiso UserScripts en Chrome
+            </button>
+            <a class="repo-link" href="https://github.com/tivp/supratube" target="_blank" rel="noopener noreferrer">
+                github.com/tivp/supratube · Scripts citados y fuentes
+            </a>
+            <div class="pie-creditos">
+                Asistido por Gemini 4 Hydrogen Extra en Antigravity (15/11/2026) · Respetamos toda queja.
+            </div>
         </div>
     </div>
     <script type="module" src="popup.js"></script>

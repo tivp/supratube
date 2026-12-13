@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.22' }),
+                getManifest: () => ({ version: '1.0.23' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -108,7 +108,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.22',
+            extVersion: '1.0.23',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -118,7 +118,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.22' }),
+                getManifest: () => ({ version: '1.0.23' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -193,7 +193,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.22' }),
+                getManifest: () => ({ version: '1.0.23' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -370,7 +370,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.22'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.23'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -420,13 +420,16 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
         ['ja', 'Japonés']
     ]);
     assert.doesNotMatch(popupHtml, /moonshine/i);
+    assert.match(popupHtml, /class="popup-shell"/);
     assert.match(popupHtml, /id="pruebas-modelo-box"/);
     assert.match(popupHtml, /Pruebas que dan nota al modelo/);
-    assert.match(popupHtml, /Español: transcripción oficial vs transcripción IA/);
-    assert.match(popupHtml, /Inglés: transcripción oficial vs transcripción IA/);
-    assert.match(popupHtml, /Ruso: transcripción oficial vs transcripción IA/);
-    assert.match(popupHtml, /Chino: transcripción oficial vs transcripción IA/);
-    assert.match(popupHtml, /Japonés: transcripción oficial vs transcripción IA/);
+    assert.match(popupHtml, /https:\/\/www\.youtube\.com\/watch\?v=q6fgVVmdpgY/);
+    assert.match(popupHtml, /\/q6fgVVmdpgY<\/a> de MrBeast/);
+    assert.match(popupHtml, /La transcripción en español contra la transcripción IA/);
+    assert.match(popupHtml, /La transcripción en inglés contra la transcripción IA/);
+    assert.match(popupHtml, /La transcripción en ruso contra la transcripción IA/);
+    assert.match(popupHtml, /La transcripción en chino contra la transcripción IA/);
+    assert.match(popupHtml, /La transcripción en japonés contra la transcripción IA/);
     assert.match(popupJs, /MODEL_BENCH_SCORES/);
     assert.match(popupJs, /turbo:/);
     assert.match(popupJs, /medium:/);
@@ -494,7 +497,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.22' }),
+                getManifest: () => ({ version: '1.0.23' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -537,7 +540,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.22');
+    assert.equal(statusRes?.swVersion, '1.0.23');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {
@@ -575,7 +578,7 @@ test('offscreen.js scales worker pool dynamically up to 2 and stages secondary I
     vm.runInNewContext(offscreenCode, sandbox, { filename: 'offscreen-src/offscreen.js' });
 
     // Initialize with 2 parallel torrent workers (5-minute chunking removed -> capped at MAX_WORKERS = 2)
-    msgHandler({ target: 'offscreen', type: 'INIT', videoId: 'longVid', workerCount: 2, asrEngine: 'turbo', spokenLang: 'es' }, {}, () => {});
+    msgHandler({ target: 'offscreen', type: 'INIT', tabId: 42, videoId: 'longVid', workerCount: 2, asrEngine: 'turbo', spokenLang: 'es' }, {}, () => {});
     assert.equal(createdWorkers.length, 2);
     assert.equal(createdWorkers[0].posted.filter(m => m.kind === 'INIT').length, 1);
     assert.equal(createdWorkers[1].posted.length, 0);
@@ -584,15 +587,85 @@ test('offscreen.js scales worker pool dynamically up to 2 and stages secondary I
     msgHandler({ target: 'offscreen', type: 'TRANSCRIBE_SEGMENT', videoId: 'longVid', workerIndex: 1, segId: '2:10.00', startSec: 10, endSec: 20, streamPartials: true, pcm16B64: 'AAA=' }, {}, () => {});
     assert.equal(createdWorkers[1].posted.length, 0);
 
-    // Worker 0 emits ready -> secondary worker receives INIT + flushed queued segment automatically
+    // Worker 0 emits ready -> secondary worker receives INIT + flushed queued segment automatically, and event preserves tabId
     createdWorkers[0].emit({ kind: 'ready', videoId: 'longVid' });
+    assert.ok(runtimeEvents.some(e => e.type === 'SUPRATUBE_WHISPER_EVENT' && e.tabId === 42 && e.payload?.kind === 'ready'));
     assert.equal(createdWorkers[1].posted.filter(m => m.kind === 'INIT').length, 1);
     const flushedSeg = createdWorkers[1].posted.find(m => m.kind === 'TRANSCRIBE_SEGMENT');
     assert.ok(flushedSeg);
     assert.equal(flushedSeg.streamPartials, true);
 
     // Subsequent INIT with higher requested workerCount still caps at 2 workers and initializes worker 1 immediately once warmed
-    msgHandler({ target: 'offscreen', type: 'INIT', videoId: 'longVid2', workerCount: 12, asrEngine: 'turbo', spokenLang: 'es' }, {}, () => {});
+    msgHandler({ target: 'offscreen', type: 'INIT', tabId: 42, videoId: 'longVid2', workerCount: 12, asrEngine: 'turbo', spokenLang: 'es' }, {}, () => {});
     assert.equal(createdWorkers.length, 2);
     assert.equal(createdWorkers[1].posted.filter(m => m.kind === 'INIT').length, 2);
+});
+
+test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATUBE_WHISPER_SEGMENT after MV3 worker restart', async () => {
+    const bg = fs.readFileSync(path.resolve('background.js'), 'utf8');
+    let msgListener = null;
+    const deliveredToTabs = [];
+    const offscreenMsgs = [];
+    const sessionData = {};
+
+    const sandbox = {
+        URL,
+        TextDecoder,
+        btoa: str => Buffer.from(str, 'binary').toString('base64'),
+        chrome: {
+            runtime: {
+                id: 'ext_test',
+                getManifest: () => ({ version: '1.0.23' }),
+                onInstalled: { addListener() {} },
+                onStartup: { addListener() {} },
+                onMessage: { addListener: fn => { msgListener = fn; } },
+                getContexts: async () => [{ documentUrl: 'chrome-extension://ext_test/offscreen.html' }],
+                sendMessage: async payload => {
+                    offscreenMsgs.push(payload);
+                    return { ok: true };
+                }
+            },
+            offscreen: { createDocument: async () => {} },
+            tabs: {
+                onRemoved: { addListener() {} },
+                query: async () => [],
+                sendMessage: async (tabId, msg) => {
+                    deliveredToTabs.push({ tabId, msg });
+                }
+            },
+            storage: {
+                session: {
+                    get: async k => ({ [k]: sessionData[k] }),
+                    set: async obj => Object.assign(sessionData, obj),
+                    remove: async k => { delete sessionData[k]; }
+                },
+                local: { get: async () => ({}), set: async () => {}, remove: async () => {} }
+            },
+            scripting: { executeScript: async () => [] },
+            userScripts: { register: async () => {}, unregister: async () => {}, getScripts: async () => [], execute: async () => {} }
+        },
+        fetch: async () => ({ ok: false, status: 500 }),
+        AbortController,
+        setTimeout,
+        clearTimeout,
+        URLSearchParams
+    };
+    vm.runInNewContext(bg, sandbox, { filename: 'background.js' });
+
+    // Even before any START in this fresh SW instance, an event carrying tabId routes cleanly to that tab
+    msgListener({ type: 'SUPRATUBE_WHISPER_EVENT', tabId: 77, payload: { kind: 'ready', videoId: 'wakeVid' } }, {}, () => {});
+    assert.equal(deliveredToTabs.length, 1);
+    assert.equal(deliveredToTabs[0].tabId, 77);
+    assert.equal(deliveredToTabs[0].msg?.payload?.kind, 'ready');
+
+    // A segment sent after a fresh SW wake rebinds activeWhisperTabId/VideoId and succeeds instead of returning Sesión Whisper inactiva
+    const segRes = await new Promise(resolve => {
+        msgListener(
+            { action: 'SUPRATUBE_WHISPER_SEGMENT', videoId: 'wakeVid', workerIndex: 0, segId: '1:0.00', startSec: 0, endSec: 5, pcm16B64: 'AAA=' },
+            { tab: { id: 77 } },
+            resolve
+        );
+    });
+    assert.equal(segRes?.ok, true);
+    assert.ok(offscreenMsgs.some(m => m.target === 'offscreen' && m.type === 'TRANSCRIBE_SEGMENT' && m.segId === '1:0.00'));
 });

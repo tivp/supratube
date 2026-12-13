@@ -8,6 +8,7 @@ let currentInitSig = '';
 let currentModelKey = '';
 const warmedModelKeys = new Set();
 let desiredWorkerCount = 2;
+let activeTabId = null;
 
 function flushSecondaryWorkers() {
     if (!lastInitPayload) return;
@@ -42,11 +43,12 @@ function ensureWorkers(count = 2) {
             if (idx > 0 && (data?.kind === 'progress' || data?.kind === 'ready' || data?.kind === 'waiting_play')) {
                 return;
             }
-            chrome.runtime.sendMessage({ type: 'SUPRATUBE_WHISPER_EVENT', payload: data }).catch(() => {});
+            chrome.runtime.sendMessage({ type: 'SUPRATUBE_WHISPER_EVENT', tabId: activeTabId, payload: data }).catch(() => {});
         };
         w.onerror = e => {
             chrome.runtime.sendMessage({
                 type: 'SUPRATUBE_WHISPER_EVENT',
+                tabId: activeTabId,
                 payload: { kind: 'error', workerIndex: idx, error: e.message || 'Worker error' }
             }).catch(() => {});
         };
@@ -58,6 +60,9 @@ function ensureWorkers(count = 2) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.target !== 'offscreen') return false;
     if (msg.type === 'INIT') {
+        if (Number.isInteger(msg.tabId)) {
+            activeTabId = msg.tabId;
+        }
         const nextWorkerCount = Math.max(1, Math.min(MAX_WORKERS, Number(msg.workerCount) || 2));
         const nextInitPayload = {
             kind: 'INIT',

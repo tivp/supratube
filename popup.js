@@ -3,7 +3,7 @@
 import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.22';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.23';
 const MODEL_BENCH_SCORES = Object.freeze({
     turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
     medium: Object.freeze({ nota: '5,91/10', es: '76,4%', en: '76,4%', ru: '67,3%', zh: '42,2%', ja: '21,5%' }),

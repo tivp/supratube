@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.22';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.23';
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -523,9 +523,42 @@ chrome.runtime.onInstalled.addListener(async details => {
     asegurarUserScriptDesdeCache().catch(() => {});
 });
 
+const WHISPER_SESSION_KEY = 'supratube_whisper_session';
 let whisperOffscreenPromise = null;
 let activeWhisperTabId = null;
 let activeWhisperVideoId = '';
+let whisperControlSeq = 0;
+
+function getWhisperSessionStore() {
+    return chrome.storage?.session || chrome.storage?.local || null;
+}
+
+function saveActiveWhisperSession(tabId, videoId) {
+    try {
+        const store = getWhisperSessionStore();
+        store?.set?.({ [WHISPER_SESSION_KEY]: { tabId, videoId, ts: Date.now() } })?.catch?.(() => {});
+    } catch {}
+}
+
+function clearActiveWhisperSession() {
+    try {
+        const store = getWhisperSessionStore();
+        store?.remove?.(WHISPER_SESSION_KEY)?.catch?.(() => {});
+    } catch {}
+}
+
+async function restoreActiveWhisperSession() {
+    try {
+        const store = getWhisperSessionStore();
+        if (!store?.get) return null;
+        const data = await store.get(WHISPER_SESSION_KEY);
+        const rec = data?.[WHISPER_SESSION_KEY];
+        if (rec && Number.isInteger(rec.tabId) && rec.videoId && Date.now() - (Number(rec.ts) || 0) < 30 * 60 * 1000) {
+            return rec;
+        }
+    } catch {}
+    return null;
+}
 
 async function ensureWhisperOffscreen() {
     if (!chrome.offscreen?.createDocument) {
@@ -593,8 +626,10 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
         }
         const prevTabId = activeWhisperTabId;
         const prevVid = activeWhisperVideoId;
+        const seq = ++whisperControlSeq;
         activeWhisperTabId = sender.tab.id;
         activeWhisperVideoId = String(mensaje.videoId);
+        saveActiveWhisperSession(activeWhisperTabId, activeWhisperVideoId);
         if (prevTabId !== null && prevTabId !== activeWhisperTabId && chrome.tabs?.sendMessage) {
             chrome.tabs
                 .sendMessage(prevTabId, { action: 'SUPRATUBE_WHISPER_EVENT', payload: { kind: 'preempted', videoId: prevVid } })
@@ -602,6 +637,7 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
         }
         sendMessageToOffscreenWithRetry({
             type: 'INIT',
+            tabId: sender.tab.id,
             videoId: activeWhisperVideoId,
             targetLang: mensaje.targetLang || 'es',
             spokenLang: mensaje.spokenLang || '',
@@ -610,7 +646,10 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
             manualForce: Boolean(mensaje.manualForce),
             workerCount: Math.max(1, Math.min(2, Number(mensaje.workerCount) || 2))
         })
-            .then(() => enviarRespuesta({ ok: true }))
+            .then(() => {
+                if (seq === whisperControlSeq) enviarRespuesta({ ok: true });
+                else enviarRespuesta({ ok: true });
+            })
             .catch(err => enviarRespuesta({ ok: false, error: err?.message || 'Error iniciando Whisper' }));
         return true;
     }
@@ -639,6 +678,11 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
     }
 
     if (mensaje.action === 'SUPRATUBE_WHISPER_SEGMENT') {
+        if ((activeWhisperTabId === null || !activeWhisperVideoId) && sender.tab?.id && mensaje.videoId) {
+            activeWhisperTabId = sender.tab.id;
+            activeWhisperVideoId = String(mensaje.videoId);
+            saveActiveWhisperSession(activeWhisperTabId, activeWhisperVideoId);
+        }
         if (sender.tab?.id !== activeWhisperTabId || mensaje.videoId !== activeWhisperVideoId) {
             enviarRespuesta({ ok: false, error: 'Sesión Whisper inactiva' });
             return false;
@@ -661,11 +705,13 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
     }
 
     if (mensaje.action === 'SUPRATUBE_WHISPER_STOP') {
+        const seq = ++whisperControlSeq;
         if (!activeWhisperTabId || sender.tab?.id === activeWhisperTabId) {
             const vid = mensaje.videoId || activeWhisperVideoId;
-            if (!mensaje.videoId || mensaje.videoId === activeWhisperVideoId) {
+            if ((!mensaje.videoId || mensaje.videoId === activeWhisperVideoId) && seq === whisperControlSeq) {
                 activeWhisperTabId = null;
                 activeWhisperVideoId = '';
+                clearActiveWhisperSession();
             }
             chrome.runtime.sendMessage({ target: 'offscreen', type: 'STOP', videoId: vid }).catch(() => {});
         }
@@ -673,11 +719,32 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
     }
 
     if (mensaje.type === 'SUPRATUBE_WHISPER_EVENT') {
-        if (activeWhisperTabId !== null && chrome.tabs?.sendMessage) {
-            chrome.tabs
-                .sendMessage(activeWhisperTabId, { action: 'SUPRATUBE_WHISPER_EVENT', payload: mensaje.payload })
-                .catch(() => {});
+        const directTab = activeWhisperTabId !== null
+            ? activeWhisperTabId
+            : (Number.isInteger(mensaje.tabId) ? mensaje.tabId : null);
+        if (directTab !== null) {
+            if (activeWhisperTabId === null) {
+                activeWhisperTabId = directTab;
+                if (!activeWhisperVideoId && mensaje.payload?.videoId) {
+                    activeWhisperVideoId = String(mensaje.payload.videoId);
+                }
+            }
+            if (chrome.tabs?.sendMessage) {
+                chrome.tabs
+                    .sendMessage(directTab, { action: 'SUPRATUBE_WHISPER_EVENT', payload: mensaje.payload })
+                    .catch(() => {});
+            }
+            return false;
         }
+        restoreActiveWhisperSession().then(rec => {
+            if (rec?.tabId != null && chrome.tabs?.sendMessage) {
+                activeWhisperTabId = rec.tabId;
+                activeWhisperVideoId = rec.videoId;
+                chrome.tabs
+                    .sendMessage(rec.tabId, { action: 'SUPRATUBE_WHISPER_EVENT', payload: mensaje.payload })
+                    .catch(() => {});
+            }
+        });
         return false;
     }
 

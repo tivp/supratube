@@ -524,7 +524,7 @@ async function initModel(spokenHint = '', enginePref = preferredEngine, { silent
                     loadedKey = desiredKey;
                 }
 
-                if (!silent && !hasEmittedReadyForVid && !hasEmittedCaptionForVid) {
+                if (!silent) {
                     hasEmittedReadyForVid = true;
                     self.postMessage({
                         kind: 'ready',
@@ -780,7 +780,14 @@ async function runIsolatedSileroVadOnSegment(pcm) {
 async function transcribeAudioSegment(msg) {
     const runVid = String(msg.videoId || '');
     if (loading) await loading.catch(() => {});
-    if (stopped || !runVid || runVid !== activeVideoId || (!parakeetModel && !model)) return;
+    if (!stopped && runVid === activeVideoId && !parakeetModel && !model) {
+        await initModel(requestedSpokenLang, preferredEngine, { silent: false }).catch(() => {});
+    }
+    if (stopped || !runVid || runVid !== activeVideoId) return;
+    if (!parakeetModel && !model) {
+        self.postMessage({ kind: 'error', videoId: runVid, error: 'El modelo local de IA no pudo cargarse' });
+        return;
+    }
 
     const pcm = msg.pcm instanceof Float32Array ? msg.pcm : decodePcm16Base64ToFloat32(msg.pcm16B64 || '');
     const segStartSec = Number(msg.startSec) || 0;
