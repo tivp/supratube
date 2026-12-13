@@ -129,6 +129,29 @@
             opacity: 0.45;
             pointer-events: none;
         }
+        .toggle-group {
+            border-bottom: 1px solid #3a3f46;
+            transition: background-color 0.14s;
+        }
+        .toggle-group:hover {
+            background: rgba(255, 255, 255, 0.03);
+        }
+        .toggle-group .toggle-row {
+            border-bottom: none;
+            padding-top: 8px;
+            padding-bottom: 4px;
+        }
+        .toggle-group .toggle-row:hover {
+            background: transparent;
+        }
+        .toggle-group .toggle-row.sub-setting {
+            border-bottom: none;
+            padding-top: 4px;
+            padding-bottom: 8px;
+        }
+        .toggle-group .toggle-row.sub-setting:hover {
+            background: transparent;
+        }
         .toggle-row.lang-row {
             cursor: default;
         }
@@ -433,6 +456,16 @@
         body.tema-dia .toggle-row.sub-setting:hover {
             background: rgba(15, 23, 42, 0.03);
         }
+        body.tema-dia .toggle-group {
+            border-bottom-color: #cbd5e1;
+        }
+        body.tema-dia .toggle-group:hover {
+            background: rgba(15, 23, 42, 0.03);
+        }
+        body.tema-dia .toggle-group .toggle-row:hover,
+        body.tema-dia .toggle-group .toggle-row.sub-setting:hover {
+            background: transparent;
+        }
         body.tema-dia .toggle-row select,
         body.tema-dia .lang-picker-btn {
             background: #ffffff;
@@ -510,7 +543,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.31 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.32 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -585,21 +618,23 @@
                     </select>
                 </div>
             </div>
-            <label class="toggle-row">
-                <span>Traducir transcripción IA</span>
-                <input type="checkbox" data-setting="aiTranslate" checked>
-            </label>
-            <div id="fila-idioma-traduccion" class="toggle-row sub-setting lang-row">
-                <span>Idioma de traducción (IA)</span>
-                <div class="lang-picker" data-lang-picker="aiTranslateLang">
-                    <select class="lang-select-native" data-setting="aiTranslateLang">
-                        <option value="auto">Automático</option>
-                        <option value="es">Español</option>
-                        <option value="ru">Ruso</option>
-                        <option value="en">Inglés</option>
-                        <option value="zh">Chino</option>
-                        <option value="ja">Japonés</option>
-                    </select>
+            <div class="toggle-group">
+                <label class="toggle-row">
+                    <span>Traducir transcripción IA</span>
+                    <input type="checkbox" data-setting="aiTranslate" checked>
+                </label>
+                <div id="fila-idioma-traduccion" class="toggle-row sub-setting lang-row">
+                    <span>Idioma de traducción (IA)</span>
+                    <div class="lang-picker" data-lang-picker="aiTranslateLang">
+                        <select class="lang-select-native" data-setting="aiTranslateLang">
+                            <option value="auto">Automático</option>
+                            <option value="es">Español</option>
+                            <option value="ru">Ruso</option>
+                            <option value="en">Inglés</option>
+                            <option value="zh">Chino</option>
+                            <option value="ja">Japonés</option>
+                        </select>
+                    </div>
                 </div>
             </div>
             <label class="toggle-row">

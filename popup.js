@@ -4,7 +4,7 @@ import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.31';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.32';
 let langIconUid = 0;
 
 // Bandera estilo FatCow (rectángulo satinado con borde sutil) y globo globalista SVG adaptativo al tema.
