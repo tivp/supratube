@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.32' }),
+                getManifest: () => ({ version: '1.0.33' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -103,12 +103,18 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     assert.ok(unregistered >= 1);
     const parsedMods = sandbox.parseOrdenModulosDesdeConfig(modMap['config.js']);
     assert.deepEqual(Array.from(parsedMods), Array.from(ORDEN_MODULOS));
+    const parsedNotes = sandbox.parseNotasDesdeConfig(modMap['config.js']);
+    assert.ok(Array.isArray(parsedNotes) && parsedNotes.length >= 2);
+    const notasTotalLen = parsedNotes.map(n => `- ${n}`).join('\n').length;
+    assert.ok(notasTotalLen <= 200, `UPDATE_NOTES excede 200 caracteres (${notasTotalLen})`);
+    const clippedNotes = sandbox.extraerNotasActualizacion('', '- Uno corto\n- ' + 'X'.repeat(210));
+    assert.ok(clippedNotes.length === 1 && clippedNotes[0] === 'Uno corto');
 
     let syncCalls = 0;
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.32',
+            extVersion: '1.0.33',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -118,7 +124,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.32' }),
+                getManifest: () => ({ version: '1.0.33' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -193,7 +199,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.32' }),
+                getManifest: () => ({ version: '1.0.33' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -370,7 +376,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.32'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.33'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -466,6 +472,13 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /\.toggle-group:hover\s*\{/s);
     assert.match(popupHtml, /\.toggle-group\s+\.toggle-row\s*\{[^}]*border-bottom:\s*none;/s);
     assert.match(popupHtml, /<div class="toggle-group">[\s\S]*data-setting="aiTranslate"[\s\S]*data-setting="aiTranslateLang"[\s\S]*<\/div>\s*<label class="toggle-row">\s*<span>Botones IA/s);
+    assert.match(popupHtml, /\.controles\s*\{[^}]*margin:\s*2px 0 0;/s);
+    assert.match(popupHtml, /\.actualizacion-box\s*\{[^}]*margin-top:\s*0;[^}]*gap:\s*10px;/s);
+    assert.match(popupHtml, /\.estado-notas\s*\{/);
+    assert.match(popupJs, /normalizarNotasPopup/);
+    const cfgSrc = fs.readFileSync(path.resolve('modules/config.js'), 'utf8');
+    assert.match(cfgSrc, /INSTRUCCI[ÓO]N PARA IA/);
+    assert.match(cfgSrc, /export const UPDATE_NOTES\s*=/);
     assert.match(popupHtml, /<input type="checkbox" data-setting="aiTranslate"/);
     assert.match(popupHtml, /<select[^>]*data-setting="aiTranslateLang"[^>]*>/);
     const transLangSelectMatch = popupHtml.match(/<select[^>]*data-setting="aiTranslateLang"[^>]*>([\s\S]*?)<\/select>/);
@@ -562,7 +575,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.32' }),
+                getManifest: () => ({ version: '1.0.33' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -605,7 +618,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.32');
+    assert.equal(statusRes?.swVersion, '1.0.33');
 });
 
 test('offscreen.js scales worker pool dynamically up to 2 and stages secondary INIT until worker 0 warms the model cache', () => {
@@ -680,7 +693,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.32' }),
+                getManifest: () => ({ version: '1.0.33' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },

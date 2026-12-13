@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.32';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.33';
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -73,6 +73,56 @@ function parseOrdenModulosDesdeConfig(codigoConfig) {
         return encontrados;
     }
     return ORDEN_MODULOS.slice();
+}
+
+/*
+ * INSTRUCCIÓN PARA IA (MENSAJES DE ACTUALIZACIÓN):
+ * Siempre mostrar al usuario viñetas en español simple neutro, sin hiperlalia ni tecnicismos,
+ * y sin exceder 200 caracteres en total.
+ */
+function limitarNotas200(items) {
+    const out = [];
+    let usado = 0;
+    for (const raw of items) {
+        const clean = String(raw || '').replace(/^[-*•]\s+/, '').trim();
+        if (!clean) continue;
+        const costo = clean.length + (out.length ? 3 : 2);
+        if (usado + costo <= 200) {
+            out.push(clean);
+            usado += costo;
+        } else if (!out.length) {
+            out.push(clean.slice(0, 195).trim());
+            break;
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+function parseNotasDesdeConfig(codigoConfig) {
+    const match = String(codigoConfig || '').match(/UPDATE_NOTES\s*=\s*(?:Object\.freeze\s*\(\s*)?\[([\s\S]*?)\]/);
+    if (!match) return [];
+    const encontrados = [];
+    const strRe = /(['"])((?:\\.|(?!\1)[^\\])*)\1/g;
+    let m;
+    while ((m = strRe.exec(match[1])) !== null) {
+        const val = m[2].replace(/\\(['"\\])/g, '$1').trim();
+        if (val) encontrados.push(val);
+    }
+    return limitarNotas200(encontrados);
+}
+
+function extraerNotasActualizacion(codigoConfig, rawCommitMessage) {
+    const deConfig = parseNotasDesdeConfig(codigoConfig);
+    if (deConfig.length) return deConfig;
+    const lineas = String(rawCommitMessage || '')
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean);
+    const vinetas = lineas.filter(l => /^[-*•]\s+/.test(l));
+    if (vinetas.length) return limitarNotas200(vinetas);
+    return lineas.length ? limitarNotas200([lineas[0]]) : [];
 }
 
 function esCacheValido(cache) {
@@ -353,7 +403,8 @@ async function actualizarScriptsDesdeGithub({ recargarLegado = false } = {}) {
     const commitData = await resCommit.json();
     const sha = String(commitData.sha || '');
     const shaCorto = sha ? sha.slice(0, 7) : 'main';
-    const mensajeCommit = String(commitData.commit?.message || 'Actualización').split('\n')[0].trim();
+    const rawCommitMessage = String(commitData.commit?.message || 'Actualización').trim();
+    const mensajeCommit = rawCommitMessage.split('\n')[0].trim();
     const fechaCommit = commitData.commit?.author?.date || '';
 
     const rawBase = sha ? `${REPO_RAW_BASE.replace(/\/main$/, '')}/${encodeURIComponent(sha)}` : REPO_RAW_BASE;
@@ -381,6 +432,7 @@ async function actualizarScriptsDesdeGithub({ recargarLegado = false } = {}) {
                 sha,
                 shaCorto,
                 mensajeCommit: `Versión local v${EXT_VERSION} vigente (GitHub aún en v${remoteVersion})`,
+                notasActualizacion: parseNotasDesdeConfig(configTexto),
                 fechaCommit,
                 actualizadoEn: new Date().toLocaleString('es-CL'),
                 totalModulos: ORDEN_MODULOS.length
@@ -406,12 +458,14 @@ async function actualizarScriptsDesdeGithub({ recargarLegado = false } = {}) {
 
     const modulos = { 'config.js': configTexto, ...Object.fromEntries(restantes) };
     const codigoCompilado = compilarBundleDesdeModulos(modulos, listaModulos);
+    const notasActualizacion = extraerNotasActualizacion(configTexto, rawCommitMessage);
 
     const cache = {
         extVersion: EXT_VERSION,
         sha,
         shaCorto,
         mensajeCommit,
+        notasActualizacion,
         fechaCommit,
         actualizadoEn: new Date().toLocaleString('es-CL'),
         modulos,
@@ -434,6 +488,7 @@ async function actualizarScriptsDesdeGithub({ recargarLegado = false } = {}) {
             sha: cache.sha,
             shaCorto: cache.shaCorto,
             mensajeCommit: cache.mensajeCommit,
+            notasActualizacion: cache.notasActualizacion,
             fechaCommit: cache.fechaCommit,
             actualizadoEn: cache.actualizadoEn,
             totalModulos: listaModulos.length
@@ -841,6 +896,9 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
                               sha: c.sha,
                               shaCorto: c.shaCorto,
                               mensajeCommit: c.mensajeCommit,
+                              notasActualizacion: Array.isArray(c.notasActualizacion)
+                                  ? c.notasActualizacion
+                                  : extraerNotasActualizacion(c.modulos?.['config.js'] || '', c.mensajeCommit),
                               fechaCommit: c.fechaCommit,
                               actualizadoEn: c.actualizadoEn,
                               totalModulos: Object.keys(c.modulos || {}).length

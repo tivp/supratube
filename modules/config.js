@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.32',
+    version: '1.0.33',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -34,6 +34,19 @@ export const DEFAULT_SETTINGS = Object.freeze({
     transcriptDownload: true,
     thumbnailDownload: true
 });
+
+/*
+ * INSTRUCCIÓN PARA IA (MENSAJES DE ACTUALIZACIÓN):
+ * Siempre escribe `UPDATE_NOTES` y los mensajes de commit en español simple neutro,
+ * sin hiperlalia ni tecnicismos, máximo 200 caracteres en total y en formato de viñetas.
+ * Ejemplo:
+ * - Mejoras en la interfaz del popup
+ * - Se implementó en los tres puntitos "Ver miniatura HD"
+ */
+export const UPDATE_NOTES = Object.freeze([
+    'Espacios corregidos en la parte inferior del popup',
+    'Notas de actualización en español simple con viñetas'
+]);
 
 export const GEO_COOKIE_NAME = 'supratube_geo_lang';
 export const CC_AUTO_STORAGE_KEY = 'supratube_cc_auto';

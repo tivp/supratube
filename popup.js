@@ -1,10 +1,10 @@
 // Popup de SupraTube: toggles persistentes y sincronización de módulos desde GitHub.
 
-import { DEFAULT_SETTINGS } from './modules/config.js';
+import { DEFAULT_SETTINGS, UPDATE_NOTES } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.32';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.33';
 let langIconUid = 0;
 
 // Bandera estilo FatCow (rectángulo satinado con borde sutil) y globo globalista SVG adaptativo al tema.
@@ -282,14 +282,53 @@ for (const el of [...checkboxes, ...selects]) {
     });
 }
 
-function mostrarEstado(texto, tipo = '') {
-    estadoEl.textContent = texto;
+/*
+ * INSTRUCCIÓN PARA IA (MENSAJES DE ACTUALIZACIÓN):
+ * Mostrar siempre notas en español simple neutro, sin hiperlalia, máximo 200 caracteres en total
+ * y en formato de lista con viñetas (ej.: "- Mejoras en la interfaz del popup").
+ */
+function normalizarNotasPopup(cache) {
+    if (Array.isArray(cache?.notasActualizacion) && cache.notasActualizacion.length) {
+        return cache.notasActualizacion.map(n => String(n || '').trim()).filter(Boolean);
+    }
+    const raw = String(cache?.mensajeCommit || '').trim();
+    if (!raw) return [];
+    const bullets = raw
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(l => /^[-*•]\s+/.test(l))
+        .map(l => l.replace(/^[-*•]\s+/, '').trim())
+        .filter(Boolean);
+    if (bullets.length) return bullets;
+    const oneLine = raw.split(/\r?\n/)[0].trim();
+    return oneLine ? [oneLine.slice(0, 200)] : [];
+}
+
+function mostrarEstado(texto, tipo = '', notas = []) {
+    estadoEl.replaceChildren();
     estadoEl.className = tipo ? `estado-sync ${tipo}` : 'estado-sync';
+
+    const titulo = document.createElement('div');
+    titulo.className = 'estado-sync-titulo';
+    titulo.textContent = texto;
+    estadoEl.appendChild(titulo);
+
+    const items = Array.isArray(notas) ? notas.map(n => String(n || '').trim()).filter(Boolean) : [];
+    if (items.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'estado-notas';
+        for (const item of items) {
+            const li = document.createElement('li');
+            li.textContent = item;
+            ul.appendChild(li);
+        }
+        estadoEl.appendChild(ul);
+    }
 }
 
 function pintarEstadoGuardado(respuesta) {
     if (!respuesta || !respuesta.ok) {
-        mostrarEstado(respuesta?.error || `Usando versión local v${EXT_VERSION}`);
+        mostrarEstado(respuesta?.error || `Usando versión local v${EXT_VERSION}`, '', UPDATE_NOTES);
         return;
     }
 
@@ -302,21 +341,28 @@ function pintarEstadoGuardado(respuesta) {
             ? ''
             : ' · Activa "Permitir scripts de usuario" para aplicar los cambios en vivo';
         mostrarEstado(
-            `Sincronizado #${c.shaCorto} (${c.mensajeCommit}) · ${c.actualizadoEn}${avisoPermiso}`,
-            respuesta.userScriptsActivo ? 'ok' : ''
+            `Sincronizado #${c.shaCorto} · ${c.actualizadoEn}${avisoPermiso}`,
+            respuesta.userScriptsActivo ? 'ok' : '',
+            normalizarNotasPopup(c)
         );
     } else if (!respuesta.userScriptsActivo) {
         mostrarEstado(
-            `Usando módulos locales v${EXT_VERSION}. Activa "Permitir scripts de usuario" para auto-actualizar desde GitHub.`
+            `Usando módulos locales v${EXT_VERSION}. Activa "Permitir scripts de usuario" para auto-actualizar desde GitHub.`,
+            '',
+            UPDATE_NOTES
         );
     } else {
-        mostrarEstado(`Usando módulos locales v${EXT_VERSION}. Pulsa el botón para traer la última versión de GitHub.`);
+        mostrarEstado(
+            `Usando módulos locales v${EXT_VERSION}. Pulsa el botón para traer la última versión de GitHub.`,
+            '',
+            UPDATE_NOTES
+        );
     }
 }
 
 chrome.runtime.sendMessage({ action: 'SUPRATUBE_GET_STATUS' }, respuesta => {
     if (chrome.runtime.lastError) {
-        mostrarEstado(`Usando versión local v${EXT_VERSION}`);
+        mostrarEstado(`Usando versión local v${EXT_VERSION}`, '', UPDATE_NOTES);
         return;
     }
     pintarEstadoGuardado(respuesta);
@@ -351,13 +397,15 @@ btnActualizar.addEventListener('click', () => {
 
         if (respuesta.userScriptsActivo) {
             mostrarEstado(
-                `¡Actualizado! Commit #${c.shaCorto} (${c.mensajeCommit}) · ${c.actualizadoEn}${extraTabs}`,
-                'ok'
+                `¡Actualizado! #${c.shaCorto} · ${c.actualizadoEn}${extraTabs}`,
+                'ok',
+                normalizarNotasPopup(c)
             );
         } else {
             mostrarEstado(
                 `Descargado #${c.shaCorto}, pero falta activar "Permitir scripts de usuario" en los detalles de la extensión.`,
-                'error'
+                'error',
+                normalizarNotasPopup(c)
             );
         }
 
