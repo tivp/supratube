@@ -8,13 +8,18 @@ import {
     sanitizeTranscriptFilename,
     chooseTranscriptDownloadTrack,
     buildGetTranscriptParamsCandidates,
+    buildThumbnailCandidates,
+    resolveMaxResThumbnailUrl,
     extractVideoTranscript,
     extractAiVideoTranscript,
     createTranscriptDownloadController,
     TD_IA_ITEM_ATTR,
     TD_IA_DOWNLOAD_ATTR,
+    TD_THUMB_ATTR,
     TD_HEROICON_SVG_URL,
-    TD_HEROICON_FALLBACK_URL
+    TD_HEROICON_FALLBACK_URL,
+    TD_THUMB_ICON_SVG_URL,
+    TD_THUMB_ICON_FALLBACK_URL
 } from '../modules/transcript-download.js';
 import {
     getTtState,
@@ -544,25 +549,35 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     const injectedShorts = shortsDd.querySelectorAll('[data-supratube-td-item="1"]');
     const injectedShortsIa = shortsDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`);
     const injectedShortsIaDl = shortsDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
+    const injectedShortsThumb = shortsDd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`);
     assert.equal(injectedShorts.length, 1);
     assert.equal(injectedShortsIa.length, 0);
     assert.equal(injectedShortsIaDl.length, 1);
+    assert.equal(injectedShortsThumb.length, 1);
     assert.ok(injectedShorts[0].classList.contains('supratube-td-shorts'));
     assert.ok(injectedShorts[0].classList.contains('supratube-td-dark'));
     assert.equal(injectedShorts[0].querySelector('svg'), null);
     assert.match(injectedShortsIaDl[0].textContent, /Descargar transcripción IA/);
+    assert.match(injectedShortsThumb[0].textContent, /Ver miniatura HD/);
     const imgIcon = injectedShorts[0].querySelector('img.supratube-td-icon-img');
     assert.ok(imgIcon);
     assert.match(TD_HEROICON_SVG_URL, /^https:\/\/.*heroicons.*\.svg/i);
     assert.equal(imgIcon.src, TD_HEROICON_SVG_URL);
     imgIcon.dispatchEvent({ type: 'error' });
     assert.equal(imgIcon.src, TD_HEROICON_FALLBACK_URL);
+    const thumbIcon = injectedShortsThumb[0].querySelector('img.supratube-td-icon-img');
+    assert.ok(thumbIcon);
+    assert.equal(thumbIcon.src, TD_THUMB_ICON_SVG_URL);
+    thumbIcon.dispatchEvent({ type: 'error' });
+    assert.equal(thumbIcon.src, TD_THUMB_ICON_FALLBACK_URL);
     assert.equal(subDd.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
     assert.equal(subDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
     assert.equal(subDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
-    // Inserted immediately after Subtítulos (Descripción[0], Modo ambiente[1], Subtítulos[2], Descargar[3], Descargar IA[4]).
+    assert.equal(subDd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 0);
+    // Inserted immediately after Subtítulos (Descripción[0], Modo ambiente[1], Subtítulos[2], Descargar[3], Descargar IA[4], Ver miniatura HD[5]).
     assert.equal(list.children[3].getAttribute('data-supratube-td-item'), '1');
     assert.equal(list.children[4].getAttribute(TD_IA_DOWNLOAD_ATTR), '1');
+    assert.equal(list.children[5].getAttribute(TD_THUMB_ATTR), '1');
     // Expanded tight inline sizing so item is not clipped or wrapped narrowly.
     assert.ok(parseFloat(sheet.style.maxHeight) > 455.762);
     assert.ok(parseFloat(sheet.style.maxWidth) >= 240);
@@ -575,6 +590,7 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     assert.equal(shortsDd.querySelectorAll('[data-supratube-td-item="1"]').length, 1);
     assert.equal(shortsDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
     assert.equal(shortsDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 1);
+    assert.equal(shortsDd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 1);
 
     // Closing the dropdown removes the injected items so reusing the dropdown never leaks elsewhere.
     shortsDd.style.display = 'none';
@@ -582,6 +598,7 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     assert.equal(shortsDd.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
     assert.equal(shortsDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
     assert.equal(shortsDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
+    assert.equal(shortsDd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 0);
 
     // Watch context: only inject for ytd-watch-metadata positionTarget, not sidebar compact video card!
     const { doc: wDoc, win: wWin } = createMenuFakeDom({ pathname: '/watch', search: '?v=4Pg9rUF1RQ0', videoTitle: 'Watch Pro' });
@@ -636,11 +653,14 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     const watchInjected = watchDd.querySelector('[data-supratube-td-item="1"]');
     const watchInjectedIa = watchDd.querySelector(`[${TD_IA_ITEM_ATTR}="1"]`);
     const watchInjectedIaDl = watchDd.querySelector(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
+    const watchInjectedThumb = watchDd.querySelector(`[${TD_THUMB_ATTR}="1"]`);
     assert.ok(watchInjected);
     assert.equal(watchInjectedIa, null);
     assert.ok(watchInjectedIaDl);
+    assert.ok(watchInjectedThumb);
     assert.equal(listbox.children[0], watchInjected);
     assert.equal(listbox.children[1], watchInjectedIaDl);
+    assert.equal(listbox.children[2], watchInjectedThumb);
     assert.ok(parseFloat(watchPopup.style.maxWidth) >= 240);
     assert.ok(parseFloat(watchPopup.style.maxHeight) > 52);
 
@@ -656,6 +676,7 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     assert.equal(wDoc.querySelectorAll('[data-supratube-td-item="1"]').length, 0);
     assert.equal(wDoc.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
     assert.equal(wDoc.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
+    assert.equal(wDoc.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 0);
 });
 
 test('Shorts Subtítulos IA survives capture-phase bindManualCaptionListeners, prefers #shorts-player over #movie_player, and ignores unrelated Shorts menu items', async () => {
@@ -1364,4 +1385,138 @@ test('extractAiVideoTranscript applies aiTranslate and aiTranslateLang popup set
     const ruRes = await extractAiVideoTranscript({ videoId: vid, userLang: 'es', doc, win });
     assert.equal(cmds.find(c => c.action === 'start')?.targetLang, '-ru');
     assert.match(ruRes.text, /Raw English text\./);
+});
+
+test('buildThumbnailCandidates and resolveMaxResThumbnailUrl resolve max-res Watch/Shorts thumbnails and reject 120x90 placeholders', async () => {
+    const watchCands = buildThumbnailCandidates('q6fgVVmdpgY', { isShorts: false });
+    assert.deepEqual(watchCands.slice(0, 5), [
+        'https://i.ytimg.com/vi/q6fgVVmdpgY/maxresdefault.jpg',
+        'https://i.ytimg.com/vi_webp/q6fgVVmdpgY/maxresdefault.webp',
+        'https://i.ytimg.com/vi/q6fgVVmdpgY/hq720.jpg',
+        'https://i.ytimg.com/vi/q6fgVVmdpgY/sddefault.jpg',
+        'https://i.ytimg.com/vi/q6fgVVmdpgY/hqdefault.jpg'
+    ]);
+
+    const shortsCands = buildThumbnailCandidates('tPEE9ZwTmy0', {
+        isShorts: true,
+        playerResponse: {
+            videoDetails: {
+                thumbnail: {
+                    thumbnails: [
+                        { url: 'https://i.ytimg.com/vi/tPEE9ZwTmy0/hqdefault.jpg', width: 480, height: 360 },
+                        { url: 'https://i.ytimg.com/vi/tPEE9ZwTmy0/maxres_custom_1.jpg', width: 1920, height: 1080 }
+                    ]
+                }
+            }
+        }
+    });
+    assert.equal(shortsCands[0], 'https://i.ytimg.com/vi/tPEE9ZwTmy0/maxres_custom_1.jpg');
+    assert.equal(shortsCands[1], 'https://i.ytimg.com/vi/tPEE9ZwTmy0/oardefault.jpg');
+    assert.ok(shortsCands.indexOf('https://i.ytimg.com/vi/tPEE9ZwTmy0/oar2.jpg') < shortsCands.indexOf('https://i.ytimg.com/vi/tPEE9ZwTmy0/sddefault.jpg'));
+
+    // Reject 120x90 placeholder on maxresdefault and 404 on webp/hq720/sddefault, picking hqdefault.jpg (480x360)
+    const oldBest = await resolveMaxResThumbnailUrl({
+        videoId: 'jNQXAC9IVRw',
+        isShorts: false,
+        probeImageFn: async url => {
+            if (url.endsWith('/maxresdefault.jpg')) return { ok: false, width: 120, height: 90 };
+            if (url.endsWith('/hqdefault.jpg')) return { ok: true, width: 480, height: 360 };
+            return { ok: false, width: 0, height: 0 };
+        }
+    });
+    assert.equal(oldBest.url, 'https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg');
+    assert.equal(oldBest.width, 480);
+
+    // Shorts vertical cascade picks oar2.jpg when oardefault & maxresdefault fail
+    const shortBest = await resolveMaxResThumbnailUrl({
+        videoId: 'tPEE9ZwTmy0',
+        isShorts: true,
+        probeImageFn: async url => {
+            if (url.endsWith('/oar2.jpg')) return { ok: true, width: 854, height: 470 };
+            return { ok: false, width: 0, height: 0 };
+        }
+    });
+    assert.equal(shortBest.url, 'https://i.ytimg.com/vi/tPEE9ZwTmy0/oar2.jpg');
+    assert.equal(shortBest.width, 854);
+});
+
+test('controller Ver miniatura HD opens max-res thumbnail in a new tab synchronously or falls back to anchor if popup blocked', async () => {
+    const { doc, win } = createMenuFakeDom({ pathname: '/watch', search: '?v=q6fgVVmdpgY', videoTitle: 'MrBeast Watch' });
+    const openedCalls = [];
+    let allowWinOpen = true;
+    win.open = (url, target, features) => {
+        openedCalls.push({ url, target, features, blocked: !allowWinOpen });
+        return allowWinOpen ? { closed: false } : null;
+    };
+
+    const watchMeta = doc.createElement('ytd-watch-metadata');
+    const watchBtn = doc.createElement('button');
+    watchMeta.appendChild(watchBtn);
+    doc.body.appendChild(watchMeta);
+
+    const popup = doc.createElement('ytd-menu-popup-renderer');
+    const listbox = doc.createElement('tp-yt-paper-listbox');
+    listbox.id = 'items';
+    const rep = doc.createElement('ytd-menu-service-item-renderer');
+    rep.textContent = 'Denunciar';
+    listbox.appendChild(rep);
+    popup.appendChild(listbox);
+
+    const dd = doc.createElement('tp-yt-iron-dropdown');
+    dd.positionTarget = watchBtn;
+    dd.appendChild(popup);
+    doc.body.appendChild(dd);
+
+    const anchorClicks = [];
+    const origCreateEl = doc.createElement.bind(doc);
+    doc.createElement = tag => {
+        const el = origCreateEl(tag);
+        if (String(tag).toLowerCase() === 'a') {
+            el.click = () => anchorClicks.push({ href: el.href, target: el.target, rel: el.rel });
+        }
+        return el;
+    };
+
+    const ctrl = createTranscriptDownloadController({
+        doc,
+        win,
+        probeImageFn: async url => (
+            url.endsWith('/maxresdefault.jpg')
+                ? { ok: true, width: 1280, height: 720 }
+                : { ok: false, width: 0, height: 0 }
+        )
+    });
+    ctrl.setEnabled(true);
+    ctrl.scan();
+
+    // Allow pre-warm probe to populate thumbCache
+    await new Promise(r => setTimeout(r, 25));
+
+    const thumbBtn = dd.querySelector(`[${TD_THUMB_ATTR}="1"]`);
+    assert.ok(thumbBtn);
+    assert.match(thumbBtn.textContent, /Ver miniatura HD/);
+
+    // First click uses cached URL synchronously with window.open
+    thumbBtn.click();
+    assert.equal(openedCalls.length, 1);
+    assert.deepEqual(openedCalls[0], {
+        url: 'https://i.ytimg.com/vi/q6fgVVmdpgY/maxresdefault.jpg',
+        target: '_blank',
+        features: 'noopener,noreferrer',
+        blocked: false
+    });
+    assert.equal(anchorClicks.length, 0);
+
+    // If window.open is blocked (returns null), falls back cleanly to <a target="_blank" rel="noopener noreferrer">
+    allowWinOpen = false;
+    thumbBtn.click();
+    assert.equal(anchorClicks.length, 1);
+    assert.deepEqual(anchorClicks[0], {
+        href: 'https://i.ytimg.com/vi/q6fgVVmdpgY/maxresdefault.jpg',
+        target: '_blank',
+        rel: 'noopener noreferrer'
+    });
+
+    await new Promise(r => setTimeout(r, 200));
+    ctrl.destroy();
 });

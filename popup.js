@@ -3,7 +3,8 @@
 import { DEFAULT_SETTINGS } from './modules/config.js';
 
 const SETTINGS_KEY = 'supratube_settings';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.25';
+const POPUP_THEME_KEY = 'supratube_popup_theme';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.26';
 const MODEL_BENCH_SCORES = Object.freeze({
     turbo: Object.freeze({ nota: '6,16/10', es: '79,3%', en: '81,3%', ru: '75,3%', zh: '40,0%', ja: '19,9%' }),
     'large-v3': Object.freeze({ nota: '5,91/10', es: '76,2%', en: '81,6%', ru: '72,4%', zh: '42,3%', ja: '21,4%' }),
@@ -25,10 +26,49 @@ const pruebaJaEl = document.getElementById('prueba-score-ja');
 const btnActualizar = document.getElementById('btn-actualizar-scripts');
 const estadoEl = document.getElementById('estado-actualizacion');
 const btnPermiso = document.getElementById('btn-permiso-userscripts');
+const btnTema = document.getElementById('btn-tema-popup');
+const iconoSol = btnTema?.querySelector('.icono-sol');
+const iconoLuna = btnTema?.querySelector('.icono-luna');
 
 const filaTraduccionEl = document.getElementById('fila-idioma-traduccion');
 const aiTranslateCb = checkboxes.find(cb => cb.dataset.setting === 'aiTranslate');
 const aiTranslateLangSel = selects.find(sel => sel.dataset.setting === 'aiTranslateLang');
+
+function aplicarTemaPopup(tema) {
+    const esDia = tema === 'light';
+    document.body.classList.toggle('tema-dia', esDia);
+    if (iconoSol) iconoSol.hidden = esDia;
+    if (iconoLuna) iconoLuna.hidden = !esDia;
+    if (btnTema) {
+        const label = esDia ? 'Cambiar a tema noche' : 'Cambiar a tema día';
+        btnTema.title = label;
+        btnTema.setAttribute('aria-label', label);
+        btnTema.setAttribute('aria-pressed', String(esDia));
+    }
+}
+
+try {
+    aplicarTemaPopup(localStorage.getItem(POPUP_THEME_KEY) || 'dark');
+} catch {
+    aplicarTemaPopup('dark');
+}
+
+chrome.storage.local.get(POPUP_THEME_KEY, datos => {
+    if (!chrome.runtime.lastError && datos?.[POPUP_THEME_KEY]) {
+        const tema = datos[POPUP_THEME_KEY] === 'light' ? 'light' : 'dark';
+        aplicarTemaPopup(tema);
+        try { localStorage.setItem(POPUP_THEME_KEY, tema); } catch {}
+    }
+});
+
+if (btnTema) {
+    btnTema.addEventListener('click', () => {
+        const next = document.body.classList.contains('tema-dia') ? 'dark' : 'light';
+        aplicarTemaPopup(next);
+        try { localStorage.setItem(POPUP_THEME_KEY, next); } catch {}
+        chrome.storage.local.set({ [POPUP_THEME_KEY]: next });
+    });
+}
 
 function syncTranslateControls(enabled) {
     const isOn = Boolean(enabled);

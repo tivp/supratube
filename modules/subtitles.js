@@ -7371,10 +7371,13 @@ export const __supratubeTdExports = (() => {
     const TD_ITEM_ATTR = 'data-supratube-td-item';
     const TD_IA_ITEM_ATTR = 'data-supratube-ia-menu-item';
     const TD_IA_DOWNLOAD_ATTR = 'data-supratube-td-ia-item';
+    const TD_THUMB_ATTR = 'data-supratube-thumb-item';
     const TD_TOAST_ID = 'supratube-td-toast';
     const TD_BLOCK_SIZE = 200;
     const TD_HEROICON_SVG_URL = 'https://api.iconify.design/heroicons/arrow-down-tray.svg';
     const TD_HEROICON_FALLBACK_URL = 'https://cdn.jsdelivr.net/npm/heroicons@2.2.0/24/outline/arrow-down-tray.svg';
+    const TD_THUMB_ICON_SVG_URL = 'https://api.iconify.design/heroicons/photo.svg';
+    const TD_THUMB_ICON_FALLBACK_URL = 'https://cdn.jsdelivr.net/npm/heroicons@2.2.0/24/outline/photo.svg';
 
     const TD_INNERTUBE_CLIENTS = Object.freeze([
         {
@@ -8453,14 +8456,14 @@ export const __supratubeTdExports = (() => {
         }
     }
 
-    function tdBuildDownloadIcon(doc) {
+    function tdBuildMenuIcon(doc, primaryUrl, fallbackUrl) {
         const wrap = doc.createElement('span');
         wrap.className = 'supratube-td-icon';
         wrap.setAttribute('aria-hidden', 'true');
         const img = doc.createElement('img');
         img.className = 'supratube-td-icon-img';
-        img.src = TD_HEROICON_SVG_URL;
-        img.setAttribute('src', TD_HEROICON_SVG_URL);
+        img.src = primaryUrl;
+        img.setAttribute('src', primaryUrl);
         img.setAttribute('width', '22');
         img.setAttribute('height', '22');
         img.setAttribute('alt', '');
@@ -8471,11 +8474,136 @@ export const __supratubeTdExports = (() => {
         img.addEventListener?.('error', () => {
             if (usedFallback) return;
             usedFallback = true;
-            img.src = TD_HEROICON_FALLBACK_URL;
-            img.setAttribute('src', TD_HEROICON_FALLBACK_URL);
+            img.src = fallbackUrl;
+            img.setAttribute('src', fallbackUrl);
         });
         wrap.appendChild(img);
         return wrap;
+    }
+
+    function tdBuildDownloadIcon(doc) {
+        return tdBuildMenuIcon(doc, TD_HEROICON_SVG_URL, TD_HEROICON_FALLBACK_URL);
+    }
+
+    /** Build ordered max-res thumbnail candidates for Watch and Shorts videos. */
+    function buildThumbnailCandidates(videoId, { isShorts = false, playerResponse = null } = {}) {
+        const vid = String(videoId || '').trim();
+        if (!vid) return [];
+
+        const prThumbs = Array.isArray(playerResponse?.videoDetails?.thumbnail?.thumbnails)
+            ? playerResponse.videoDetails.thumbnail.thumbnails
+            : [];
+        const highResPlayerUrls = prThumbs
+            .filter(t => {
+                const u = String(t?.url || '');
+                if (!u.startsWith('https://')) return false;
+                const w = Number(t?.width) || 0;
+                const h = Number(t?.height) || 0;
+                return w >= 1280 || h >= 720 || /_custom_/i.test(u);
+            })
+            .sort((a, b) => ((Number(b?.width) || 0) * (Number(b?.height) || 0)) - ((Number(a?.width) || 0) * (Number(a?.height) || 0)))
+            .map(t => String(t.url));
+
+        const base = `https://i.ytimg.com/vi/${vid}`;
+        const webpBase = `https://i.ytimg.com/vi_webp/${vid}`;
+        const cascade = isShorts
+            ? [
+                ...highResPlayerUrls,
+                `${base}/oardefault.jpg`,
+                `${base}/maxresdefault.jpg`,
+                `${base}/oar2.jpg`,
+                `${webpBase}/maxresdefault.webp`,
+                `${base}/hq720.jpg`,
+                `${base}/sddefault.jpg`,
+                `${base}/hqdefault.jpg`
+            ]
+            : [
+                ...highResPlayerUrls,
+                `${base}/maxresdefault.jpg`,
+                `${webpBase}/maxresdefault.webp`,
+                `${base}/hq720.jpg`,
+                `${base}/sddefault.jpg`,
+                `${base}/hqdefault.jpg`,
+                `${base}/mqdefault.jpg`
+            ];
+
+        return Array.from(new Set(cascade.filter(Boolean)));
+    }
+
+    function tdProbeImageUrl(url, win, timeoutMs = 3500) {
+        const ImageCtor = win?.Image || (typeof Image === 'function' ? Image : null);
+        if (typeof ImageCtor !== 'function') {
+            return Promise.resolve({ ok: false, width: 0, height: 0 });
+        }
+        return new Promise(resolve => {
+            let done = false;
+            const img = new ImageCtor();
+            const finish = res => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                img.onload = null;
+                img.onerror = null;
+                resolve(res);
+            };
+            const timer = setTimeout(() => finish({ ok: false, width: 0, height: 0 }), timeoutMs);
+            if (typeof timer?.unref === 'function') timer.unref();
+            img.referrerPolicy = 'no-referrer';
+            img.onload = () => {
+                const w = Number(img.naturalWidth || img.width || 0);
+                const h = Number(img.naturalHeight || img.height || 0);
+                finish({ ok: w > 120 && h > 90, width: w, height: h });
+            };
+            img.onerror = () => finish({ ok: false, width: 0, height: 0 });
+            img.src = url;
+        });
+    }
+
+    /** Resolve highest-available thumbnail URL for a YouTube video, rejecting 120x90 placeholders and 404s. */
+    async function resolveMaxResThumbnailUrl({ videoId, isShorts = false, playerResponse = null, win = null, probeImageFn = null } = {}) {
+        const vid = String(videoId || '').trim();
+        const candidates = buildThumbnailCandidates(vid, { isShorts, playerResponse });
+        if (!candidates.length) return null;
+
+        const probe = typeof probeImageFn === 'function' ? probeImageFn : (u => tdProbeImageUrl(u, win));
+        for (const url of candidates) {
+            try {
+                const res = await probe(url);
+                const w = Number(res?.width || 0);
+                const h = Number(res?.height || 0);
+                if (res?.ok && w > 120) {
+                    return { url, width: w, height: h, fallback: false };
+                }
+            } catch {}
+        }
+
+        return {
+            url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+            width: 480,
+            height: 360,
+            fallback: true
+        };
+    }
+
+    function tdOpenUrlInNewTab(win, doc, url) {
+        if (!url) return false;
+        try {
+            const opened = win?.open?.(url, '_blank', 'noopener,noreferrer');
+            if (opened) return true;
+        } catch {}
+        if (!doc?.createElement) return false;
+        const a = doc.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        if (a.style) a.style.display = 'none';
+        a.setAttribute?.('href', url);
+        a.setAttribute?.('target', '_blank');
+        a.setAttribute?.('rel', 'noopener noreferrer');
+        (doc.body || doc.documentElement)?.appendChild?.(a);
+        try { a.click?.(); } catch {}
+        try { a.remove?.(); } catch {}
+        return true;
     }
 
     function tdIsDarkTheme(doc, sibColor) {
@@ -8515,7 +8643,8 @@ export const __supratubeTdExports = (() => {
             if (
                 items[i].getAttribute?.(TD_ITEM_ATTR) === '1' ||
                 items[i].getAttribute?.(TD_IA_ITEM_ATTR) === '1' ||
-                items[i].getAttribute?.(TD_IA_DOWNLOAD_ATTR) === '1'
+                items[i].getAttribute?.(TD_IA_DOWNLOAD_ATTR) === '1' ||
+                items[i].getAttribute?.(TD_THUMB_ATTR) === '1'
             ) continue;
             const role = items[i].getAttribute?.('role');
             if (role === 'menuitemradio' || items[i].getAttribute?.('aria-checked') === 'true') return true;
@@ -9217,9 +9346,9 @@ export const __supratubeTdExports = (() => {
         return formatResult({ workerCount: WORKER_COUNT, chunkCount: 1, fromCache: false });
     }
 
-    function tdBuildDownloadMenuItem(doc, kind, attrName, defaultLabel, siblingHeight, siblingColor, isDark, onActivate) {
+    function tdBuildMenuActionItem(doc, kind, attrName, primaryIconUrl, fallbackIconUrl, defaultLabel, siblingHeight, siblingColor, isDark, onActivate) {
         const btn = tdBuildMenuBtnBase(doc, kind, attrName, siblingHeight, siblingColor, isDark);
-        const icon = tdBuildDownloadIcon(doc);
+        const icon = tdBuildMenuIcon(doc, primaryIconUrl, fallbackIconUrl);
         const label = doc.createElement('span');
         label.className = 'supratube-td-label';
         label.textContent = defaultLabel;
@@ -9235,13 +9364,17 @@ export const __supratubeTdExports = (() => {
     }
 
     function tdCreateMenuItem(doc, kind, siblingHeight, siblingColor, isDark, onActivate) {
-        return tdBuildDownloadMenuItem(doc, kind, TD_ITEM_ATTR, 'Descargar transcripción', siblingHeight, siblingColor, isDark, onActivate);
+        return tdBuildMenuActionItem(doc, kind, TD_ITEM_ATTR, TD_HEROICON_SVG_URL, TD_HEROICON_FALLBACK_URL, 'Descargar transcripción', siblingHeight, siblingColor, isDark, onActivate);
     }
 
     function tdCreateIaDownloadMenuItem(doc, kind, siblingHeight, siblingColor, isDark, busyText, onActivate) {
-        const btn = tdBuildDownloadMenuItem(doc, kind, TD_IA_DOWNLOAD_ATTR, busyText || 'Descargar transcripción IA', siblingHeight, siblingColor, isDark, onActivate);
+        const btn = tdBuildMenuActionItem(doc, kind, TD_IA_DOWNLOAD_ATTR, TD_HEROICON_SVG_URL, TD_HEROICON_FALLBACK_URL, busyText || 'Descargar transcripción IA', siblingHeight, siblingColor, isDark, onActivate);
         if (busyText) btn.setAttribute('data-busy', '1');
         return btn;
+    }
+
+    function tdCreateThumbMenuItem(doc, kind, siblingHeight, siblingColor, isDark, onActivate) {
+        return tdBuildMenuActionItem(doc, kind, TD_THUMB_ATTR, TD_THUMB_ICON_SVG_URL, TD_THUMB_ICON_FALLBACK_URL, 'Ver miniatura HD', siblingHeight, siblingColor, isDark, onActivate);
     }
 
     function tdCreateIaMenuItem(doc, kind, siblingHeight, siblingColor, isDark, active, onActivate) {
@@ -9281,6 +9414,8 @@ export const __supratubeTdExports = (() => {
         copyText = txt => tdCopyTextToClipboard(win, doc, txt),
         extractorFn = extractVideoTranscript,
         aiExtractorFn = extractAiVideoTranscript,
+        probeImageFn = null,
+        openUrlFn = null,
         isAiSubtitlesActive = null,
         onToggleAiSubtitles = null
     } = {}) {
@@ -9290,6 +9425,58 @@ export const __supratubeTdExports = (() => {
         let scanScheduled = false;
         let iaDownloadBusyVid = '';
         let iaDownloadStatus = '';
+        const thumbCache = new Map();
+        const thumbPending = new Map();
+
+        const getPlayerResponseForVid = vid => {
+            if (!vid) return null;
+            try {
+                const player = selectActivePlayer(doc, win?.location?.pathname || '', vid);
+                const pr = player?.getPlayerResponse?.();
+                if (pr && (!pr.videoDetails?.videoId || pr.videoDetails.videoId === vid)) return pr;
+            } catch {}
+            const initPr = win?.ytInitialPlayerResponse;
+            if (initPr && (!initPr.videoDetails?.videoId || initPr.videoDetails.videoId === vid)) {
+                return initPr;
+            }
+            return null;
+        };
+
+        const prewarmThumbnail = (vid, isShorts) => {
+            if (!vid) return Promise.resolve(null);
+            const key = `${vid}:${isShorts ? 's' : 'w'}`;
+            if (thumbCache.has(key)) return Promise.resolve(thumbCache.get(key));
+            if (thumbPending.has(key)) return thumbPending.get(key);
+            const p = resolveMaxResThumbnailUrl({
+                videoId: vid,
+                isShorts,
+                playerResponse: getPlayerResponseForVid(vid),
+                win,
+                probeImageFn
+            })
+                .then(res => {
+                    const url = res?.url || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+                    thumbCache.set(key, url);
+                    return url;
+                })
+                .catch(() => {
+                    const fallbackUrl = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+                    thumbCache.set(key, fallbackUrl);
+                    return fallbackUrl;
+                })
+                .finally(() => {
+                    thumbPending.delete(key);
+                });
+            thumbPending.set(key, p);
+            return p;
+        };
+
+        const openResolvedUrl = url => {
+            if (typeof openUrlFn === 'function') {
+                return openUrlFn(url, win, doc);
+            }
+            return tdOpenUrlInNewTab(win, doc, url);
+        };
 
         const checkAiActive = vid => {
             if (typeof isAiSubtitlesActive === 'function') {
@@ -9507,8 +9694,45 @@ export const __supratubeTdExports = (() => {
             }
         };
 
+        const handleThumbActivate = async (btn, labelEl, dropdown) => {
+            if (btn.getAttribute('data-busy') === '1') return;
+            const vid = getVideoId(win?.location?.href || '');
+            if (!vid) {
+                tdShowToast(doc, 'No se detectó un video activo', 'error');
+                return;
+            }
+            const isShorts = isShortsUrl(win?.location?.pathname || '');
+            const key = `${vid}:${isShorts ? 's' : 'w'}`;
+
+            // Fast synchronous path when pre-warmed so Chrome never treats window.open as a delayed popup.
+            const cachedUrl = thumbCache.get(key);
+            if (cachedUrl) {
+                openResolvedUrl(cachedUrl);
+                setTimeout(() => {
+                    try { dropdown?.close?.(); } catch {}
+                }, 150);
+                return;
+            }
+
+            btn.setAttribute('data-busy', '1');
+            labelEl.textContent = 'Buscando miniatura HD...';
+            try {
+                const bestUrl = await prewarmThumbnail(vid, isShorts);
+                openResolvedUrl(bestUrl || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
+                setTimeout(() => {
+                    try { dropdown?.close?.(); } catch {}
+                    labelEl.textContent = 'Ver miniatura HD';
+                    btn.removeAttribute?.('data-busy');
+                }, 200);
+            } catch {
+                openResolvedUrl(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
+                labelEl.textContent = 'Ver miniatura HD';
+                btn.removeAttribute?.('data-busy');
+            }
+        };
+
         const cleanupDropdown = dd => {
-            const stale = dd?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"], [${TD_IA_DOWNLOAD_ATTR}="1"]`) || [];
+            const stale = dd?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"], [${TD_IA_DOWNLOAD_ATTR}="1"], [${TD_THUMB_ATTR}="1"]`) || [];
             for (let j = 0; j < stale.length; j++) {
                 try { stale[j].remove(); } catch {}
             }
@@ -9523,7 +9747,7 @@ export const __supratubeTdExports = (() => {
             for (let i = 0; i < dropdowns.length; i++) {
                 cleanupDropdown(dropdowns[i]);
             }
-            const items = doc?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"], [${TD_IA_DOWNLOAD_ATTR}="1"]`) || [];
+            const items = doc?.querySelectorAll?.(`[${TD_ITEM_ATTR}="1"], [${TD_IA_ITEM_ATTR}="1"], [${TD_IA_DOWNLOAD_ATTR}="1"], [${TD_THUMB_ATTR}="1"]`) || [];
             for (let i = 0; i < items.length; i++) {
                 try { items[i].remove(); } catch {}
             }
@@ -9576,9 +9800,13 @@ export const __supratubeTdExports = (() => {
                     try { staleIa[k].remove(); } catch {}
                 }
                 const existingIaDl = match.listEl.querySelector?.(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
+                const existingThumb = match.listEl.querySelector?.(`[${TD_THUMB_ATTR}="1"]`);
                 const curVid = getVideoId(win?.location?.href || '');
                 const busyText = iaDownloadBusyVid && curVid && iaDownloadBusyVid === curVid ? iaDownloadStatus : '';
-                if (existingTd && existingIaDl) {
+                if (curVid) {
+                    prewarmThumbnail(curVid, match.kind === 'shorts');
+                }
+                if (existingTd && existingIaDl && existingThumb) {
                     const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
                     if (busyText) {
                         existingIaDl.setAttribute('data-busy', '1');
@@ -9626,6 +9854,11 @@ export const __supratubeTdExports = (() => {
                             handleIaDownloadActivate(btn, labelEl, dd);
                         }
                     ));
+                }
+                if (!existingThumb) {
+                    insertItem(tdCreateThumbMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
+                        handleThumbActivate(btn, labelEl, dd);
+                    }));
                 }
             }
         };
@@ -9680,10 +9913,13 @@ export const __supratubeTdExports = (() => {
         TD_ITEM_ATTR,
         TD_IA_ITEM_ATTR,
         TD_IA_DOWNLOAD_ATTR,
+        TD_THUMB_ATTR,
         TD_TOAST_ID,
         TD_BLOCK_SIZE,
         TD_HEROICON_SVG_URL,
         TD_HEROICON_FALLBACK_URL,
+        TD_THUMB_ICON_SVG_URL,
+        TD_THUMB_ICON_FALLBACK_URL,
         TD_INNERTUBE_CLIENTS,
         cleanTranscriptCueText,
         formatTranscriptTimestamp,
@@ -9692,6 +9928,8 @@ export const __supratubeTdExports = (() => {
         sanitizeTranscriptFilename,
         chooseTranscriptDownloadTrack,
         buildGetTranscriptParamsCandidates,
+        buildThumbnailCandidates,
+        resolveMaxResThumbnailUrl,
         tdRecoverRawSubtitleCues,
         extractVideoTranscript,
         extractAiVideoTranscript,

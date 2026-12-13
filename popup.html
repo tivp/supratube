@@ -9,26 +9,29 @@
         }
         body {
             margin: 0;
-            padding: 0;
-            width: 360px;
-            background: #232527;
+            padding: 10px;
+            width: 368px;
+            background: #324156;
             color: #d6dbe0;
             font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+            transition: background-color 0.16s, color 0.16s;
         }
         .popup-shell {
             background: #232527;
-            border: none;
-            border-radius: 0;
-            padding: 14px 16px;
-            box-shadow: none;
+            border: 1px solid #181a1c;
+            border-radius: 10px;
+            padding: 14px 15px;
+            box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+            transition: background-color 0.16s, border-color 0.16s, box-shadow 0.16s;
         }
         .cabecera {
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 10px;
             padding-bottom: 10px;
             border-bottom: 1px solid #35383d;
-            margin-bottom: 8px;
+            margin-bottom: 10px;
         }
         .titulo {
             font-weight: 700;
@@ -40,36 +43,58 @@
             font-size: 11px;
             color: #9aa0a6;
         }
+        .btn-tema {
+            width: 28px;
+            height: 28px;
+            padding: 0;
+            border-radius: 7px;
+            border: 1px solid #3a3f46;
+            background: #2a2d30;
+            color: #fbbf24;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+        }
+        .btn-tema:hover {
+            background: #33373c;
+            border-color: #4d535c;
+        }
         .controles {
             display: flex;
             flex-direction: column;
-            gap: 3px;
-            margin: 6px 0;
+            gap: 5px;
+            margin: 8px 0;
         }
         .toggle-row {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 8px;
-            padding: 6px 7px;
-            background: transparent;
-            border: none;
-            border-radius: 5px;
+            padding: 6px 9px;
+            background: #2a2d30;
+            border: 1px solid #363a40;
+            border-radius: 6px;
             font-size: 12px;
             color: #e4e7eb;
             cursor: pointer;
             user-select: none;
-            transition: background-color 0.14s, opacity 0.14s;
+            transition: background-color 0.14s, border-color 0.14s, opacity 0.14s;
         }
         .toggle-row:hover {
-            background: #2c2f33;
+            background: #2f3337;
+            border-color: #464b53;
         }
         .toggle-row.sub-setting {
             padding-left: 16px;
-            background: #1f2123;
+            background: #24272a;
+            border: 1px solid #33373d;
         }
         .toggle-row.sub-setting:hover {
-            background: #292c30;
+            background: #2c2f34;
+            border-color: #454a52;
         }
         .toggle-row.sub-setting.disabled {
             opacity: 0.45;
@@ -85,21 +110,22 @@
             font: 600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
             color: #f1f5f9;
             background: #1b1d1f;
-            border: none;
+            border: 1px solid #3d4249;
             border-radius: 5px;
-            padding: 4px 7px;
-            max-width: 210px;
+            padding: 3px 6px;
+            max-width: 214px;
             cursor: pointer;
         }
         .toggle-row select:focus {
             outline: 1px solid #4da3ff;
+            border-color: #4da3ff;
         }
         .pruebas-modelo-box {
-            margin: 3px 0;
+            margin: 2px 0;
             padding: 9px 11px;
             background: #1c1e20;
-            border: none;
-            border-radius: 6px;
+            border: 1px solid #34383e;
+            border-radius: 7px;
             font-size: 11px;
             line-height: 1.45;
             color: #bfc5cc;
@@ -118,6 +144,7 @@
             padding: 1px 7px;
             border-radius: 999px;
             background: #2b4c73;
+            border: 1px solid #3b6799;
             color: #eaf3ff;
             font-size: 10.5px;
             font-weight: 700;
@@ -152,7 +179,7 @@
             margin-top: 8px;
             padding: 7px 9px;
             background: #1c1e20;
-            border: none;
+            border: 1px solid #32363b;
             border-radius: 6px;
             font-size: 11px;
             color: #a8b0b8;
@@ -168,13 +195,13 @@
         .btn-actualizar {
             width: 100%;
             padding: 8px 10px;
-            border: none;
+            border: 1px solid #3b6799;
             border-radius: 6px;
             background: #2b4c73;
             color: #f8fafc;
             font: 600 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
             cursor: pointer;
-            transition: background-color 0.15s, opacity 0.15s;
+            transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
         }
         .btn-actualizar:hover:not(:disabled) {
             background: #355d8c;
@@ -186,7 +213,7 @@
         .btn-permiso {
             width: 100%;
             padding: 6px 8px;
-            border: none;
+            border: 1px solid #784d12;
             border-radius: 6px;
             background: #3b2608;
             color: #fcd34d;
@@ -200,17 +227,19 @@
             padding: 6px 8px;
             border-radius: 6px;
             background: #1c1e20;
-            border: none;
+            border: 1px solid #32363b;
             font-size: 11px;
             color: #a8b0b8;
             word-break: break-word;
         }
         .estado-sync.ok {
             background: #102a1f;
+            border-color: #1d5c42;
             color: #6ee7b7;
         }
         .estado-sync.error {
             background: #331416;
+            border-color: #6e262c;
             color: #fca5a5;
         }
         .repo-link {
@@ -225,6 +254,106 @@
             color: #8c9299;
             line-height: 1.35;
         }
+        body.tema-dia {
+            background: #cbd5e1;
+            color: #1e293b;
+        }
+        body.tema-dia .popup-shell {
+            background: #ffffff;
+            border-color: #94a3b8;
+            box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+        }
+        body.tema-dia .cabecera,
+        body.tema-dia .actualizacion-box,
+        body.tema-dia .pie-creditos {
+            border-color: #e2e8f0;
+        }
+        body.tema-dia .titulo,
+        body.tema-dia .pruebas-modelo-header,
+        body.tema-dia .pruebas-lista li strong {
+            color: #0f172a;
+        }
+        body.tema-dia .version,
+        body.tema-dia .pie-creditos {
+            color: #64748b;
+        }
+        body.tema-dia .btn-tema {
+            background: #f1f5f9;
+            border-color: #cbd5e1;
+            color: #334155;
+        }
+        body.tema-dia .btn-tema:hover {
+            background: #e2e8f0;
+            border-color: #94a3b8;
+        }
+        body.tema-dia .toggle-row {
+            background: #f8fafc;
+            border-color: #dbe3ec;
+            color: #0f172a;
+        }
+        body.tema-dia .toggle-row:hover {
+            background: #f1f5f9;
+            border-color: #cbd5e1;
+        }
+        body.tema-dia .toggle-row.sub-setting {
+            background: #f1f5f9;
+            border-color: #cbd5e1;
+        }
+        body.tema-dia .toggle-row.sub-setting:hover {
+            background: #e8eef5;
+            border-color: #94a3b8;
+        }
+        body.tema-dia .toggle-row select {
+            background: #ffffff;
+            border-color: #cbd5e1;
+            color: #0f172a;
+        }
+        body.tema-dia .pruebas-modelo-box,
+        body.tema-dia .nota,
+        body.tema-dia .estado-sync {
+            background: #f8fafc;
+            border-color: #dbe3ec;
+            color: #334155;
+        }
+        body.tema-dia .pruebas-intro {
+            color: #334155;
+        }
+        body.tema-dia .pruebas-nota-badge {
+            background: #dbeafe;
+            border-color: #93c5fd;
+            color: #1d4ed8;
+        }
+        body.tema-dia .pruebas-video-link,
+        body.tema-dia .repo-link {
+            color: #2563eb;
+        }
+        body.tema-dia .pruebas-video-link:hover,
+        body.tema-dia .repo-link:hover {
+            color: #1d4ed8;
+        }
+        body.tema-dia .btn-actualizar {
+            background: #2563eb;
+            border-color: #1d4ed8;
+            color: #ffffff;
+        }
+        body.tema-dia .btn-actualizar:hover:not(:disabled) {
+            background: #1d4ed8;
+        }
+        body.tema-dia .btn-permiso {
+            background: #fef3c7;
+            border-color: #f59e0b;
+            color: #92400e;
+        }
+        body.tema-dia .estado-sync.ok {
+            background: #ecfdf5;
+            border-color: #6ee7b7;
+            color: #065f46;
+        }
+        body.tema-dia .estado-sync.error {
+            background: #fef2f2;
+            border-color: #fca5a5;
+            color: #991b1b;
+        }
     </style>
 </head>
 <body>
@@ -232,8 +361,17 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.25 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.26 · Equilibrio simple y transparente</div>
             </div>
+            <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
+                <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4"></circle>
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+                </svg>
+                <svg class="icono-luna" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                </svg>
+            </button>
         </div>
         <div class="controles">
             <label class="toggle-row">

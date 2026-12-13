@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.25-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.26-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -28,6 +28,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 | 7 | Atajos del chat IA | Agrega dos botones verdes (*Resume de verdad* y *Versión corregida*) en el panel de chat de YouTube. |
 | 8 | Descarga en `.txt` | Permite bajar en `.txt` la transcripción oficial o la generada por IA desde el menú de tres puntos. |
 | 9 | Actualización rápida | Prende o apaga cada función en la extensión y descarga nuevas versiones desde GitHub en un clic. |
+| 10 | Miniatura en máxima HD | Agrega "Ver miniatura HD" en el menú de tres puntos para abrir la imagen original en otra pestaña. |
 
 ---
 
@@ -52,6 +53,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 | Rescate de pistas ocultas y transcripción | [YouTube Enhancer Tools](https://greasyfork.org/scripts/543423-youtube-%E6%B2%B9%E7%AE%A1%E6%B5%8F%E8%A7%88%E5%8A%A9%E6%89%8B) (`#543423`), [YouTube Subtitle Downloader](https://greasyfork.org/scripts/593216-youtube-subtitle-downloader-current-captions-to-txt) (`#593216`) y [YouTube Force Transcript Loader](https://greasyfork.org/scripts/581415-youtube-force-transcript-loader-debugger-trusted-types-dom) (`#581415`) | RunningCheese, Johnny Chen y User | Greasy Fork |
 | Recarga limpia en pestañas abiertas | [MouseTooltipTranslator](https://github.com/ttop32/MouseTooltipTranslator) y [Youtube bilingual subtitles](https://greasyfork.org/scripts/403096-youtube%E8%AE%B0%E5%BF%86%E6%81%A2%E5%A4%8D%E5%8F%8C%E8%AF%AD%E5%AD%97%E5%B9%95%E5%92%8C%E6%92%AD%E6%94%BE%E9%80%9F%E5%BA%A6-%E4%B8%8B%E8%BD%BD%E5%AD%97%E5%B9%95) (`#403096`) | ttop32 y szdailei | GitHub / Greasy Fork |
 | Captura de audio y botón de subtítulos IA | [VIE-Translate-by-me](https://github.com/chu0n6-iot/VIE-Translate-by-me-), [image-copy](https://github.com/rafa-coelho/image-copy), [murmur](https://github.com/wankdanker/murmur), [saybeam](https://github.com/byjoellobo/saybeam) y [Amazon IVS WebGPU Captions Demo](https://github.com/aws-samples/amazon-ivs-webgpu-captions-demo) | chu0n6-iot, rafa-coelho, wankdanker, byjoellobo y aws-samples | GitHub |
+| Miniaturas en máxima resolución | [YouTube All-in-One](https://greasyfork.org/scripts/605659-youtube-all-in-one-ad-skip-sponsorblock-4k-hd-cpu-tamer-downloader-toolkit) (`#605659`) y [YouTube Playback Plox](https://greasyfork.org/scripts/553387-youtube-playback-plox) (`#553387`) | Comunidad Greasy Fork | Greasy Fork |
 
 ### Motores locales y servicios públicos
 
