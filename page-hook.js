@@ -580,11 +580,13 @@
         } catch {}
     }
 
-    // Early Shorts Polymer memory leak fix (Open YouTube Optimizer) + ambient/animation flags
-    if (!window.__supratubePolymerMemFix) {
+    // Early Polymer memory leak fix (Open YouTube Optimizer), ambient/animation flags & Watch lock release
+    if (!window.__supratubePolymerMemFix || !window.__supratubeResourceLockFix) {
         try {
             const shortsBoostOn = localStorage.getItem('supratube_shorts_boost_enabled') !== '0';
-            if (shortsBoostOn) {
+            const watchBoostOn = localStorage.getItem('supratube_watch_boost_enabled') !== '0';
+            const isShortsPath = String(window.location?.pathname || '').startsWith('/shorts/');
+            if (!window.__supratubePolymerMemFix && (shortsBoostOn || watchBoostOn)) {
                 const proto = window.Element?.prototype;
                 const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'usePatchedLifecycles') : null;
                 if (proto && (!desc || desc.configurable !== false)) {
@@ -617,29 +619,77 @@
                     });
                     window.__supratubePolymerMemFix = true;
                 }
-                if (String(window.location?.pathname || '').startsWith('/shorts/')) {
-                    const shortsFlags = {
-                        web_animated_actions: false,
-                        web_animated_like: false,
-                        web_animated_like_lazy_load: false,
-                        smartimation_background: false,
-                        kevlar_measure_ambient_mode_idle: false,
-                        kevlar_watch_cinematics: false,
-                        kevlar_watch_cinematics_invisible: false,
-                        web_cinematic_theater_mode: false,
-                        web_cinematic_fullscreen: false,
-                        web_cinematic_masthead: false,
-                        enable_cinematic_blur_desktop_loading: false
-                    };
-                    const applyFlags = () => {
-                        try {
-                            if (window.ytcfg?.data_?.EXPERIMENT_FLAGS) Object.assign(window.ytcfg.data_.EXPERIMENT_FLAGS, shortsFlags);
-                            if (window.yt?.config_?.EXPERIMENT_FLAGS) Object.assign(window.yt.config_.EXPERIMENT_FLAGS, shortsFlags);
-                        } catch {}
-                    };
-                    applyFlags();
-                    document.addEventListener?.('DOMContentLoaded', applyFlags, { once: true });
-                }
+            }
+            if ((isShortsPath && shortsBoostOn) || (!isShortsPath && watchBoostOn)) {
+                const perfFlags = {
+                    web_animated_actions: false,
+                    web_animated_like: false,
+                    web_animated_like_lazy_load: false,
+                    smartimation_background: false,
+                    kevlar_measure_ambient_mode_idle: false,
+                    kevlar_watch_cinematics: false,
+                    kevlar_watch_cinematics_invisible: false,
+                    web_cinematic_theater_mode: false,
+                    web_cinematic_fullscreen: false,
+                    web_cinematic_masthead: false,
+                    enable_cinematic_blur_desktop_loading: false
+                };
+                const applyFlags = () => {
+                    try {
+                        if (window.ytcfg?.data_?.EXPERIMENT_FLAGS) Object.assign(window.ytcfg.data_.EXPERIMENT_FLAGS, perfFlags);
+                        if (window.yt?.config_?.EXPERIMENT_FLAGS) Object.assign(window.yt.config_.EXPERIMENT_FLAGS, perfFlags);
+                    } catch {}
+                };
+                applyFlags();
+                document.addEventListener?.('DOMContentLoaded', applyFlags, { once: true });
+            }
+            if (!window.__supratubeResourceLockFix && watchBoostOn) {
+                let lockPatched = false;
+                try {
+                    const locks = window.navigator?.locks;
+                    if (locks && typeof locks.request === 'function') {
+                        locks.query = () => Promise.resolve({ held: [], pending: [] });
+                        locks.request = () => new Promise(() => {});
+                        lockPatched = true;
+                    }
+                } catch {}
+                try {
+                    const idb = window.indexedDB;
+                    if (idb && typeof idb.open === 'function' && !idb.open.__supratubeLockWrapped) {
+                        const origOpen = idb.open;
+                        const refs = [];
+                        let timerId = null;
+                        const toRef = db => (typeof WeakRef === 'function' ? new WeakRef(db) : { deref: () => db });
+                        const scheduleRelease = () => {
+                            if (timerId !== null) try { clearTimeout(timerId); } catch {}
+                            timerId = setTimeout(() => {
+                                timerId = null;
+                                for (let i = refs.length - 1; i >= 0; i--) {
+                                    const db = refs[i]?.deref?.();
+                                    if (db && typeof db.close === 'function') try { db.close(); } catch {}
+                                }
+                                refs.length = 0;
+                            }, 18000);
+                        };
+                        const wrappedOpen = function () {
+                            const req = origOpen.apply(this, arguments);
+                            try {
+                                req?.addEventListener?.('success', ev => {
+                                    const db = ev?.target?.result || req?.result;
+                                    if (db && typeof db.close === 'function') {
+                                        refs.push(toRef(db));
+                                        scheduleRelease();
+                                    }
+                                }, { once: true });
+                            } catch {}
+                            return req;
+                        };
+                        wrappedOpen.__supratubeLockWrapped = true;
+                        idb.open = wrappedOpen;
+                        lockPatched = true;
+                    }
+                } catch {}
+                if (lockPatched) window.__supratubeResourceLockFix = true;
             }
         } catch {}
     }

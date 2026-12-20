@@ -119,12 +119,22 @@ export function installPolymerMemoryFix(win = typeof window !== 'undefined' ? wi
 export function installShortsCpuTamer({
     win = typeof window !== 'undefined' ? window : null,
     doc = typeof document !== 'undefined' ? document : null,
-    isEnabled = () => true
+    isEnabled,
+    isWatchEnabled
 } = {}) {
     if (!win || typeof win.setTimeout !== 'function' || typeof win.setInterval !== 'function') {
         return false;
     }
-    win.__supratubeShortsBoostEnabled = typeof isEnabled === 'function' ? isEnabled : () => true;
+    if (typeof isEnabled === 'function') {
+        win.__supratubeShortsBoostEnabled = isEnabled;
+    } else if (typeof win.__supratubeShortsBoostEnabled !== 'function') {
+        win.__supratubeShortsBoostEnabled = () => false;
+    }
+    if (typeof isWatchEnabled === 'function') {
+        win.__supratubeWatchBoostEnabled = isWatchEnabled;
+    } else if (typeof win.__supratubeWatchBoostEnabled !== 'function') {
+        win.__supratubeWatchBoostEnabled = () => false;
+    }
     if (win.__supratubeShortsCpuTamer) return false;
 
     const origSetTimeout = win.setTimeout;
@@ -133,10 +143,11 @@ export function installShortsCpuTamer({
     const origClearInterval = typeof win.clearInterval === 'function' ? win.clearInterval : null;
     const origRaf = typeof win.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null;
 
-    const isShortsActive = () => {
+    const isTamerActive = () => {
         try {
             const path = String(win.location?.pathname || '');
-            return path.startsWith('/shorts/') && Boolean(win.__supratubeShortsBoostEnabled?.());
+            if (path.startsWith('/shorts/')) return Boolean(win.__supratubeShortsBoostEnabled?.());
+            return Boolean(win.__supratubeWatchBoostEnabled?.());
         } catch {
             return false;
         }
@@ -145,7 +156,7 @@ export function installShortsCpuTamer({
     let lastTimeupdateAt = 0;
     try {
         doc?.addEventListener?.('timeupdate', () => {
-            if (isShortsActive()) lastTimeupdateAt = Date.now();
+            if (isTamerActive()) lastTimeupdateAt = Date.now();
         }, { capture: true, passive: true });
     } catch {}
 
@@ -183,7 +194,7 @@ export function installShortsCpuTamer({
         const wrapped = function (fn, delay) {
             const extraArgs = arguments.length > 2 ? Array.prototype.slice.call(arguments, 2) : null;
             const ms = Number(delay) || 0;
-            if (typeof fn !== 'function' || ms === 17000 || !isShortsActive()) {
+            if (typeof fn !== 'function' || ms === 17000 || !isTamerActive()) {
                 return origFn.apply(this, arguments);
             }
             if (doc?.hidden && ms > 0 && ms < 16) {
@@ -201,7 +212,7 @@ export function installShortsCpuTamer({
                     }
                 };
                 const handler = () => {
-                    if (!isShortsActive()) {
+                    if (!isTamerActive()) {
                         wStore.dt = Date.now();
                         run();
                         return;
@@ -362,6 +373,214 @@ export function createShortsBoostController({
             if (force || now - lastReclaimAt >= 2500) {
                 lastReclaimAt = now;
                 reclaimOffscreenShorts(doc);
+            }
+            return true;
+        },
+        destroy() {
+            enabledFlag = false;
+            disableUi();
+        }
+    };
+}
+
+// --- Modo ligero para videos tradicionales (/watch y feed) ---
+const WATCH_BOOST_CSS_ID = 'supratube-watch-boost-css';
+const WATCH_BOOST_CSS = `
+    html[data-supratube-watch-boost="1"] #cinematics.ytd-watch-flexy,
+    html[data-supratube-watch-boost="1"] ytd-watch-flexy #cinematics,
+    html[data-supratube-watch-boost="1"] #cinematics-container {
+        display: none !important;
+    }
+    html[data-supratube-watch-boost="1"] #frosted-glass.ytd-app,
+    html[data-supratube-watch-boost="1"] #frosted-glass.with-chipbar.ytd-app,
+    html[data-supratube-watch-boost="1"] #background.ytd-masthead,
+    html[data-supratube-watch-boost="1"] ytd-guide-renderer,
+    html[data-supratube-watch-boost="1"] ytd-mini-guide-renderer,
+    html[data-supratube-watch-boost="1"] ytd-playlist-panel-renderer#playlist,
+    html[data-supratube-watch-boost="1"] .ytp-delhi-modern .ytp-popup {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+    }
+    html[data-supratube-watch-boost="1"] ytd-comment-thread-renderer {
+        content-visibility: auto !important;
+        contain: layout style !important;
+        contain-intrinsic-size: 1px 110px !important;
+    }
+    html[data-supratube-watch-boost="1"] ytd-compact-video-renderer,
+    html[data-supratube-watch-boost="1"] ytd-watch-next-secondary-results-renderer ytd-lockup-view-model,
+    html[data-supratube-watch-boost="1"] ytd-rich-item-renderer,
+    html[data-supratube-watch-boost="1"] ytd-video-renderer {
+        content-visibility: auto !important;
+        contain: layout style !important;
+        contain-intrinsic-size: 1px 104px !important;
+    }
+    html[data-supratube-watch-boost="1"] ytd-playlist-panel-video-renderer {
+        content-visibility: auto !important;
+        contain: layout style !important;
+        contain-intrinsic-size: 1px 64px !important;
+    }
+    html[data-supratube-watch-boost="1"] .ytd-ghost-grid-renderer,
+    html[data-supratube-watch-boost="1"] #ghost-cards,
+    html[data-supratube-watch-boost="1"] #ghost-comment-section,
+    html[data-supratube-watch-boost="1"] #related-skeleton {
+        display: none !important;
+    }
+    html[data-supratube-watch-boost="1"] ytd-watch-flexy tp-yt-paper-ripple,
+    html[data-supratube-watch-boost="1"] ytd-watch-flexy .smartimation__border,
+    html[data-supratube-watch-boost="1"] ytd-watch-flexy lottie-player {
+        display: none !important;
+        animation: none !important;
+    }
+`;
+
+export function injectWatchBoostStyles(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc || doc.getElementById?.(WATCH_BOOST_CSS_ID)) return false;
+    const target = doc.head || doc.documentElement;
+    if (!target || typeof doc.createElement !== 'function') return false;
+    const style = doc.createElement('style');
+    style.id = WATCH_BOOST_CSS_ID;
+    style.textContent = WATCH_BOOST_CSS;
+    target.appendChild?.(style);
+    return true;
+}
+
+export function installResourceLockRelease(win = typeof window !== 'undefined' ? window : null) {
+    if (!win || win.__supratubeResourceLockFix) return false;
+    let patched = false;
+    try {
+        const locks = win.navigator?.locks;
+        if (locks && typeof locks.request === 'function') {
+            locks.query = () => Promise.resolve({ held: [], pending: [] });
+            locks.request = () => new Promise(() => {});
+            patched = true;
+        }
+    } catch {}
+
+    try {
+        const idb = win.indexedDB;
+        if (idb && typeof idb.open === 'function' && !idb.open.__supratubeLockWrapped) {
+            const origOpen = idb.open;
+            const refs = [];
+            let timerId = null;
+            const toRef = db => (typeof WeakRef === 'function' ? new WeakRef(db) : { deref: () => db });
+            const scheduleRelease = () => {
+                if (timerId !== null && typeof win.clearTimeout === 'function') {
+                    try { win.clearTimeout(timerId); } catch {}
+                }
+                const setT = typeof win.setTimeout === 'function' ? win.setTimeout : setTimeout;
+                timerId = setT(() => {
+                    timerId = null;
+                    for (let i = refs.length - 1; i >= 0; i--) {
+                        const db = refs[i]?.deref?.();
+                        if (db && typeof db.close === 'function') {
+                            try { db.close(); } catch {}
+                        }
+                    }
+                    refs.length = 0;
+                }, 18000);
+            };
+            const wrappedOpen = function () {
+                const req = origOpen.apply(this, arguments);
+                try {
+                    req?.addEventListener?.('success', ev => {
+                        const db = ev?.target?.result || req?.result;
+                        if (db && typeof db.close === 'function') {
+                            refs.push(toRef(db));
+                            scheduleRelease();
+                        }
+                    }, { once: true });
+                } catch {}
+                return req;
+            };
+            wrappedOpen.__supratubeLockWrapped = true;
+            try {
+                idb.open = wrappedOpen;
+                patched = true;
+            } catch {
+                try {
+                    Object.defineProperty(Object.getPrototypeOf(idb), 'open', {
+                        value: wrappedOpen,
+                        configurable: true,
+                        writable: true
+                    });
+                    patched = true;
+                } catch {}
+            }
+        }
+    } catch {}
+
+    if (patched) win.__supratubeResourceLockFix = true;
+    return patched;
+}
+
+export function reclaimWatchMedia(doc = typeof document !== 'undefined' ? document : null) {
+    let paused = 0;
+    let lcpTagged = false;
+    if (!doc) return { paused, lcpTagged };
+    try {
+        const thumb = doc.querySelector?.('.ytp-cued-thumbnail-overlay-image');
+        if (thumb && typeof thumb.setAttribute === 'function') {
+            if (thumb.getAttribute?.('fetchpriority') !== 'high') {
+                thumb.setAttribute('fetchpriority', 'high');
+                thumb.setAttribute('loading', 'eager');
+                lcpTagged = true;
+            }
+        }
+    } catch {}
+    try {
+        const previews = doc.querySelectorAll?.('ytd-channel-video-player-renderer video, ytd-video-preview video') || [];
+        for (let i = 0; i < previews.length; i++) {
+            const v = previews[i];
+            if (!v || v.closest?.('#movie_player')) continue;
+            if (!v.paused) {
+                try {
+                    v.pause?.();
+                    paused++;
+                } catch {}
+            }
+        }
+    } catch {}
+    return { paused, lcpTagged };
+}
+
+export function createWatchBoostController({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null
+} = {}) {
+    let lastReclaimAt = 0;
+    let enabledFlag = true;
+
+    const disableUi = () => {
+        try {
+            if (doc?.documentElement?.dataset) {
+                delete doc.documentElement.dataset.supratubeWatchBoost;
+            }
+        } catch {}
+    };
+
+    return {
+        tick({ enabled = true, pathname = '', force = false } = {}) {
+            enabledFlag = enabled !== false;
+            const curPath = String(pathname || win?.location?.pathname || '');
+            const isShorts = curPath.startsWith('/shorts/');
+            if (!enabledFlag || isShorts) {
+                disableUi();
+                return false;
+            }
+            try {
+                if (doc?.documentElement?.dataset) {
+                    doc.documentElement.dataset.supratubeWatchBoost = '1';
+                }
+            } catch {}
+            injectWatchBoostStyles(doc);
+            applyShortsExperimentFlags(win);
+            installPolymerMemoryFix(win);
+            installResourceLockRelease(win);
+            installShortsCpuTamer({ win, doc, isWatchEnabled: () => enabledFlag });
+            const now = Date.now();
+            if (force || now - lastReclaimAt >= 3000) {
+                lastReclaimAt = now;
+                reclaimWatchMedia(doc);
             }
             return true;
         },

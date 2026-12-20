@@ -7,7 +7,10 @@ import {
     installShortsCpuTamer,
     reclaimOffscreenShorts,
     restoreReclaimedShorts,
-    createShortsBoostController
+    createShortsBoostController,
+    installResourceLockRelease,
+    reclaimWatchMedia,
+    createWatchBoostController
 } from '../modules/shorts-boost.js';
 
 test('applyShortsExperimentFlags disables ambient, cinematics, and animated action flags on ytcfg and yt.config_', () => {
@@ -205,5 +208,171 @@ test('createShortsBoostController activates on /shorts/, injects scoped CSS, and
 
     assert.equal(ctrl.tick({ enabled: false, pathname: '/shorts/xyz' }), false);
     assert.equal(doc.documentElement.dataset.supratubeShortsBoost, undefined);
+    ctrl.destroy();
+});
+
+test('installShortsCpuTamer supports Watch boost when isWatchEnabled is true and stops when toggled off', () => {
+    const scheduled = [];
+    let rafQueue = [];
+    let nextId = 1;
+    let timeupdateCb = null;
+    const doc = {
+        hidden: false,
+        addEventListener(type, fn) { if (type === 'timeupdate') timeupdateCb = fn; }
+    };
+    let watchOn = true;
+    const win = {
+        location: { pathname: '/watch' },
+        setTimeout(fn, ms) {
+            const id = nextId++;
+            scheduled.push({ id, fn, ms });
+            return id;
+        },
+        setInterval(fn, ms) {
+            const id = nextId++;
+            scheduled.push({ id, fn, ms });
+            return id;
+        },
+        clearTimeout() {},
+        clearInterval() {},
+        requestAnimationFrame(fn) {
+            rafQueue.push(fn);
+            return rafQueue.length;
+        }
+    };
+
+    assert.equal(installShortsCpuTamer({ win, doc, isWatchEnabled: () => watchOn }), true);
+
+    // 17000ms anti-adblock timer stays untouched:
+    const fn17 = () => {};
+    win.setTimeout(fn17, 17000);
+    assert.equal(scheduled[0].fn, fn17);
+
+    // Hidden tab <16ms throttled to 100ms on /watch:
+    doc.hidden = true;
+    win.setTimeout(() => {}, 4);
+    assert.equal(scheduled[1].ms, 100);
+
+    // Active playback on /watch coalesces onto rAF:
+    doc.hidden = false;
+    timeupdateCb();
+    let ran = 0;
+    win.setTimeout(() => { ran++; }, 10);
+    scheduled[2].fn();
+    assert.equal(ran, 0);
+    assert.ok(rafQueue.length >= 1);
+    rafQueue.shift()();
+    assert.equal(ran, 1);
+
+    // When toggled off, passes through directly:
+    watchOn = false;
+    const directFn = () => {};
+    win.setTimeout(directFn, 5);
+    assert.equal(scheduled[scheduled.length - 1].fn, directFn);
+});
+
+test('installResourceLockRelease neutralizes navigator.locks and closes idle indexedDB connections', async () => {
+    let closeCount = 0;
+    const timeouts = [];
+    const fakeDb = { close() { closeCount++; } };
+    const win = {
+        navigator: {
+            locks: {
+                query: () => Promise.resolve({ held: [{ name: 'yt' }], pending: [] }),
+                request: () => Promise.resolve('locked')
+            }
+        },
+        indexedDB: {
+            open() {
+                const listeners = {};
+                return {
+                    result: fakeDb,
+                    addEventListener(type, fn) {
+                        listeners[type] = fn;
+                        if (type === 'success') fn({ target: { result: fakeDb } });
+                    }
+                };
+            }
+        },
+        setTimeout(fn, ms) {
+            timeouts.push({ fn, ms });
+            return timeouts.length;
+        },
+        clearTimeout() {}
+    };
+
+    assert.equal(installResourceLockRelease(win), true);
+    assert.equal(installResourceLockRelease(win), false); // idempotent
+    const q = await win.navigator.locks.query();
+    assert.deepEqual(q, { held: [], pending: [] });
+
+    win.indexedDB.open('yt-idb-test', 1);
+    assert.equal(timeouts.length, 1);
+    assert.equal(timeouts[0].ms, 18000);
+    assert.equal(closeCount, 0);
+    timeouts[0].fn();
+    assert.equal(closeCount, 1);
+});
+
+test('reclaimWatchMedia prioritizes cued thumbnail and pauses only stray preview videos', () => {
+    const attrs = {};
+    const thumb = {
+        getAttribute: k => attrs[k],
+        setAttribute(k, v) { attrs[k] = v; }
+    };
+    const strayVideo = {
+        paused: false,
+        pauseCalls: 0,
+        closest: () => null,
+        pause() { this.paused = true; this.pauseCalls++; }
+    };
+    const mainVideo = {
+        paused: false,
+        pauseCalls: 0,
+        closest: sel => (sel === '#movie_player' ? {} : null),
+        pause() { this.paused = true; this.pauseCalls++; }
+    };
+    const doc = {
+        querySelector: sel => (sel === '.ytp-cued-thumbnail-overlay-image' ? thumb : null),
+        querySelectorAll: sel => (sel.includes('ytd-channel-video-player-renderer') ? [strayVideo, mainVideo] : [])
+    };
+
+    const res = reclaimWatchMedia(doc);
+    assert.equal(res.lcpTagged, true);
+    assert.equal(attrs.fetchpriority, 'high');
+    assert.equal(attrs.loading, 'eager');
+    assert.equal(res.paused, 1);
+    assert.equal(strayVideo.pauseCalls, 1);
+    assert.equal(mainVideo.pauseCalls, 0);
+});
+
+test('createWatchBoostController activates on /watch, injects scoped CSS, disables flags, and cleans up on /shorts/ or disable', () => {
+    const styles = new Map();
+    const doc = {
+        documentElement: { dataset: {}, appendChild(el) { styles.set(el.id, el); } },
+        head: { appendChild(el) { styles.set(el.id, el); } },
+        getElementById: id => styles.get(id) || null,
+        createElement: () => ({ id: '', textContent: '' }),
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    const win = {
+        location: { pathname: '/watch' },
+        ytcfg: { data_: { EXPERIMENT_FLAGS: { kevlar_watch_cinematics: true } } },
+        setTimeout: () => 1,
+        setInterval: () => 1
+    };
+
+    const ctrl = createWatchBoostController({ doc, win });
+    assert.equal(ctrl.tick({ enabled: true, pathname: '/watch?v=abc', force: true }), true);
+    assert.equal(doc.documentElement.dataset.supratubeWatchBoost, '1');
+    assert.ok(styles.has('supratube-watch-boost-css'));
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_watch_cinematics, false);
+
+    assert.equal(ctrl.tick({ enabled: true, pathname: '/shorts/xyz' }), false);
+    assert.equal(doc.documentElement.dataset.supratubeWatchBoost, undefined);
+
+    assert.equal(ctrl.tick({ enabled: false, pathname: '/watch' }), false);
+    assert.equal(doc.documentElement.dataset.supratubeWatchBoost, undefined);
     ctrl.destroy();
 });

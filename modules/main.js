@@ -24,7 +24,7 @@ import {
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
-import { createShortsBoostController } from './shorts-boost.js';
+import { createShortsBoostController, createWatchBoostController } from './shorts-boost.js';
 
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -38,6 +38,11 @@ const resolveTdFactory = () =>
 const resolveShortsFactory = () =>
     typeof createShortsBoostController === 'function'
         ? createShortsBoostController
+        : null;
+
+const resolveWatchFactory = () =>
+    typeof createWatchBoostController === 'function'
+        ? createWatchBoostController
         : null;
 
 const S = {
@@ -77,6 +82,12 @@ const S = {
     _video: null,
     _shortsCtrl: (() => {
         const fn = resolveShortsFactory();
+        return typeof fn === 'function'
+            ? fn({ doc: document, win: window })
+            : { tick() { return false; }, destroy() {} };
+    })(),
+    _watchCtrl: (() => {
+        const fn = resolveWatchFactory();
         return typeof fn === 'function'
             ? fn({ doc: document, win: window })
             : { tick() { return false; }, destroy() {} };
@@ -537,6 +548,7 @@ function onNavigate() {
         setupObservers();
         runAdPass();
         S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname, force: true });
+        S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname, force: true });
         if (S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
@@ -576,6 +588,7 @@ function teardown() {
     try { S._aiCtrl?.destroy?.(); } catch {}
     try { S._tdCtrl?.destroy?.(); } catch {}
     try { S._shortsCtrl?.destroy?.(); } catch {}
+    try { S._watchCtrl?.destroy?.(); } catch {}
     clearFallbackCaptions(document, window);
     clearAntiAdblockFallback(document);
     stopBackgroundAiPretranscribe(window);
@@ -654,8 +667,10 @@ function boot() {
             localStorage.setItem('supratube_anti_adblock_enabled', nextSettings?.antiAdblock === false ? '0' : '1');
             localStorage.setItem('supratube_ad_skip_enabled', nextSettings?.adSkip === false ? '0' : '1');
             localStorage.setItem('supratube_shorts_boost_enabled', nextSettings?.shortsBoost === false ? '0' : '1');
+            localStorage.setItem('supratube_watch_boost_enabled', nextSettings?.watchBoost === false ? '0' : '1');
         } catch {}
         S._shortsCtrl.tick({ enabled: nextSettings?.shortsBoost !== false, pathname: location.pathname, force: true });
+        S._watchCtrl.tick({ enabled: nextSettings?.watchBoost !== false, pathname: location.pathname, force: true });
         syncThreeDotsMenu();
         const activeVid = getVideoId() || S.videoId;
         let restartedAi = false;
@@ -763,6 +778,7 @@ function boot() {
         }
         if (S.settings.adSkip) runAdPass();
         S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname });
+        S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname });
         if (S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
         }
