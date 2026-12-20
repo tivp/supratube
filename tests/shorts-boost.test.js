@@ -18,7 +18,9 @@ import {
     installTelemetrySilencer,
     installComputedStyleCache,
     installStartupIdleDeferrer,
-    reclaimPlatformMedia
+    reclaimPlatformMedia,
+    injectFastPreconnect,
+    ensureWatchPlayerReady
 } from '../modules/shorts-boost.js';
 
 test('applyShortsExperimentFlags disables ambient, cinematics, and animated action flags on ytcfg and yt.config_', () => {
@@ -539,8 +541,8 @@ test('isYouTubeTelemetryUrl and installTelemetrySilencer block telemetry across 
     assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/pagead/interaction/'), true);
     assert.equal(isYouTubeTelemetryUrl('https://play.google.com/log?format=json'), true);
     assert.equal(isYouTubeTelemetryUrl('https://googleads.g.doubleclick.net/pagead/id'), true);
-    assert.equal(isYouTubeTelemetryUrl('/csi_204?s=youtube'), true);
-    assert.equal(isYouTubeTelemetryUrl('/generate_204'), true);
+    assert.equal(isYouTubeTelemetryUrl('/csi_204?s=youtube'), false);
+    assert.equal(isYouTubeTelemetryUrl('/generate_204'), false);
 
     assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/api/stats/watchtime?docid=1'), false);
     assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/api/stats/playback?docid=1'), false);
@@ -550,7 +552,9 @@ test('isYouTubeTelemetryUrl and installTelemetrySilencer block telemetry across 
 
     const calls = { beacon: [], fetch: [], xhrOpen: [], xhrSend: [] };
     class FakeXHR {
-        open(method, url, asyncFlag) { calls.xhrOpen.push({ method, url, asyncFlag }); }
+        constructor() { this.readyState = 0; this.headers = []; }
+        open(method, url, asyncFlag) { this.readyState = 1; calls.xhrOpen.push({ method, url, asyncFlag }); }
+        setRequestHeader(k, v) { if (this.readyState !== 1) throw new Error('InvalidStateError'); this.headers.push([k, v]); }
         send(body) { calls.xhrSend.push(body); }
     }
     let telOn = true;
@@ -579,16 +583,22 @@ test('isYouTubeTelemetryUrl and installTelemetrySilencer block telemetry across 
     assert.equal(calls.fetch.length, 1);
 
     const x1 = new FakeXHR();
+    let x1Loaded = false;
+    x1.onload = () => { x1Loaded = true; };
     x1.open('POST', 'https://www.youtube.com/ptracking?html5=1', true);
+    x1.setRequestHeader('Content-Type', 'application/json');
     x1.send('payload');
-    assert.equal(calls.xhrOpen[0].url, 'data:text/plain;base64,');
-    assert.equal(calls.xhrSend[0], undefined);
+    await Promise.resolve();
+    assert.equal(calls.xhrOpen[0].url, 'https://www.youtube.com/ptracking?html5=1');
+    assert.equal(calls.xhrSend.length, 0);
+    assert.equal(x1.status, 200);
+    assert.equal(x1Loaded, true);
 
     const x2 = new FakeXHR();
     x2.open('POST', 'https://www.youtube.com/api/timedtext?v=1&lang=es', true);
     x2.send('ok');
     assert.equal(calls.xhrOpen[1].url, 'https://www.youtube.com/api/timedtext?v=1&lang=es');
-    assert.equal(calls.xhrSend[1], 'ok');
+    assert.equal(calls.xhrSend[0], 'ok');
 
     // Disabled: telemetry passes through untouched
     telOn = false;
@@ -706,14 +716,16 @@ test('installShortsCpuTamer deduplicates repeated timer runs inside the same rAF
     assert.equal(count, 1);
 });
 
-test('createPlatformLiteController installs telemetry silencer, computedStyle cache, idle deferrer, and expanded EXPERIMENT_FLAGS', () => {
+test('createPlatformLiteController installs telemetry silencer, computedStyle cache, idle deferrer, preconnect, and safe EXPERIMENT_FLAGS', () => {
     const styles = new Map();
+    const headNodes = [];
     const doc = {
         readyState: 'complete',
         documentElement: { dataset: {}, appendChild(el) { styles.set(el.id, el); } },
-        head: { appendChild(el) { styles.set(el.id, el); } },
+        head: { appendChild(el) { headNodes.push(el); if (el.id) styles.set(el.id, el); } },
         getElementById: id => styles.get(id) || null,
-        createElement: () => ({ id: '', textContent: '' }),
+        querySelector: () => null,
+        createElement: tag => ({ tagName: String(tag || '').toUpperCase(), id: '', textContent: '', setAttribute() {} }),
         querySelectorAll: () => []
     };
     const win = {
@@ -739,8 +751,127 @@ test('createPlatformLiteController installs telemetry silencer, computedStyle ca
     assert.equal(win.__supratubeComputedStyleCache, true);
     assert.equal(win.__supratubeIdleDefer, true);
     assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_ensure_monotonic_history_timestamps, true);
-    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_tuner_should_reuse_components, true);
-    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_should_maintain_stable_list, true);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_tuner_should_reuse_components, undefined);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_should_maintain_stable_list, undefined);
     assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.live_chat_web_debounce_context_menu_requests, false);
+    assert.equal(headNodes.filter(n => n.rel === 'preconnect').length, 2);
     ctrl.destroy();
+});
+
+test('installResourceLockRelease executes navigator.locks.request callback without deadlocking SPA navigation', async () => {
+    const win = {
+        navigator: {
+            locks: {
+                query: () => Promise.resolve({ held: [{ name: 'yt' }], pending: [] }),
+                request: () => new Promise(() => {})
+            }
+        }
+    };
+    assert.equal(installResourceLockRelease(win), true);
+    const out1 = await win.navigator.locks.request('yt-watch', async lock => `ok:${lock.name}:${lock.mode}`);
+    assert.equal(out1, 'ok:yt-watch:exclusive');
+    const out2 = await win.navigator.locks.request('yt-db', { mode: 'shared' }, lock => lock.mode);
+    assert.equal(out2, 'shared');
+});
+
+test('installPolymerMemoryFix protects detached Watch SPA shell tags from returning false', () => {
+    class FakeEl {}
+    const fakeWin = { Element: FakeEl };
+    installPolymerMemoryFix(fakeWin);
+
+    for (const tag of ['YTD-WATCH-FLEXY', 'YTD-PLAYER', 'YTD-PAGE-MANAGER', 'YTD-APP']) {
+        const node = Object.assign(new FakeEl(), {
+            nodeName: tag,
+            isConnected: false,
+            classList: { length: 0, contains: () => false }
+        });
+        node.usePatchedLifecycles = 1;
+        assert.equal(node.usePatchedLifecycles, 1, `${tag} must keep usePatchedLifecycles truthy`);
+    }
+});
+
+test('installShortsCpuTamer pauses throttling during SPA nav grace window and forwards clearInterval', () => {
+    const listeners = {};
+    const scheduled = [];
+    const cleared = [];
+    let nextId = 1;
+    const doc = { hidden: false, addEventListener() {} };
+    const win = {
+        location: { pathname: '/watch' },
+        addEventListener(type, fn) { listeners[type] = fn; },
+        setTimeout(fn, ms) { const id = nextId++; scheduled.push({ id, fn, ms }); return id; },
+        setInterval(fn, ms) { const id = nextId++; scheduled.push({ id, fn, ms }); return id; },
+        clearTimeout(id) { cleared.push(id); },
+        clearInterval(id) { cleared.push(id); },
+        requestAnimationFrame: () => 1
+    };
+
+    installShortsCpuTamer({ win, doc, isWatchEnabled: () => true });
+    listeners['yt-navigate-start']();
+    const directFn = () => {};
+    const id = win.setInterval(directFn, 20);
+    assert.equal(scheduled[scheduled.length - 1].fn, directFn);
+    win.clearInterval(id);
+    assert.ok(cleared.includes(id));
+});
+
+test('ensureWatchPlayerReady kicks loadVideoById on stale/unstarted player and triggers once-per-video reload only when blank', () => {
+    const timers = [];
+    const store = new Map();
+    const kicked = [];
+    let reloaded = 0;
+
+    // Case A: player exists with empty video -> kicks loadVideoById
+    const emptyPlayer = {
+        isConnected: true,
+        clientHeight: 540,
+        getVideoData: () => ({ video_id: 'oldHome0001' }),
+        querySelector: () => ({ readyState: 0, currentTime: 0, currentSrc: '', src: '' }),
+        loadVideoById: id => kicked.push(id)
+    };
+    const docA = {
+        hidden: false,
+        querySelector: sel => (sel.includes('#movie_player') ? emptyPlayer : null),
+        getElementById: () => emptyPlayer
+    };
+    const winA = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=rtSAPTdvCRY', replace: () => { reloaded++; } },
+        setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+        clearTimeout() {},
+        sessionStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
+    };
+    ensureWatchPlayerReady({ doc: docA, win: winA, videoId: 'rtSAPTdvCRY' });
+    timers.find(t => t.ms === 650).fn();
+    assert.deepEqual(kicked, ['rtSAPTdvCRY']);
+    assert.equal(reloaded, 0);
+
+    // Case B: player completely missing while title/sidebar rendered -> reloads once per video
+    timers.length = 0;
+    const docB = {
+        hidden: false,
+        querySelector: sel => (sel.includes('h1') ? {} : null),
+        getElementById: () => null
+    };
+    const winB = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=rtSAPTdvCRY', replace: () => { reloaded++; } },
+        setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+        clearTimeout() {},
+        sessionStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
+    };
+    ensureWatchPlayerReady({ doc: docB, win: winB, videoId: 'rtSAPTdvCRY' });
+    timers.find(t => t.ms === 3400).fn();
+    assert.equal(reloaded, 1);
+    // Running again must NOT reload-loop the same videoId
+    timers.find(t => t.ms === 3400).fn();
+    assert.equal(reloaded, 1);
+
+    // Verify injectFastPreconnect is idempotent
+    const links = [];
+    const docC = {
+        head: { appendChild: el => links.push(el) },
+        querySelector: sel => links.find(l => sel.includes(l.href)) || null,
+        createElement: () => ({ rel: '', href: '', crossOrigin: '', setAttribute() {} })
+    };
+    assert.equal(injectFastPreconnect(docC), 2);
+    assert.equal(injectFastPreconnect(docC), 0);
 });

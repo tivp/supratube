@@ -24,7 +24,7 @@ import {
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
-import { createShortsBoostController, createWatchBoostController, createPlatformLiteController } from './shorts-boost.js';
+import { createShortsBoostController, createWatchBoostController, createPlatformLiteController, ensureWatchPlayerReady } from './shorts-boost.js';
 
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -48,6 +48,11 @@ const resolveWatchFactory = () =>
 const resolvePlatformFactory = () =>
     typeof createPlatformLiteController === 'function'
         ? createPlatformLiteController
+        : null;
+
+const resolveWatchReadyFn = () =>
+    typeof ensureWatchPlayerReady === 'function'
+        ? ensureWatchPlayerReady
         : null;
 
 const S = {
@@ -563,6 +568,9 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
+            if (!onShorts && (S.settings.watchBoost !== false || S.settings.platformLite !== false)) {
+                resolveWatchReadyFn()?.({ doc: document, win: window, videoId: vid });
+            }
             if (!onShorts && S.settings.platformLite === false && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
                 prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
             }

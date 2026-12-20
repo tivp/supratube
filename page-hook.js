@@ -371,7 +371,26 @@
                 const origSend = xhrProto.send;
                 const wrappedSend = function (body) {
                     if (this.__stSkipTelemetry) {
-                        return origSend.call(this);
+                        const self = this;
+                        try {
+                            Object.defineProperties(self, {
+                                readyState: { value: 4, configurable: true },
+                                status: { value: 200, configurable: true },
+                                statusText: { value: 'OK', configurable: true },
+                                response: { value: '', configurable: true },
+                                responseText: { value: '', configurable: true }
+                            });
+                        } catch {}
+                        Promise.resolve().then(() => {
+                            for (const evType of ['readystatechange', 'load', 'loadend']) {
+                                try {
+                                    const ev = typeof window.Event === 'function' ? new window.Event(evType) : { type: evType };
+                                    if (typeof self.dispatchEvent === 'function') self.dispatchEvent(ev);
+                                    else if (typeof self[`on${evType}`] === 'function') self[`on${evType}`](ev);
+                                } catch {}
+                            }
+                        });
+                        return;
                     }
                     if (body && isAntiAdblockEnabled() && !isExcludedPath()) {
                         try {
@@ -603,6 +622,15 @@
                         'yt-reload-continuation',
                         'yt-timed-continuation'
                     ]);
+                    const protectedTags = new Set([
+                        'ytd-app',
+                        'ytd-page-manager',
+                        'ytd-watch-flexy',
+                        'ytd-watch-grid',
+                        'ytd-player',
+                        'ytd-watch-metadata',
+                        'ytd-shorts'
+                    ]);
                     Object.defineProperty(proto, 'usePatchedLifecycles', {
                         configurable: true,
                         enumerable: false,
@@ -610,6 +638,8 @@
                             const val = wm.get(this);
                             if (val === undefined) return true;
                             if (val === 0) return false;
+                            const tag = String(this.nodeName || '').toLowerCase();
+                            if (protectedTags.has(tag)) return val;
                             if (val && !this.isConnected && !this.classList?.contains?.('style-scope')) return false;
                             return val;
                         },
@@ -637,8 +667,6 @@
                     web_cinematic_fullscreen: false,
                     web_cinematic_masthead: false,
                     enable_cinematic_blur_desktop_loading: false,
-                    kevlar_tuner_should_reuse_components: true,
-                    kevlar_should_maintain_stable_list: true,
                     web_ensure_monotonic_history_timestamps: true,
                     live_chat_web_debounce_context_menu_requests: false
                 };
@@ -668,7 +696,6 @@
                     if (u.includes('youtube.com/pagead/') || u.includes('youtube.com/ptracking')) return true;
                     if (u.includes('youtube.com/youtubei/v1/log_event')) return true;
                     if (u.includes('youtube.com/api/stats/qoe') || u.includes('youtube.com/api/stats/ads')) return true;
-                    if (u.includes('youtube.com/csi_204') || u.includes('youtube.com/generate_204')) return true;
                     return false;
                 };
                 if (!window.__supratubeTelemetrySilencer) {
@@ -691,11 +718,7 @@
                         if (xhrProto && typeof xhrProto.open === 'function' && !xhrProto.open.__supratubeTelGuard) {
                             const origOpen = xhrProto.open;
                             const wrappedOpen = function (method, url) {
-                                if (isPlatOn() && isTelUrl(String(url || ''))) {
-                                    this.__stSkipTelemetry = true;
-                                    return origOpen.call(this, 'GET', 'data:text/plain;base64,', true);
-                                }
-                                this.__stSkipTelemetry = false;
+                                this.__stSkipTelemetry = isPlatOn() && isTelUrl(String(url || ''));
                                 return origOpen.apply(this, arguments);
                             };
                             wrappedOpen.__supratubeTelGuard = true;
@@ -792,7 +815,12 @@
                     const locks = window.navigator?.locks;
                     if (locks && typeof locks.request === 'function') {
                         locks.query = () => Promise.resolve({ held: [], pending: [] });
-                        locks.request = () => new Promise(() => {});
+                        locks.request = function (name, optsOrCb, maybeCb) {
+                            const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+                            const mode = (typeof optsOrCb === 'object' && optsOrCb?.mode) ? optsOrCb.mode : 'exclusive';
+                            if (typeof cb !== 'function') return Promise.resolve();
+                            return Promise.resolve().then(() => cb({ name: String(name || ''), mode }));
+                        };
                         lockPatched = true;
                     }
                 } catch {}

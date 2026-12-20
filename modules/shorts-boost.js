@@ -15,10 +15,18 @@ export const SHORTS_PERF_FLAGS = Object.freeze({
     kevlar_refresh_on_theme_change: false,
     web_enable_ab_rsp_cl: false,
     web_ensure_monotonic_history_timestamps: true,
-    kevlar_tuner_should_reuse_components: true,
-    kevlar_should_maintain_stable_list: true,
     live_chat_web_debounce_context_menu_requests: false
 });
+
+const PROTECTED_SPA_TAGS = new Set([
+    'ytd-app',
+    'ytd-page-manager',
+    'ytd-watch-flexy',
+    'ytd-watch-grid',
+    'ytd-player',
+    'ytd-watch-metadata',
+    'ytd-shorts'
+]);
 
 const LEAK_RESET_TAGS = new Set([
     'yt-player-seek-continuation',
@@ -186,6 +194,8 @@ export function installPolymerMemoryFix(win = typeof window !== 'undefined' ? wi
                 const val = wm.get(this);
                 if (val === undefined) return true;
                 if (val === 0) return false;
+                const tag = String(this.nodeName || '').toLowerCase();
+                if (PROTECTED_SPA_TAGS.has(tag)) return val;
                 if (val && !this.isConnected && !this.classList?.contains?.('style-scope')) {
                     return false;
                 }
@@ -236,8 +246,16 @@ export function installShortsCpuTamer({
     const origClearInterval = typeof win.clearInterval === 'function' ? win.clearInterval : null;
     const origRaf = typeof win.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null;
 
+    let navGraceUntil = 0;
+    const markSpaNav = () => { navGraceUntil = Date.now() + 1800; };
+    try {
+        win.addEventListener?.('yt-navigate-start', markSpaNav, { passive: true });
+        win.addEventListener?.('yt-navigate-finish', markSpaNav, { passive: true });
+    } catch {}
+
     const isTamerActive = () => {
         try {
+            if (Date.now() < navGraceUntil) return false;
             const path = String(win.location?.pathname || '');
             if (path.startsWith('/shorts/')) return Boolean(win.__supratubeShortsBoostEnabled?.());
             return Boolean(win.__supratubeWatchBoostEnabled?.());
@@ -366,7 +384,7 @@ export function installShortsCpuTamer({
         if (!origClear) return null;
         const wrapped = function (cid) {
             if (cid !== undefined && cid !== null) {
-                if (pendingSet.delete(cid)) return;
+                pendingSet.delete(cid);
             }
             return origClear.apply(this, arguments);
         };
@@ -594,7 +612,12 @@ export function installResourceLockRelease(win = typeof window !== 'undefined' ?
         const locks = win.navigator?.locks;
         if (locks && typeof locks.request === 'function') {
             locks.query = () => Promise.resolve({ held: [], pending: [] });
-            locks.request = () => new Promise(() => {});
+            locks.request = function (name, optsOrCb, maybeCb) {
+                const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+                const mode = (typeof optsOrCb === 'object' && optsOrCb?.mode) ? optsOrCb.mode : 'exclusive';
+                if (typeof cb !== 'function') return Promise.resolve();
+                return Promise.resolve().then(() => cb({ name: String(name || ''), mode }));
+            };
             patched = true;
         }
     } catch {}
@@ -716,6 +739,7 @@ export function createWatchBoostController({
                 }
             } catch {}
             injectWatchBoostStyles(doc);
+            injectFastPreconnect(doc);
             applyShortsExperimentFlags(win);
             installPolymerMemoryFix(win);
             installResourceLockRelease(win);
@@ -737,11 +761,16 @@ export function createWatchBoostController({
 // --- Modo ligero para toda la plataforma YouTube ---
 const PLATFORM_LITE_CSS_ID = 'supratube-platform-lite-css';
 const PLATFORM_LITE_CSS = `
-    html[data-supratube-platform-lite="1"] ytd-moving-thumbnail-renderer,
-    html[data-supratube-platform-lite="1"] .ytd-moving-thumbnail-renderer,
-    html[data-supratube-platform-lite="1"] ytd-thumbnail-overlay-loading-preview-renderer,
-    html[data-supratube-platform-lite="1"] ytd-video-preview:not(#player-container ytd-video-preview),
-    html[data-supratube-platform-lite="1"] #video-preview-container:not(#player-container #video-preview-container),
+    html[data-supratube-platform-lite="1"] ytd-browse ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] ytd-search ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] ytd-browse .ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] ytd-search .ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] ytd-browse ytd-thumbnail-overlay-loading-preview-renderer,
+    html[data-supratube-platform-lite="1"] ytd-search ytd-thumbnail-overlay-loading-preview-renderer,
+    html[data-supratube-platform-lite="1"] ytd-browse ytd-video-preview,
+    html[data-supratube-platform-lite="1"] ytd-search ytd-video-preview,
+    html[data-supratube-platform-lite="1"] ytd-browse #video-preview-container,
+    html[data-supratube-platform-lite="1"] ytd-search #video-preview-container,
     html[data-supratube-platform-lite="1"] ytd-channel-video-player-renderer,
     html[data-supratube-platform-lite="1"] #c4-player {
         display: none !important;
@@ -790,7 +819,6 @@ export function isYouTubeTelemetryUrl(rawUrl) {
     if (u.includes('youtube.com/pagead/') || u.includes('youtube.com/ptracking')) return true;
     if (u.includes('youtube.com/youtubei/v1/log_event')) return true;
     if (u.includes('youtube.com/api/stats/qoe') || u.includes('youtube.com/api/stats/ads')) return true;
-    if (u.includes('youtube.com/csi_204') || u.includes('youtube.com/generate_204')) return true;
     return false;
 }
 
@@ -830,11 +858,7 @@ export function installTelemetrySilencer({
         if (xhrProto && typeof xhrProto.open === 'function' && !xhrProto.open.__supratubeTelGuard) {
             const origOpen = xhrProto.open;
             const wrappedOpen = function (method, url) {
-                if (isOn() && isYouTubeTelemetryUrl(String(url || ''))) {
-                    this.__stSkipTelemetry = true;
-                    return origOpen.call(this, 'GET', 'data:text/plain;base64,', true);
-                }
-                this.__stSkipTelemetry = false;
+                this.__stSkipTelemetry = isOn() && isYouTubeTelemetryUrl(String(url || ''));
                 return origOpen.apply(this, arguments);
             };
             wrappedOpen.__supratubeTelGuard = true;
@@ -845,7 +869,26 @@ export function installTelemetrySilencer({
             const origSend = xhrProto.send;
             const wrappedSend = function () {
                 if (this.__stSkipTelemetry) {
-                    return origSend.call(this);
+                    const self = this;
+                    try {
+                        Object.defineProperties(self, {
+                            readyState: { value: 4, configurable: true },
+                            status: { value: 200, configurable: true },
+                            statusText: { value: 'OK', configurable: true },
+                            response: { value: '', configurable: true },
+                            responseText: { value: '', configurable: true }
+                        });
+                    } catch {}
+                    Promise.resolve().then(() => {
+                        for (const evType of ['readystatechange', 'load', 'loadend']) {
+                            try {
+                                const ev = typeof win.Event === 'function' ? new win.Event(evType) : { type: evType };
+                                if (typeof self.dispatchEvent === 'function') self.dispatchEvent(ev);
+                                else if (typeof self[`on${evType}`] === 'function') self[`on${evType}`](ev);
+                            } catch {}
+                        }
+                    });
+                    return;
                 }
                 return origSend.apply(this, arguments);
             };
@@ -1052,6 +1095,146 @@ export function installServiceWorkerNeutralizer(win = typeof window !== 'undefin
     return patched;
 }
 
+export function injectFastPreconnect(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc?.head || typeof doc.createElement !== 'function') return 0;
+    const origins = ['https://i.ytimg.com', 'https://yt3.ggpht.com'];
+    let added = 0;
+    for (let i = 0; i < origins.length; i++) {
+        const href = origins[i];
+        try {
+            if (doc.querySelector?.(`link[data-supratube-preconnect="1"][href="${href}"]`)) continue;
+            const link = doc.createElement('link');
+            link.rel = 'preconnect';
+            link.href = href;
+            link.crossOrigin = 'anonymous';
+            link.setAttribute?.('data-supratube-preconnect', '1');
+            doc.head.appendChild?.(link);
+            added++;
+        } catch {}
+    }
+    return added;
+}
+
+export function ensureWatchPlayerReady({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    videoId = ''
+} = {}) {
+    const vid = String(videoId || '').trim();
+    if (!doc || !win || !vid) return () => {};
+
+    const guard = win.__supratubeSpaWatchGuard || (win.__supratubeSpaWatchGuard = {
+        kickedVids: new Set(),
+        timers: []
+    });
+    for (let i = 0; i < guard.timers.length; i++) {
+        try { (win.clearTimeout || clearTimeout)(guard.timers[i]); } catch {}
+    }
+    guard.timers.length = 0;
+
+    let canceled = false;
+    const setT = typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+    const clearT = typeof win.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+
+    const getUrlVid = () => {
+        try {
+            const href = String(win.location?.href || '');
+            const m = href.match(/[?&]v=([^&#]{11})/);
+            return m ? m[1] : '';
+        } catch {
+            return '';
+        }
+    };
+
+    const findVisibleWatchPlayer = () => {
+        const p1 = doc.querySelector?.('ytd-watch-flexy:not([hidden]) #movie_player');
+        if (p1 && p1.isConnected !== false) return p1;
+        const p2 = doc.getElementById?.('movie_player');
+        if (p2 && p2.isConnected !== false && !p2.hidden && !p2.closest?.('[hidden]')) return p2;
+        return null;
+    };
+
+    const cancelAll = () => {
+        canceled = true;
+        for (let i = 0; i < guard.timers.length; i++) {
+            try { clearT(guard.timers[i]); } catch {}
+        }
+        guard.timers.length = 0;
+    };
+
+    const runCheck = stageMs => {
+        if (canceled || doc.hidden) return;
+        const path = String(win.location?.pathname || '');
+        if (!path.startsWith('/watch')) return;
+        const curVid = getUrlVid();
+        if (curVid && !vid.startsWith(curVid) && !curVid.startsWith(vid)) return;
+
+        const player = findVisibleWatchPlayer();
+        const video = player?.querySelector?.('video') || null;
+        const playerVid = player?.getVideoData?.()?.video_id || '';
+        const isBlankBox = !player || !video || (typeof player.clientHeight === 'number' && player.clientHeight === 0);
+
+        if (!isBlankBox && (video.readyState >= 2 || video.currentTime > 0) && (!playerVid || playerVid === vid)) {
+            cancelAll();
+            return;
+        }
+
+        if (stageMs <= 1400) {
+            if (player && !guard.kickedVids.has(vid)) {
+                const staleVid = Boolean(playerVid && playerVid !== vid);
+                const unstartedEmpty = Boolean(video && video.readyState === 0 && !video.currentSrc && !video.src);
+                if (staleVid || unstartedEmpty) {
+                    guard.kickedVids.add(vid);
+                    try { player.loadVideoById?.(vid); } catch {}
+                }
+            }
+            return;
+        }
+
+        if (stageMs <= 2200) {
+            if (isBlankBox) {
+                try {
+                    const ytdPlayer = doc.querySelector?.('ytd-watch-flexy:not([hidden]) ytd-player');
+                    const inner = ytdPlayer?.getPlayer?.() || ytdPlayer?.player_ || null;
+                    inner?.loadVideoById?.(vid);
+                } catch {}
+                try {
+                    if (typeof win.Event === 'function') {
+                        win.dispatchEvent?.(new win.Event('resize'));
+                    }
+                } catch {}
+            }
+            return;
+        }
+
+        if (isBlankBox) {
+            const shellLoaded = Boolean(doc.querySelector?.('ytd-watch-flexy:not([hidden]) h1, ytd-watch-flexy:not([hidden]) #secondary'));
+            if (!shellLoaded) return;
+            const key = `st_spa_blank_${vid}`;
+            let alreadyReloaded = false;
+            try { alreadyReloaded = win.sessionStorage?.getItem?.(key) === '1'; } catch {}
+            if (!alreadyReloaded) {
+                try { win.sessionStorage?.setItem?.(key, '1'); } catch {}
+                try {
+                    if (typeof win.location?.replace === 'function') {
+                        win.location.replace(win.location.href);
+                    }
+                } catch {}
+            }
+        }
+    };
+
+    const stages = [650, 1400, 2200, 3400];
+    for (let i = 0; i < stages.length; i++) {
+        const ms = stages[i];
+        const tid = setT(() => runCheck(ms), ms);
+        if (typeof tid?.unref === 'function') tid.unref();
+        guard.timers.push(tid);
+    }
+
+    return cancelAll;
+}
+
 export function createPlatformLiteController({
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null
@@ -1078,6 +1261,7 @@ export function createPlatformLiteController({
                 }
             } catch {}
             injectPlatformLiteStyles(doc);
+            injectFastPreconnect(doc);
             applyShortsExperimentFlags(win);
             installPolymerMemoryFix(win);
             installResourceLockRelease(win);
