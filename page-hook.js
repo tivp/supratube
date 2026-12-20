@@ -370,6 +370,9 @@
             if (xhrProto && typeof xhrProto.send === 'function' && !xhrProto.send.__supratubeXhrSendTrapped) {
                 const origSend = xhrProto.send;
                 const wrappedSend = function (body) {
+                    if (this.__stSkipTelemetry) {
+                        return origSend.call(this);
+                    }
                     if (body && isAntiAdblockEnabled() && !isExcludedPath()) {
                         try {
                             const isArr = Array.isArray(body);
@@ -621,7 +624,7 @@
                     window.__supratubePolymerMemFix = true;
                 }
             }
-            if ((isShortsPath && shortsBoostOn) || (!isShortsPath && watchBoostOn)) {
+            if (platformLiteOn || (isShortsPath && shortsBoostOn) || (!isShortsPath && watchBoostOn)) {
                 const perfFlags = {
                     web_animated_actions: false,
                     web_animated_like: false,
@@ -633,7 +636,11 @@
                     web_cinematic_theater_mode: false,
                     web_cinematic_fullscreen: false,
                     web_cinematic_masthead: false,
-                    enable_cinematic_blur_desktop_loading: false
+                    enable_cinematic_blur_desktop_loading: false,
+                    kevlar_tuner_should_reuse_components: true,
+                    kevlar_should_maintain_stable_list: true,
+                    web_ensure_monotonic_history_timestamps: true,
+                    live_chat_web_debounce_context_menu_requests: false
                 };
                 const applyFlags = () => {
                     try {
@@ -643,6 +650,141 @@
                 };
                 applyFlags();
                 document.addEventListener?.('DOMContentLoaded', applyFlags, { once: true });
+            }
+            if (platformLiteOn) {
+                const isPlatOn = () => {
+                    try {
+                        return typeof window.__supratubePlatformLiteEnabled === 'function'
+                            ? Boolean(window.__supratubePlatformLiteEnabled())
+                            : (localStorage.getItem('supratube_platform_lite_enabled') !== '0');
+                    } catch {
+                        return false;
+                    }
+                };
+                const isTelUrl = rawUrl => {
+                    if (typeof rawUrl !== 'string' || !rawUrl) return false;
+                    const u = rawUrl[0] === '/' ? `https://www.youtube.com${rawUrl}` : rawUrl;
+                    if (u.includes('googleads') || u.includes('doubleclick.net') || u.includes('play.google.com/log')) return true;
+                    if (u.includes('youtube.com/pagead/') || u.includes('youtube.com/ptracking')) return true;
+                    if (u.includes('youtube.com/youtubei/v1/log_event')) return true;
+                    if (u.includes('youtube.com/api/stats/qoe') || u.includes('youtube.com/api/stats/ads')) return true;
+                    if (u.includes('youtube.com/csi_204') || u.includes('youtube.com/generate_204')) return true;
+                    return false;
+                };
+                if (!window.__supratubeTelemetrySilencer) {
+                    let telPatched = false;
+                    try {
+                        const nav = window.navigator;
+                        if (nav && typeof nav.sendBeacon === 'function' && !nav.sendBeacon.__supratubeTelGuard) {
+                            const origBeacon = nav.sendBeacon.bind(nav);
+                            const wrappedBeacon = function (url) {
+                                if (isPlatOn() && isTelUrl(String(url || ''))) return true;
+                                return origBeacon.apply(nav, arguments);
+                            };
+                            wrappedBeacon.__supratubeTelGuard = true;
+                            nav.sendBeacon = wrappedBeacon;
+                            telPatched = true;
+                        }
+                    } catch {}
+                    try {
+                        const xhrProto = window.XMLHttpRequest?.prototype;
+                        if (xhrProto && typeof xhrProto.open === 'function' && !xhrProto.open.__supratubeTelGuard) {
+                            const origOpen = xhrProto.open;
+                            const wrappedOpen = function (method, url) {
+                                if (isPlatOn() && isTelUrl(String(url || ''))) {
+                                    this.__stSkipTelemetry = true;
+                                    return origOpen.call(this, 'GET', 'data:text/plain;base64,', true);
+                                }
+                                this.__stSkipTelemetry = false;
+                                return origOpen.apply(this, arguments);
+                            };
+                            wrappedOpen.__supratubeTelGuard = true;
+                            xhrProto.open = wrappedOpen;
+                            telPatched = true;
+                        }
+                    } catch {}
+                    try {
+                        if (typeof window.fetch === 'function' && !window.fetch.__supratubeTelGuard) {
+                            const origFetch = window.fetch.bind(window);
+                            const wrappedFetch = function (input) {
+                                try {
+                                    const url = typeof input === 'string' ? input : (input?.url || '');
+                                    if (isPlatOn() && isTelUrl(String(url || ''))) {
+                                        const emptyResp = typeof window.Response === 'function'
+                                            ? new window.Response('', { status: 204 })
+                                            : { ok: true, status: 204, text: async () => '', json: async () => ({}) };
+                                        return Promise.resolve(emptyResp);
+                                    }
+                                } catch {}
+                                return origFetch.apply(window, arguments);
+                            };
+                            wrappedFetch.__supratubeTelGuard = true;
+                            window.fetch = wrappedFetch;
+                            telPatched = true;
+                        }
+                    } catch {}
+                    if (telPatched) window.__supratubeTelemetrySilencer = true;
+                }
+                if (!window.__supratubeComputedStyleCache && typeof window.getComputedStyle === 'function') {
+                    try {
+                        const origGcs = window.getComputedStyle.bind(window);
+                        const wmGcs = new WeakMap();
+                        const wrappedGcs = function (elem, pseudo) {
+                            const ElCtor = window.Element || (typeof Element !== 'undefined' ? Element : null);
+                            if (!isPlatOn() || !elem || typeof elem !== 'object' || (ElCtor && !(elem instanceof ElCtor)) || pseudo || arguments.length > 2) {
+                                return origGcs.apply(window, arguments);
+                            }
+                            let cs = wmGcs.get(elem);
+                            if (!cs) {
+                                cs = origGcs(elem);
+                                wmGcs.set(elem, cs);
+                            }
+                            return cs;
+                        };
+                        wrappedGcs.__supratubeGcsCache = true;
+                        window.getComputedStyle = wrappedGcs;
+                        window.__supratubeComputedStyleCache = true;
+                    } catch {}
+                }
+                if (!window.__supratubeIdleDefer && typeof window.requestIdleCallback === 'function') {
+                    try {
+                        const origRic = window.requestIdleCallback.bind(window);
+                        let queuedRic = [];
+                        let armedRic = false;
+                        let safetyRic = null;
+                        const flushRic = () => {
+                            if (safetyRic !== null) {
+                                try { clearTimeout(safetyRic); } catch {}
+                                safetyRic = null;
+                            }
+                            armedRic = false;
+                            const batch = queuedRic;
+                            queuedRic = [];
+                            for (let i = 0; i < batch.length; i++) {
+                                const [cb, opts] = batch[i];
+                                try {
+                                    if (opts !== undefined) origRic(cb, opts);
+                                    else origRic(cb);
+                                } catch {}
+                            }
+                        };
+                        const wrappedRic = function (cb, opts) {
+                            if (typeof cb !== 'function' || !isPlatOn() || document.readyState !== 'loading') {
+                                return origRic.apply(window, arguments);
+                            }
+                            queuedRic.push([cb, opts]);
+                            if (!armedRic) {
+                                armedRic = true;
+                                document.addEventListener?.('DOMContentLoaded', flushRic, { once: true });
+                                safetyRic = setTimeout(flushRic, 2500);
+                            }
+                            return 0;
+                        };
+                        wrappedRic.__supratubeIdleDefer = true;
+                        window.requestIdleCallback = wrappedRic;
+                        window.__supratubeIdleDefer = true;
+                    } catch {}
+                }
             }
             if (!window.__supratubeResourceLockFix && watchBoostOn) {
                 let lockPatched = false;

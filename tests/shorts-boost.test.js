@@ -13,7 +13,12 @@ import {
     createWatchBoostController,
     installShortsFastCodec,
     installServiceWorkerNeutralizer,
-    createPlatformLiteController
+    createPlatformLiteController,
+    isYouTubeTelemetryUrl,
+    installTelemetrySilencer,
+    installComputedStyleCache,
+    installStartupIdleDeferrer,
+    reclaimPlatformMedia
 } from '../modules/shorts-boost.js';
 
 test('applyShortsExperimentFlags disables ambient, cinematics, and animated action flags on ytcfg and yt.config_', () => {
@@ -523,5 +528,219 @@ test('createPlatformLiteController sets dataset, injects platform-lite CSS, neut
     assert.equal(ctrl.tick({ enabled: false }), false);
     assert.equal(doc.documentElement.dataset.supratubePlatformLite, undefined);
     assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+    ctrl.destroy();
+});
+
+test('isYouTubeTelemetryUrl and installTelemetrySilencer block telemetry across sendBeacon, fetch, and XHR while preserving core endpoints', async () => {
+    assert.equal(isYouTubeTelemetryUrl('/youtubei/v1/log_event?alt=json'), true);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/api/stats/qoe?cpn=1'), true);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/api/stats/ads?cpn=1'), true);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/ptracking?html5=1'), true);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/pagead/interaction/'), true);
+    assert.equal(isYouTubeTelemetryUrl('https://play.google.com/log?format=json'), true);
+    assert.equal(isYouTubeTelemetryUrl('https://googleads.g.doubleclick.net/pagead/id'), true);
+    assert.equal(isYouTubeTelemetryUrl('/csi_204?s=youtube'), true);
+    assert.equal(isYouTubeTelemetryUrl('/generate_204'), true);
+
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/api/stats/watchtime?docid=1'), false);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/api/stats/playback?docid=1'), false);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/youtubei/v1/player'), false);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/youtubei/v1/next'), false);
+    assert.equal(isYouTubeTelemetryUrl('https://www.youtube.com/api/timedtext?v=1&lang=es'), false);
+
+    const calls = { beacon: [], fetch: [], xhrOpen: [], xhrSend: [] };
+    class FakeXHR {
+        open(method, url, asyncFlag) { calls.xhrOpen.push({ method, url, asyncFlag }); }
+        send(body) { calls.xhrSend.push(body); }
+    }
+    let telOn = true;
+    const win = {
+        navigator: {
+            sendBeacon: (url, data) => { calls.beacon.push({ url, data }); return true; }
+        },
+        XMLHttpRequest: FakeXHR,
+        fetch: async url => { calls.fetch.push(url); return { ok: true, status: 200 }; }
+    };
+
+    assert.equal(installTelemetrySilencer({ win, isEnabled: () => telOn }), true);
+    assert.equal(installTelemetrySilencer({ win, isEnabled: () => telOn }), false);
+
+    // Enabled: telemetry blocked, core preserved
+    assert.equal(win.navigator.sendBeacon('https://www.youtube.com/api/stats/qoe?cpn=1', 'x'), true);
+    assert.equal(calls.beacon.length, 0);
+    assert.equal(win.navigator.sendBeacon('https://www.youtube.com/api/stats/watchtime?docid=1', 'x'), true);
+    assert.equal(calls.beacon.length, 1);
+
+    const blockedFetch = await win.fetch('https://www.youtube.com/youtubei/v1/log_event?key=1');
+    assert.equal(blockedFetch.status, 204);
+    assert.equal(calls.fetch.length, 0);
+    const allowedFetch = await win.fetch('https://www.youtube.com/youtubei/v1/player');
+    assert.equal(allowedFetch.status, 200);
+    assert.equal(calls.fetch.length, 1);
+
+    const x1 = new FakeXHR();
+    x1.open('POST', 'https://www.youtube.com/ptracking?html5=1', true);
+    x1.send('payload');
+    assert.equal(calls.xhrOpen[0].url, 'data:text/plain;base64,');
+    assert.equal(calls.xhrSend[0], undefined);
+
+    const x2 = new FakeXHR();
+    x2.open('POST', 'https://www.youtube.com/api/timedtext?v=1&lang=es', true);
+    x2.send('ok');
+    assert.equal(calls.xhrOpen[1].url, 'https://www.youtube.com/api/timedtext?v=1&lang=es');
+    assert.equal(calls.xhrSend[1], 'ok');
+
+    // Disabled: telemetry passes through untouched
+    telOn = false;
+    win.navigator.sendBeacon('https://www.youtube.com/api/stats/qoe?cpn=2', 'y');
+    assert.equal(calls.beacon.length, 2);
+    await win.fetch('https://www.youtube.com/youtubei/v1/log_event?key=2');
+    assert.equal(calls.fetch.length, 2);
+});
+
+test('installComputedStyleCache caches live 1-arg Element lookups, skips pseudo-elements, and respects toggle', () => {
+    class FakeElement {}
+    let nativeCalls = 0;
+    const styleObj = { display: 'block' };
+    let enabled = true;
+    const win = {
+        Element: FakeElement,
+        getComputedStyle: (el, pseudo) => {
+            nativeCalls++;
+            return pseudo ? { content: '""' } : styleObj;
+        }
+    };
+
+    assert.equal(installComputedStyleCache({ win, isEnabled: () => enabled }), true);
+    assert.equal(installComputedStyleCache({ win, isEnabled: () => enabled }), false);
+
+    const el = new FakeElement();
+    assert.equal(win.getComputedStyle(el), styleObj);
+    assert.equal(win.getComputedStyle(el), styleObj);
+    assert.equal(nativeCalls, 1);
+
+    assert.deepEqual(win.getComputedStyle(el, '::before'), { content: '""' });
+    assert.equal(nativeCalls, 2);
+
+    enabled = false;
+    assert.equal(win.getComputedStyle(el), styleObj);
+    assert.equal(nativeCalls, 3);
+});
+
+test('installStartupIdleDeferrer defers requestIdleCallback until DOMContentLoaded and runs immediately once complete', () => {
+    const domListeners = {};
+    const doc = {
+        readyState: 'loading',
+        addEventListener(type, fn) { domListeners[type] = fn; }
+    };
+    const ran = [];
+    const win = {
+        requestIdleCallback(cb) { ran.push(cb); return ran.length; },
+        setTimeout: () => 99,
+        clearTimeout() {}
+    };
+
+    assert.equal(installStartupIdleDeferrer({ win, doc, isEnabled: () => true }), true);
+    assert.equal(installStartupIdleDeferrer({ win, doc, isEnabled: () => true }), false);
+
+    const cb1 = () => {};
+    win.requestIdleCallback(cb1);
+    assert.equal(ran.length, 0);
+
+    doc.readyState = 'interactive';
+    domListeners.DOMContentLoaded();
+    assert.equal(ran.length, 1);
+    assert.equal(ran[0], cb1);
+
+    doc.readyState = 'complete';
+    const cb2 = () => {};
+    win.requestIdleCallback(cb2);
+    assert.equal(ran.length, 2);
+    assert.equal(ran[1], cb2);
+});
+
+test('reclaimPlatformMedia tags feed/sidebar/comments images lazy+async while skipping player thumbnails', () => {
+    const feedImg = { decoding: '', loading: '', closest: () => null, classList: { contains: () => false } };
+    const playerImg = { decoding: '', loading: '', closest: sel => (sel.includes('#movie_player') ? {} : null), classList: { contains: () => false } };
+    const heroImg = { decoding: '', loading: '', closest: () => null, classList: { contains: cls => cls === 'ytp-cued-thumbnail-overlay-image' } };
+    const doc = {
+        querySelectorAll: () => [feedImg, playerImg, heroImg]
+    };
+
+    const stats = reclaimPlatformMedia(doc);
+    assert.equal(stats.tagged, 1);
+    assert.equal(feedImg.decoding, 'async');
+    assert.equal(feedImg.loading, 'lazy');
+    assert.equal(playerImg.loading, '');
+    assert.equal(heroImg.loading, '');
+});
+
+test('installShortsCpuTamer deduplicates repeated timer runs inside the same rAF frameTick', () => {
+    const scheduled = [];
+    const rafQueue = [];
+    let nextId = 1;
+    let timeupdateCb = null;
+    const doc = {
+        hidden: false,
+        addEventListener(type, fn) { if (type === 'timeupdate') timeupdateCb = fn; }
+    };
+    const win = {
+        location: { pathname: '/shorts/dedup1' },
+        setTimeout(fn, ms) { const id = nextId++; scheduled.push({ id, fn, ms }); return id; },
+        setInterval(fn, ms) { const id = nextId++; scheduled.push({ id, fn, ms }); return id; },
+        clearTimeout() {},
+        clearInterval() {},
+        requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; }
+    };
+
+    installShortsCpuTamer({ win, doc, isEnabled: () => true });
+    timeupdateCb();
+    let count = 0;
+    win.setInterval(() => { count++; }, 10);
+    // Simulate same interval firing twice before rAF flushes:
+    scheduled[0].fn();
+    scheduled[0].fn();
+    assert.equal(count, 0);
+    assert.equal(rafQueue.length, 1);
+    rafQueue.shift()();
+    assert.equal(count, 1);
+});
+
+test('createPlatformLiteController installs telemetry silencer, computedStyle cache, idle deferrer, and expanded EXPERIMENT_FLAGS', () => {
+    const styles = new Map();
+    const doc = {
+        readyState: 'complete',
+        documentElement: { dataset: {}, appendChild(el) { styles.set(el.id, el); } },
+        head: { appendChild(el) { styles.set(el.id, el); } },
+        getElementById: id => styles.get(id) || null,
+        createElement: () => ({ id: '', textContent: '' }),
+        querySelectorAll: () => []
+    };
+    const win = {
+        location: { pathname: '/' },
+        ytcfg: { data_: { EXPERIMENT_FLAGS: {} } },
+        MediaSource: { isTypeSupported: () => true },
+        navigator: {
+            serviceWorker: { register: async () => ({}), getRegistrations: async () => [] },
+            sendBeacon: () => true
+        },
+        fetch: async () => ({ ok: true, status: 200 }),
+        getComputedStyle: () => ({}),
+        requestIdleCallback: cb => { cb(); return 1; },
+        setTimeout: () => 1,
+        setInterval: () => 1,
+        clearTimeout() {},
+        clearInterval() {}
+    };
+
+    const ctrl = createPlatformLiteController({ doc, win });
+    assert.equal(ctrl.tick({ enabled: true, force: true }), true);
+    assert.equal(win.__supratubeTelemetrySilencer, true);
+    assert.equal(win.__supratubeComputedStyleCache, true);
+    assert.equal(win.__supratubeIdleDefer, true);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_ensure_monotonic_history_timestamps, true);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_tuner_should_reuse_components, true);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_should_maintain_stable_list, true);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.live_chat_web_debounce_context_menu_requests, false);
     ctrl.destroy();
 });
