@@ -551,12 +551,13 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     const injectedShortsIaDl = shortsDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`);
     const injectedShortsThumb = shortsDd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`);
     assert.equal(injectedShorts.length, 1);
-    assert.equal(injectedShortsIa.length, 0);
+    assert.equal(injectedShortsIa.length, 1);
     assert.equal(injectedShortsIaDl.length, 1);
     assert.equal(injectedShortsThumb.length, 1);
     assert.ok(injectedShorts[0].classList.contains('supratube-td-shorts'));
     assert.ok(injectedShorts[0].classList.contains('supratube-td-dark'));
     assert.equal(injectedShorts[0].querySelector('svg'), null);
+    assert.match(injectedShortsIa[0].textContent, /Subtítulos IA/);
     assert.match(injectedShortsIaDl[0].textContent, /Descargar transcripción IA/);
     assert.match(injectedShortsThumb[0].textContent, /Ver miniatura HD/);
     const imgIcon = injectedShorts[0].querySelector('img.supratube-td-icon-img');
@@ -574,21 +575,29 @@ test('controller injects Descargar transcripción in Shorts root dropdown (not s
     assert.equal(subDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
     assert.equal(subDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 0);
     assert.equal(subDd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 0);
-    // Inserted immediately after Subtítulos (Descripción[0], Modo ambiente[1], Subtítulos[2], Descargar[3], Descargar IA[4], Ver miniatura HD[5]).
-    assert.equal(list.children[3].getAttribute('data-supratube-td-item'), '1');
-    assert.equal(list.children[4].getAttribute(TD_IA_DOWNLOAD_ATTR), '1');
-    assert.equal(list.children[5].getAttribute(TD_THUMB_ATTR), '1');
+    // Inserted immediately after Subtítulos (Descripción[0], Modo ambiente[1], Subtítulos[2], Subtítulos IA[3], Descargar[4], Descargar IA[5], Ver miniatura HD[6]).
+    assert.equal(list.children[3].getAttribute(TD_IA_ITEM_ATTR), '1');
+    assert.equal(list.children[4].getAttribute('data-supratube-td-item'), '1');
+    assert.equal(list.children[5].getAttribute(TD_IA_DOWNLOAD_ATTR), '1');
+    assert.equal(list.children[6].getAttribute(TD_THUMB_ATTR), '1');
     // Expanded tight inline sizing so item is not clipped or wrapped narrowly.
     assert.ok(parseFloat(sheet.style.maxHeight) > 455.762);
     assert.ok(parseFloat(sheet.style.maxWidth) >= 240);
 
-    // Reopen Shorts dropdown -> repeated scans remain idempotent and never inject Subtítulos IA into 3-dots menu.
+    // Click Subtítulos IA in Shorts 3-dots menu -> toggles on and updates item state.
+    injectedShortsIa[0].click();
+    await new Promise(r => setTimeout(r, 30));
+    assert.deepEqual(aiToggles, [{ videoId: 'KBIKtrmM80Y', userLang: 'es' }]);
+    assert.equal(injectedShortsIa[0].getAttribute('data-active'), '1');
+
+    // Reopen Shorts dropdown -> repeated scans remain idempotent and keep Subtítulos IA state synced.
     shortsDd.style.display = 'block';
     shortsDd.offsetWidth = 280;
     shortsDd.offsetHeight = 200;
     ctrl.scan();
     assert.equal(shortsDd.querySelectorAll('[data-supratube-td-item="1"]').length, 1);
-    assert.equal(shortsDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 0);
+    assert.equal(shortsDd.querySelectorAll(`[${TD_IA_ITEM_ATTR}="1"]`).length, 1);
+    assert.equal(shortsDd.querySelector(`[${TD_IA_ITEM_ATTR}="1"]`).getAttribute('data-active'), '1');
     assert.equal(shortsDd.querySelectorAll(`[${TD_IA_DOWNLOAD_ATTR}="1"]`).length, 1);
     assert.equal(shortsDd.querySelectorAll(`[${TD_THUMB_ATTR}="1"]`).length, 1);
 
@@ -823,7 +832,7 @@ test('Shorts Subtítulos IA survives capture-phase bindManualCaptionListeners, p
     tdCtrl.scan();
 
     const iaBtn = shortsDd.querySelector(`[${TD_IA_ITEM_ATTR}="1"]`);
-    assert.equal(iaBtn, null, '3-dots menu must NOT inject Subtítulos IA item');
+    assert.ok(iaBtn, 'Shorts 3-dots menu must inject Subtítulos IA item');
 
     const simulateTrustedClick = target => {
         const ev = {
@@ -843,18 +852,8 @@ test('Shorts Subtítulos IA survives capture-phase bindManualCaptionListeners, p
         }
     };
 
-    // Starting manual AI captions on Shorts mounts inside #shorts-player without manual-caption kill switch interference.
-    startManualAiCaptions({
-        player: selectActivePlayer(doc, win.location.pathname, 'sHoRtId1234'),
-        videoId: 'sHoRtId1234',
-        userLang: 'es',
-        doc,
-        win,
-        requestFn: async () => ({
-            status: 200,
-            text: JSON.stringify({ sentences: [{ trans: 'Hola desde el Short en vivo.' }] })
-        })
-    });
+    // Clicking Subtítulos IA in Shorts 3-dots menu mounts inside #shorts-player without manual-caption kill switch interference.
+    simulateTrustedClick(iaBtn);
     await new Promise(r => setTimeout(r, 120));
 
     assert.equal(isManualAiCaptionsActive(win, 'sHoRtId1234'), true);

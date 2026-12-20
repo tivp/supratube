@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.49',
+    version: '1.0.50',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -59,8 +59,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Corrige pantalla negra al abrir videos desde el inicio',
-    'Acelera la carga del reproductor al navegar sin recargar'
+    'Agrega el botón "Subtítulos IA" en los tres puntitos de Shorts',
+    'Mantiene el menú de videos normales sin cambios'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -11756,7 +11756,8 @@ const __supratubeTdExports = (() => {
     } = {}) {
         let transcriptEnabled = false;
         let thumbEnabled = false;
-        const isAnyEnabled = () => transcriptEnabled || thumbEnabled;
+        let aiSubtitlesEnabled = false;
+        const isAnyEnabled = () => transcriptEnabled || thumbEnabled || aiSubtitlesEnabled;
         let lastTrigger = { kind: '', ts: 0 };
         let observer = null;
         let scanScheduled = false;
@@ -12132,9 +12133,14 @@ const __supratubeTdExports = (() => {
                     cleanupDropdown(dd);
                     continue;
                 }
-                const staleIa = match.listEl.querySelectorAll?.(`[${TD_IA_ITEM_ATTR}="1"]`) || [];
-                for (let k = 0; k < staleIa.length; k++) {
-                    try { staleIa[k].remove(); } catch {}
+                const iaAllowed = match.kind === 'shorts' && aiSubtitlesEnabled;
+                let existingIa = match.listEl.querySelector?.(`[${TD_IA_ITEM_ATTR}="1"]`);
+                if (!iaAllowed && existingIa) {
+                    const staleIa = match.listEl.querySelectorAll?.(`[${TD_IA_ITEM_ATTR}="1"]`) || [existingIa];
+                    for (let k = 0; k < staleIa.length; k++) {
+                        try { staleIa[k].remove(); } catch {}
+                    }
+                    existingIa = null;
                 }
 
                 let existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
@@ -12156,11 +12162,21 @@ const __supratubeTdExports = (() => {
                     prewarmThumbnail(curVid, match.kind === 'shorts');
                 }
 
+                const needIa = iaAllowed && !existingIa;
                 const needTd = transcriptEnabled && !existingTd;
                 const needIaDl = transcriptEnabled && !existingIaDl;
                 const needThumb = thumbEnabled && !existingThumb;
 
-                if (!needTd && !needIaDl && !needThumb) {
+                if (!needIa && !needTd && !needIaDl && !needThumb) {
+                    if (existingIa) {
+                        tdUpdateIaMenuItemState(
+                            doc,
+                            existingIa,
+                            existingIa.querySelector?.('.supratube-td-icon'),
+                            existingIa.querySelector?.('.supratube-td-sublabel'),
+                            checkAiActive(curVid)
+                        );
+                    }
                     if (existingIaDl) {
                         const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
                         if (busyText) {
@@ -12193,6 +12209,19 @@ const __supratubeTdExports = (() => {
                     }
                 };
 
+                if (needIa) {
+                    insertItem(tdCreateIaMenuItem(
+                        doc,
+                        match.kind,
+                        Math.round(sibH),
+                        sibColor,
+                        isDark,
+                        checkAiActive(curVid),
+                        (btn, iconWrap, sublabelEl) => {
+                            handleIaActivate(btn, iconWrap, sublabelEl, dd);
+                        }
+                    ));
+                }
                 if (needTd) {
                     insertItem(tdCreateMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
                         handleActivate(btn, labelEl, dd);
@@ -12240,9 +12269,10 @@ const __supratubeTdExports = (() => {
             }
         };
 
-        const setOptions = ({ transcript, thumbnail } = {}) => {
+        const setOptions = ({ transcript, thumbnail, aiSubtitles } = {}) => {
             if (typeof transcript === 'boolean') transcriptEnabled = transcript;
             if (typeof thumbnail === 'boolean') thumbEnabled = thumbnail;
+            if (typeof aiSubtitles === 'boolean') aiSubtitlesEnabled = aiSubtitles;
             if (isAnyEnabled()) {
                 ensureListenersAndObserver();
                 scan();
@@ -12259,6 +12289,7 @@ const __supratubeTdExports = (() => {
             const next = Boolean(val);
             transcriptEnabled = next;
             thumbEnabled = next;
+            aiSubtitlesEnabled = next;
             if (isAnyEnabled()) {
                 ensureListenersAndObserver();
                 scan();
@@ -12270,6 +12301,7 @@ const __supratubeTdExports = (() => {
         const destroy = () => {
             transcriptEnabled = false;
             thumbEnabled = false;
+            aiSubtitlesEnabled = false;
             removeInjectedItems();
             try { doc?.getElementById?.(TD_TOAST_ID)?.remove?.(); } catch {}
             try { doc?.removeEventListener?.('click', onDocClickCapture, true); } catch {}
@@ -14728,10 +14760,11 @@ function boot() {
     function syncThreeDotsMenu() {
         const transcript = S.settings.transcriptDownload !== false;
         const thumbnail = S.settings.thumbnailDownload !== false;
+        const aiSubtitles = S.settings.autoSubtitles !== false;
         if (typeof S._tdCtrl.setOptions === 'function') {
-            S._tdCtrl.setOptions({ transcript, thumbnail });
+            S._tdCtrl.setOptions({ transcript, thumbnail, aiSubtitles });
         } else {
-            S._tdCtrl.setEnabled(transcript || thumbnail);
+            S._tdCtrl.setEnabled(transcript || thumbnail || aiSubtitles);
         }
     }
 
@@ -14888,7 +14921,7 @@ function boot() {
         if (!isShortsUrl(location.pathname)) {
             S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
         }
-        if (runSlowTick && (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false)) S._tdCtrl.scan();
+        if (runSlowTick && (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false || S.settings.autoSubtitles !== false)) S._tdCtrl.scan();
         syncIaButton();
     }, 800);
 

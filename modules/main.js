@@ -694,10 +694,11 @@ function boot() {
     function syncThreeDotsMenu() {
         const transcript = S.settings.transcriptDownload !== false;
         const thumbnail = S.settings.thumbnailDownload !== false;
+        const aiSubtitles = S.settings.autoSubtitles !== false;
         if (typeof S._tdCtrl.setOptions === 'function') {
-            S._tdCtrl.setOptions({ transcript, thumbnail });
+            S._tdCtrl.setOptions({ transcript, thumbnail, aiSubtitles });
         } else {
-            S._tdCtrl.setEnabled(transcript || thumbnail);
+            S._tdCtrl.setEnabled(transcript || thumbnail || aiSubtitles);
         }
     }
 
@@ -854,7 +855,7 @@ function boot() {
         if (!isShortsUrl(location.pathname)) {
             S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
         }
-        if (runSlowTick && (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false)) S._tdCtrl.scan();
+        if (runSlowTick && (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false || S.settings.autoSubtitles !== false)) S._tdCtrl.scan();
         syncIaButton();
     }, 800);
 

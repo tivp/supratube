@@ -9637,7 +9637,8 @@ export const __supratubeTdExports = (() => {
     } = {}) {
         let transcriptEnabled = false;
         let thumbEnabled = false;
-        const isAnyEnabled = () => transcriptEnabled || thumbEnabled;
+        let aiSubtitlesEnabled = false;
+        const isAnyEnabled = () => transcriptEnabled || thumbEnabled || aiSubtitlesEnabled;
         let lastTrigger = { kind: '', ts: 0 };
         let observer = null;
         let scanScheduled = false;
@@ -10013,9 +10014,14 @@ export const __supratubeTdExports = (() => {
                     cleanupDropdown(dd);
                     continue;
                 }
-                const staleIa = match.listEl.querySelectorAll?.(`[${TD_IA_ITEM_ATTR}="1"]`) || [];
-                for (let k = 0; k < staleIa.length; k++) {
-                    try { staleIa[k].remove(); } catch {}
+                const iaAllowed = match.kind === 'shorts' && aiSubtitlesEnabled;
+                let existingIa = match.listEl.querySelector?.(`[${TD_IA_ITEM_ATTR}="1"]`);
+                if (!iaAllowed && existingIa) {
+                    const staleIa = match.listEl.querySelectorAll?.(`[${TD_IA_ITEM_ATTR}="1"]`) || [existingIa];
+                    for (let k = 0; k < staleIa.length; k++) {
+                        try { staleIa[k].remove(); } catch {}
+                    }
+                    existingIa = null;
                 }
 
                 let existingTd = match.listEl.querySelector?.(`[${TD_ITEM_ATTR}="1"]`);
@@ -10037,11 +10043,21 @@ export const __supratubeTdExports = (() => {
                     prewarmThumbnail(curVid, match.kind === 'shorts');
                 }
 
+                const needIa = iaAllowed && !existingIa;
                 const needTd = transcriptEnabled && !existingTd;
                 const needIaDl = transcriptEnabled && !existingIaDl;
                 const needThumb = thumbEnabled && !existingThumb;
 
-                if (!needTd && !needIaDl && !needThumb) {
+                if (!needIa && !needTd && !needIaDl && !needThumb) {
+                    if (existingIa) {
+                        tdUpdateIaMenuItemState(
+                            doc,
+                            existingIa,
+                            existingIa.querySelector?.('.supratube-td-icon'),
+                            existingIa.querySelector?.('.supratube-td-sublabel'),
+                            checkAiActive(curVid)
+                        );
+                    }
                     if (existingIaDl) {
                         const dlLabel = existingIaDl.querySelector?.('.supratube-td-label');
                         if (busyText) {
@@ -10074,6 +10090,19 @@ export const __supratubeTdExports = (() => {
                     }
                 };
 
+                if (needIa) {
+                    insertItem(tdCreateIaMenuItem(
+                        doc,
+                        match.kind,
+                        Math.round(sibH),
+                        sibColor,
+                        isDark,
+                        checkAiActive(curVid),
+                        (btn, iconWrap, sublabelEl) => {
+                            handleIaActivate(btn, iconWrap, sublabelEl, dd);
+                        }
+                    ));
+                }
                 if (needTd) {
                     insertItem(tdCreateMenuItem(doc, match.kind, Math.round(sibH), sibColor, isDark, (btn, labelEl) => {
                         handleActivate(btn, labelEl, dd);
@@ -10121,9 +10150,10 @@ export const __supratubeTdExports = (() => {
             }
         };
 
-        const setOptions = ({ transcript, thumbnail } = {}) => {
+        const setOptions = ({ transcript, thumbnail, aiSubtitles } = {}) => {
             if (typeof transcript === 'boolean') transcriptEnabled = transcript;
             if (typeof thumbnail === 'boolean') thumbEnabled = thumbnail;
+            if (typeof aiSubtitles === 'boolean') aiSubtitlesEnabled = aiSubtitles;
             if (isAnyEnabled()) {
                 ensureListenersAndObserver();
                 scan();
@@ -10140,6 +10170,7 @@ export const __supratubeTdExports = (() => {
             const next = Boolean(val);
             transcriptEnabled = next;
             thumbEnabled = next;
+            aiSubtitlesEnabled = next;
             if (isAnyEnabled()) {
                 ensureListenersAndObserver();
                 scan();
@@ -10151,6 +10182,7 @@ export const __supratubeTdExports = (() => {
         const destroy = () => {
             transcriptEnabled = false;
             thumbEnabled = false;
+            aiSubtitlesEnabled = false;
             removeInjectedItems();
             try { doc?.getElementById?.(TD_TOAST_ID)?.remove?.(); } catch {}
             try { doc?.removeEventListener?.('click', onDocClickCapture, true); } catch {}
