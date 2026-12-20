@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.38',
+    version: '1.0.39',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -45,8 +45,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Agrega bloqueo real del aviso anti-adblock de YouTube',
-    'Cierra el cartel de extensiones y reanuda el video solo'
+    'Corrige el error "Hubo un problema" en YouTube',
+    'Usa rotación de parámetros y respaldo embebido anti-adblock'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

@@ -1,7 +1,258 @@
 import { AD_PRUNE_KEYS, AD_RENDERER_KEYS, SKIP_SELECTORS, ENFORCEMENT_SELS, ENFORCEMENT_OBJ_KEYS } from './config.js';
 
 const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|browse|search|guide)/;
-const ANTI_ADBLOCK_TEXT_RE = /bloqueador(?:es)?\s+de\s+anuncios|infringen\s+las\s+condiciones|cu[aá]l\s+de\s+estas\s+extensiones\s+tiene|no\s+ejecutar\s+en\s+p[aá]ginas\s+de\s+este\s+sitio|permitir\s+anuncios\s+de\s+youtube|reproductor\s+de\s+video\s+se\s+bloquear[aá]|ad\s*blocker|which\s+of\s+these\s+extensions\s+do\s+you\s+have|allow\s+youtube\s+ads|violates?\s+youtube'?s\s+terms|video\s+player\s+will\s+be\s+blocked|experiencing\s+interruptions|ublock\s+origin[\s\S]{0,80}adblock|adblock\s+plus[\s\S]{0,80}ublock|блокировщик|广告拦截|help\.youtube\.com\/answer\/14746816|support\.google\.com\/youtube\/answer\/3037019/i;
+const ANTI_ADBLOCK_TEXT_RE = /bloqueador(?:es)?\s+de\s+anuncios|infringen\s+las\s+condiciones|cu[aá]l\s+de\s+estas\s+extensiones\s+tiene|no\s+ejecutar\s+en\s+p[aá]ginas\s+de\s+este\s+sitio|permitir\s+anuncios\s+de\s+youtube|reproductor\s+de\s+video\s+se\s+bloquear[aá]|ad\s*blocker|which\s+of\s+these\s+extensions\s+do\s+you\s+have|allow\s+youtube\s+ads|violates?\s+youtube'?s\s+terms|video\s+player\s+will\s+be\s+blocked|experiencing\s+interruptions|ublock\s+origin[\s\S]{0,80}adblock|adblock\s+plus[\s\S]{0,80}ublock|блокировщик|广告拦截|help\.youtube\.com\/answer\/14746816|support\.google\.com\/youtube\/answer\/3037019|hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
+const SOFT_BLOCK_ERROR_RE = /hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
+const EXCLUDED_PLAYABILITY_STATUSES = new Set([
+    'LOGIN_REQUIRED',
+    'CONTENT_CHECK_REQUIRED',
+    'AGE_CHECK_REQUIRED',
+    'AGE_VERIFICATION_REQUIRED'
+]);
+const ROT_STATES = Object.freeze(['idle', 'eafg', 'oaeb', 'channel', 'param_second', 'pyv', 'ad_type', 'embed_fallback']);
+const ROT_PARAMS = new Set(['eAFgAQ', 'oAEBogYBLg', '8AUB']);
+const EMBED_FALLBACK_ID = 'supratube-embed-fallback';
+
+export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? window : null) {
+    if (!win) {
+        return {
+            state: 'idle',
+            stickyState: '',
+            lastVideoId: '',
+            lastAdvanceAt: 0,
+            lastReloadAt: 0,
+            reloadCountForVid: 0,
+            trackVideo() {},
+            advanceState() { return 'idle'; },
+            markPlayable() {}
+        };
+    }
+    if (!win.__supratubeAntiAdblockRot) {
+        const rot = {
+            state: 'idle',
+            stickyState: '',
+            lastVideoId: '',
+            lastAdvanceAt: 0,
+            lastReloadAt: 0,
+            reloadCountForVid: 0,
+            trackVideo(vid) {
+                const clean = String(vid || '').trim();
+                if (!clean || clean === rot.lastVideoId) return;
+                rot.lastVideoId = clean;
+                rot.reloadCountForVid = 0;
+                rot.lastAdvanceAt = 0;
+                rot.lastReloadAt = 0;
+                rot.state = rot.stickyState || 'idle';
+            },
+            advanceState(now = Date.now()) {
+                if (rot.state === 'embed_fallback') return rot.state;
+                if (now - rot.lastAdvanceAt < 1400) return rot.state;
+                rot.lastAdvanceAt = now;
+                const idx = ROT_STATES.indexOf(rot.state);
+                const nextIdx = idx < 0 ? 1 : Math.min(ROT_STATES.length - 1, idx + 1);
+                rot.state = ROT_STATES[nextIdx];
+                return rot.state;
+            },
+            markPlayable(vid = '') {
+                if (vid && rot.lastVideoId && vid !== rot.lastVideoId) return;
+                if (rot.state && rot.state !== 'idle' && rot.state !== 'embed_fallback') {
+                    rot.stickyState = rot.state;
+                }
+            }
+        };
+        win.__supratubeAntiAdblockRot = rot;
+    }
+    return win.__supratubeAntiAdblockRot;
+}
+
+function appendReloadXhr(cpc) {
+    if (!cpc || typeof cpc !== 'object') return;
+    if (typeof cpc.referer === 'string' && !cpc.referer.endsWith('#reloadxhr')) {
+        cpc.referer += '#reloadxhr';
+    }
+    cpc.lactMilliseconds = String(Date.now());
+}
+
+export function transformPlayerPayload(msg, state, { inPlaylist = false } = {}) {
+    if (!msg || typeof msg !== 'object' || !msg.context?.client) return false;
+    if (msg.createCommentParams) return false;
+    if (!state || state === 'idle' || state === 'embed_fallback') return false;
+    const nested = Boolean(msg.playerRequest && typeof msg.playerRequest === 'object');
+    const pc = nested ? msg.playerRequest.playbackContext : msg.playbackContext;
+    if (!pc || typeof pc !== 'object') return false;
+
+    for (const target of [msg, msg.playerRequest, pc]) {
+        if (target && ROT_PARAMS.has(target.params)) {
+            try { delete target.params; } catch {}
+        }
+    }
+    if (pc.adPlaybackContext && typeof pc.adPlaybackContext === 'object') {
+        try {
+            delete pc.adPlaybackContext.pyv;
+            if (pc.adPlaybackContext.adType === 'AD_TYPE_INSTREAM') delete pc.adPlaybackContext.adType;
+            if (Object.keys(pc.adPlaybackContext).length === 0) delete pc.adPlaybackContext;
+        } catch {}
+    }
+
+    const putParams = val => {
+        if (nested) msg.playerRequest.params = val;
+        else msg.params = val;
+        pc.params = val;
+    };
+
+    try {
+        if (msg.context.client.configInfo && 'appInstallData' in msg.context.client.configInfo) {
+            delete msg.context.client.configInfo.appInstallData;
+        }
+    } catch {}
+
+    const cpc = pc.contentPlaybackContext;
+    if (state === 'eafg') {
+        putParams('eAFgAQ');
+        appendReloadXhr(cpc);
+        return true;
+    }
+    if (state === 'oaeb') {
+        putParams('oAEBogYBLg');
+        appendReloadXhr(cpc);
+        return true;
+    }
+    if (state === 'channel') {
+        if (!inPlaylist && msg.context.client.clientName === 'WEB') {
+            msg.context.client.clientScreen = 'CHANNEL';
+        }
+        appendReloadXhr(cpc);
+        return true;
+    }
+    if (state === 'param_second') {
+        putParams('8AUB');
+        if (!inPlaylist && msg.context.client.clientName === 'WEB') {
+            msg.context.client.clientScreen = 'CHANNEL';
+        }
+        appendReloadXhr(cpc);
+        return true;
+    }
+    if (state === 'pyv') {
+        pc.adPlaybackContext = { ...(pc.adPlaybackContext || {}), pyv: true };
+        appendReloadXhr(cpc);
+        return true;
+    }
+    if (state === 'ad_type') {
+        pc.adPlaybackContext = { ...(pc.adPlaybackContext || {}), adType: 'AD_TYPE_INSTREAM' };
+        appendReloadXhr(cpc);
+        return true;
+    }
+    return false;
+}
+
+export function isRecoverablePlayabilityBlock(playabilityStatus, errText = '') {
+    const status = String(playabilityStatus?.status || '');
+    const errScreen = playabilityStatus?.errorScreen;
+    if (EXCLUDED_PLAYABILITY_STATUSES.has(status)) return false;
+    if (errScreen?.playerCaptchaViewModel) return false;
+    const raw = String(errText || '');
+    if (raw.includes('answer/2802245') || raw.includes('playerCaptchaViewModel')) return false;
+    if (status === 'UNPLAYABLE') return true;
+    return SOFT_BLOCK_ERROR_RE.test(raw) || ANTI_ADBLOCK_TEXT_RE.test(raw);
+}
+
+function isAdSkipActive(win) {
+    try {
+        const raw = win?.document?.documentElement?.dataset?.supratubeSettings;
+        if (!raw) return true;
+        const parsed = JSON.parse(raw);
+        return parsed?.adSkip !== false;
+    } catch {
+        return true;
+    }
+}
+
+function inPlaylistFromContext(msg, win) {
+    try {
+        if (msg && (msg.playlistId || msg.playerRequest?.playlistId)) return true;
+        const search = String(win?.location?.search || '');
+        if (search && search.includes('list=')) return true;
+    } catch {}
+    return false;
+}
+
+function isRotationExcludedPath(win) {
+    const path = String(win?.location?.pathname || '');
+    const href = String(win?.location?.href || '');
+    return path.startsWith('/shorts/') || path.startsWith('/tv') || href.includes('youtube.com/tv');
+}
+
+export function clearAntiAdblockFallback(doc = typeof document !== 'undefined' ? document : null) {
+    try {
+        const el = doc?.getElementById?.(EMBED_FALLBACK_ID);
+        el?.remove?.();
+    } catch {}
+}
+
+function mountEmbedFallback(player, doc, win, vid, startSec = 0) {
+    if (!player || !doc || !vid) return false;
+    if (doc.getElementById?.(EMBED_FALLBACK_ID)) return true;
+    try {
+        if (player.style && (!player.style.position || player.style.position === 'static')) {
+            player.style.position = 'relative';
+        }
+        const wrap = doc.createElement('div');
+        wrap.id = EMBED_FALLBACK_ID;
+        if (wrap.style) {
+            Object.assign(wrap.style, {
+                position: 'absolute',
+                inset: '0',
+                zIndex: '250',
+                background: '#000'
+            });
+        }
+        const iframe = doc.createElement('iframe');
+        const safeStart = Math.max(0, Math.floor(Number(startSec) || 0));
+        iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?autoplay=1&start=${safeStart}&rel=0`;
+        iframe.setAttribute?.('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
+        iframe.setAttribute?.('allowfullscreen', 'true');
+        if (iframe.style) {
+            Object.assign(iframe.style, {
+                width: '100%',
+                height: '100%',
+                border: '0',
+                display: 'block'
+            });
+        }
+        const retryBtn = doc.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.textContent = 'Reintentar YouTube';
+        if (retryBtn.style) {
+            Object.assign(retryBtn.style, {
+                position: 'absolute',
+                top: '12px',
+                right: '12px',
+                zIndex: '251',
+                padding: '6px 12px',
+                borderRadius: '16px',
+                border: '1px solid rgba(255,255,255,0.28)',
+                background: 'rgba(15,15,15,0.82)',
+                color: '#fff',
+                fontSize: '12px',
+                cursor: 'pointer'
+            });
+        }
+        retryBtn.addEventListener?.('click', () => {
+            clearAntiAdblockFallback(doc);
+            const rot = getAntiAdblockRotator(win);
+            rot.state = 'eafg';
+            rot.lastReloadAt = 0;
+            rot.reloadCountForVid = 0;
+            try { player.loadVideoById?.(vid, safeStart); } catch {}
+        });
+        wrap.appendChild?.(iframe);
+        wrap.appendChild?.(retryBtn);
+        player.appendChild?.(wrap);
+        return true;
+    } catch {
+        return false;
+    }
+}
 const UNSAFE_ENFORCE_BTN_RE = /permitir|allow|actualizar|refresh|continuar|continue/i;
 const SAFE_CLOSE_LABEL_RE = /cerrar|close/i;
 const ENFORCE_HINT_RE = /enforcement|adblock|bkaEnforcement|14746816|3037019/i;
@@ -158,9 +409,44 @@ export function injectNoAdContextBody(body) {
 let _layer0Installed = false;
 
 export function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : null) {
-    if (!win || _layer0Installed || win.__supratubeLayer0Pruned) return;
+    if (!win || (_layer0Installed && win.__supratubeLayer0Pruned)) return;
     _layer0Installed = true;
     win.__supratubeLayer0Pruned = true;
+
+    const rot = getAntiAdblockRotator(win);
+    const pruneByMode = obj => {
+        if (!obj || typeof obj !== 'object') return;
+        if (isAdSkipActive(win)) pruneAdObject(obj, 0);
+        else stripEnforcementPayload(obj, 0);
+    };
+    const rewriteOutboundBody = bodyStr => {
+        try {
+            if (typeof bodyStr !== 'string' || !bodyStr.includes('"contentPlaybackContext"')) return null;
+            if (isRotationExcludedPath(win)) return null;
+            if (rot.state === 'idle' || rot.state === 'embed_fallback') return null;
+            const parsed = JSON.parse(bodyStr);
+            if (!transformPlayerPayload(parsed, rot.state, { inPlaylist: inPlaylistFromContext(parsed, win) })) {
+                return null;
+            }
+            return JSON.stringify(parsed);
+        } catch {
+            return null;
+        }
+    };
+
+    try {
+        const desc = Object.getOwnPropertyDescriptor(win, 'google_ad_status');
+        if (!desc || desc.configurable !== false) {
+            Object.defineProperty(win, 'google_ad_status', {
+                configurable: true,
+                enumerable: true,
+                get() { return 1; },
+                set() {}
+            });
+        }
+    } catch {
+        try { win.google_ad_status = 1; } catch {}
+    }
 
     const trapInitialObj = name => {
         try {
@@ -168,18 +454,18 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             if (!desc || desc.configurable !== false) {
                 let _val = win[name];
                 if (_val && typeof _val === 'object') {
-                    try { pruneAdObject(_val, 0); } catch {}
+                    try { pruneByMode(_val); } catch {}
                 }
                 Object.defineProperty(win, name, {
                     configurable: true,
                     get() { return _val; },
                     set(v) {
-                        try { pruneAdObject(v, 0); } catch {}
+                        try { pruneByMode(v); } catch {}
                         _val = v;
                     }
                 });
             } else if (win[name] && typeof win[name] === 'object') {
-                try { pruneAdObject(win[name], 0); } catch {}
+                try { pruneByMode(win[name]); } catch {}
             }
         } catch {}
     };
@@ -197,7 +483,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                 if (!API_PRUNE_RE.test(url) && !/\/(player|next|watch)\b/.test(url)) return p;
                 return p.then(data => {
                     try {
-                        if (data && typeof data === 'object') pruneAdObject(data, 0);
+                        if (data && typeof data === 'object') pruneByMode(data);
                     } catch {}
                     return data;
                 });
@@ -212,14 +498,20 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             const wrappedParse = function (text, reviver) {
                 const result = origJsonParse.apply(this, arguments);
                 try {
-                    if (
-                        result &&
-                        typeof result === 'object' &&
-                        typeof text === 'string' &&
-                        text.length > 150 &&
-                        ENFORCE_JSON_FAST_RE.test(text)
-                    ) {
-                        stripEnforcementPayload(result, 0);
+                    if (result && typeof result === 'object') {
+                        const ps = result.playabilityStatus || result.playerResponse?.playabilityStatus;
+                        if (ps && typeof ps === 'object') {
+                            const vid = result.videoDetails?.videoId || result.playerResponse?.videoDetails?.videoId || '';
+                            if (vid) rot.trackVideo(vid);
+                            if (ps.status === 'OK') {
+                                rot.markPlayable(vid);
+                            } else if (isRecoverablePlayabilityBlock(ps, origJsonStringifySafe(ps.errorScreen))) {
+                                rot.advanceState();
+                            }
+                        }
+                        if (typeof text === 'string' && text.length > 150 && ENFORCE_JSON_FAST_RE.test(text)) {
+                            stripEnforcementPayload(result, 0);
+                        }
                     }
                 } catch {}
                 return result;
@@ -227,6 +519,28 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             wrappedParse.__supratubeTrapped = true;
             try { Object.defineProperty(jsonObj, 'parse', { value: wrappedParse, configurable: true, writable: true }); }
             catch { jsonObj.parse = wrappedParse; }
+        }
+        if (jsonObj && typeof jsonObj.stringify === 'function' && !jsonObj.stringify.__supratubeTrapped) {
+            const origJsonStringify = jsonObj.stringify;
+            const wrappedStringify = function (value) {
+                try {
+                    if (
+                        value &&
+                        typeof value === 'object' &&
+                        value.context?.client &&
+                        !isRotationExcludedPath(win) &&
+                        rot.state !== 'idle' &&
+                        rot.state !== 'embed_fallback' &&
+                        (value.playbackContext || value.playerRequest?.playbackContext)
+                    ) {
+                        transformPlayerPayload(value, rot.state, { inPlaylist: inPlaylistFromContext(value, win) });
+                    }
+                } catch {}
+                return origJsonStringify.apply(this, arguments);
+            };
+            wrappedStringify.__supratubeTrapped = true;
+            try { Object.defineProperty(jsonObj, 'stringify', { value: wrappedStringify, configurable: true, writable: true }); }
+            catch { jsonObj.stringify = wrappedStringify; }
         }
     } catch {}
 
@@ -248,21 +562,48 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
     } catch {}
 
     try {
-        const _assign = Object.assign;
-        const patchedAssign = function () {
-            const res = _assign.apply(this, arguments);
-            try {
-                if (res && typeof res === 'object') {
-                    const cpc = res.contentPlaybackContext;
-                    if (cpc && typeof cpc === 'object' && cpc.isInlinePlaybackNoAd !== true) {
-                        cpc.isInlinePlaybackNoAd = true;
+        if (typeof win.setTimeout === 'function' && !win.__supratubeTimeoutTrap) {
+            win.__supratubeTimeoutTrap = true;
+            const origSetTimeout = win.setTimeout;
+            win.setTimeout = function (cb, delay) {
+                try {
+                    if (
+                        delay === 17000 &&
+                        typeof cb === 'function' &&
+                        Function.prototype.toString.call(cb).includes('[native code]')
+                    ) {
+                        const nextArgs = Array.prototype.slice.call(arguments);
+                        nextArgs[1] = 17;
+                        return origSetTimeout.apply(this, nextArgs);
                     }
+                } catch {}
+                return origSetTimeout.apply(this, arguments);
+            };
+        }
+    } catch {}
+
+    try {
+        const nodeProto = win.Node?.prototype;
+        if (nodeProto && typeof nodeProto.appendChild === 'function' && !nodeProto.__supratubeIframeGuard && typeof Proxy === 'function') {
+            nodeProto.__supratubeIframeGuard = true;
+            nodeProto.appendChild = new Proxy(nodeProto.appendChild, {
+                apply(target, thisArg, args) {
+                    const out = Reflect.apply(target, thisArg, args);
+                    try {
+                        if (
+                            out &&
+                            String(out.tagName || '').toUpperCase() === 'IFRAME' &&
+                            out.src === 'about:blank' &&
+                            out.contentWindow
+                        ) {
+                            if (typeof win.fetch === 'function') out.contentWindow.fetch = win.fetch;
+                            if (win.Request) out.contentWindow.Request = win.Request;
+                        }
+                    } catch {}
+                    return out;
                 }
-            } catch {}
-            return res;
-        };
-        try { Object.defineProperty(Object, 'assign', { value: patchedAssign, configurable: true, writable: true }); }
-        catch { Object.assign = patchedAssign; }
+            });
+        }
     } catch {}
 
     try {
@@ -273,7 +614,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                 try { url = typeof input === 'string' ? input : (input?.url || ''); } catch {}
                 try {
                     if (API_PRUNE_RE.test(url) && init && typeof init.body === 'string') {
-                        const nb = injectNoAdContextBody(init.body);
+                        const nb = rewriteOutboundBody(init.body);
                         if (nb) init = { ...init, body: nb };
                     }
                 } catch {}
@@ -287,7 +628,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                         return resp.clone().text().then(txt => {
                             try {
                                 const parsed = JSON.parse(txt);
-                                pruneAdObject(parsed, 0);
+                                pruneByMode(parsed);
                                 const headers = new Headers(resp.headers);
                                 headers.delete('content-length');
                                 return new Response(JSON.stringify(parsed), {
@@ -322,7 +663,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                 let finalBody = body;
                 try {
                     if (API_PRUNE_RE.test(this.__stUrl || '') && typeof body === 'string') {
-                        const nb = injectNoAdContextBody(body);
+                        const nb = rewriteOutboundBody(body);
                         if (nb) finalBody = nb;
                     }
                 } catch {}
@@ -334,13 +675,13 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                                 const raw = this.responseText;
                                 if (raw && raw[0] === '{') {
                                     const data = JSON.parse(raw);
-                                    pruneAdObject(data, 0);
+                                    pruneByMode(data);
                                     const clean = JSON.stringify(data);
                                     Object.defineProperty(this, 'responseText', { value: clean, configurable: true });
                                     Object.defineProperty(this, 'response', { value: clean, configurable: true });
                                 }
                             } else if (this.responseType === 'json' && this.response && typeof this.response === 'object') {
-                                pruneAdObject(this.response, 0);
+                                pruneByMode(this.response);
                             }
                         } catch {}
                         this.__stParsedDone = true;
@@ -350,6 +691,10 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             };
         }
     } catch {}
+}
+
+function origJsonStringifySafe(obj) {
+    try { return JSON.stringify(obj || {}); } catch { return ''; }
 }
 
 let _adCssInjected = false;
@@ -593,36 +938,70 @@ export function dismissEnforcement(
         }
     }
 
-    // Step D: throttled player hard-block recovery
+    // Step D: 2026 player 3037019 / error screen / stall rotation + embed fallback recovery
     let needsPlayerRecovery = killedPlayerBlock;
-    if (!needsPlayerRecovery && activePlayer?.getPlayerResponse) {
-        try {
-            const pr = activePlayer.getPlayerResponse();
-            const ps = pr?.playabilityStatus;
-            const errScreen = ps?.errorScreen;
-            if (ps?.status === 'UNPLAYABLE' && !errScreen?.playerCaptchaViewModel) {
-                const errRaw = JSON.stringify(errScreen || {});
-                if (ENFORCE_HINT_RE.test(errRaw) || isAntiAdblockText(errRaw)) {
-                    needsPlayerRecovery = true;
+    let errScreenEl = null;
+    let watchUnavailableEl = null;
+    try {
+        const pr = activePlayer?.getPlayerResponse?.();
+        const ps = pr?.playabilityStatus;
+        if (!needsPlayerRecovery && ps && isRecoverablePlayabilityBlock(ps, origJsonStringifySafe(ps.errorScreen))) {
+            needsPlayerRecovery = true;
+        }
+        if (doc) {
+            errScreenEl = doc.querySelector?.('yt-playability-error-supported-renderers#error-screen, #movie_player > .ytp-error') || null;
+            watchUnavailableEl = doc.querySelector?.('ytd-watch-flexy[player-unavailable]') || null;
+            const realUnavailable = Boolean(doc.querySelector?.('yt-playability-error-supported-renderers#error-screen a[href*="answer/2802245"]'));
+            if (!needsPlayerRecovery && !realUnavailable && !EXCLUDED_PLAYABILITY_STATUSES.has(String(ps?.status || '')) && !ps?.errorScreen?.playerCaptchaViewModel) {
+                if (errScreenEl || watchUnavailableEl) {
+                    const txt = String(errScreenEl?.textContent || watchUnavailableEl?.textContent || '');
+                    const vd = activePlayer?.getVideoData?.();
+                    if (SOFT_BLOCK_ERROR_RE.test(txt) || isAntiAdblockText(txt) || (vd && vd.errorCode != null)) {
+                        needsPlayerRecovery = true;
+                    }
                 }
             }
-        } catch {}
-    }
-    if (needsPlayerRecovery && activePlayer && typeof activePlayer.loadVideoById === 'function' && win) {
+        }
+        if (!needsPlayerRecovery && activePlayer?.getStatsForNerds && activePlayer?.getPlayerStateObject) {
+            const stObj = activePlayer.getPlayerStateObject();
+            const stats = activePlayer.getStatsForNerds();
+            if (stObj?.isBuffering && stats?.buffer_health_seconds === '0.00 s' && stats?.resolution === '0x0') {
+                needsPlayerRecovery = true;
+            }
+        }
+    } catch {}
+
+    if (needsPlayerRecovery && activePlayer && win) {
+        if (errScreenEl?.style) {
+            try { errScreenEl.style.display = 'none'; } catch {}
+        }
+        if (watchUnavailableEl?.removeAttribute) {
+            try { watchUnavailableEl.removeAttribute('player-unavailable'); } catch {}
+        }
         const vid = String(videoId || activePlayer.getVideoData?.()?.video_id || '').trim();
         if (vid) {
-            const rec = win.__supratubeAntiAdblockRecovery || { vid: '', count: 0, lastTs: 0 };
+            const rot = getAntiAdblockRotator(win);
+            rot.trackVideo(vid);
             const now = Date.now();
-            if (rec.vid !== vid || (rec.count < 2 && now - rec.lastTs > 4000)) {
-                win.__supratubeAntiAdblockRecovery = {
-                    vid,
-                    count: rec.vid === vid ? rec.count + 1 : 1,
-                    lastTs: now
-                };
+            const startSec = Math.max(0, Math.floor(Number(activeVideo?.currentTime) || 0));
+            const shouldAdvance = rot.state === 'idle' || (now - rot.lastReloadAt >= 1800);
+            if (shouldAdvance) rot.advanceState(now);
+            if (rot.state === 'embed_fallback') {
+                mountEmbedFallback(activePlayer, doc, win, vid, startSec);
+                return true;
+            }
+            if (
+                typeof activePlayer.loadVideoById === 'function' &&
+                rot.reloadCountForVid < 7 &&
+                (rot.lastReloadAt === 0 || now - rot.lastReloadAt >= 1800)
+            ) {
+                rot.reloadCountForVid++;
+                rot.lastReloadAt = now;
                 try {
-                    activePlayer.loadVideoById(vid, Math.floor(Number(activeVideo?.currentTime) || 0));
+                    activePlayer.loadVideoById(vid, startSec);
                 } catch {}
             }
+            return true;
         }
     }
 

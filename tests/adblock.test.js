@@ -5,6 +5,10 @@ import {
     pruneAdObject,
     stripEnforcementPayload,
     isAntiAdblockText,
+    getAntiAdblockRotator,
+    transformPlayerPayload,
+    isRecoverablePlayabilityBlock,
+    clearAntiAdblockFallback,
     installLayer0AdPrune,
     dismissEnforcement,
     injectNoAdContextBody,
@@ -271,4 +275,167 @@ test('dismissEnforcement recovers hard-blocked player via throttled loadVideoByI
     // Second immediate tick must be throttled and NOT reload infinitely:
     assert.equal(dismissEnforcement(doc, win, { player, video }), true);
     assert.equal(loads.length, 1);
+});
+
+test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corrupting playlists or comments', () => {
+    const nextReq = {
+        params: 'outerNextParam',
+        context: { client: { clientName: 'WEB', configInfo: { appInstallData: 'secret' } } },
+        playerRequest: {
+            videoId: 'UZKQAIE1-Zs',
+            playlistId: 'PL123',
+            playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs&list=PL123' } }
+        }
+    };
+    assert.equal(transformPlayerPayload(nextReq, 'eafg', { inPlaylist: true }), true);
+    assert.equal(nextReq.params, 'outerNextParam');
+    assert.equal(nextReq.playerRequest.params, 'eAFgAQ');
+    assert.equal('appInstallData' in nextReq.context.client.configInfo, false);
+    assert.equal(nextReq.playerRequest.playbackContext.contentPlaybackContext.referer.endsWith('#reloadxhr'), true);
+
+    assert.equal(transformPlayerPayload(nextReq, 'oaeb', { inPlaylist: true }), true);
+    assert.equal(nextReq.playerRequest.params, 'oAEBogYBLg');
+
+    assert.equal(transformPlayerPayload(nextReq, 'param_second', { inPlaylist: true }), true);
+    assert.equal(nextReq.playerRequest.params, '8AUB');
+    assert.equal(nextReq.context.client.clientScreen, undefined);
+
+    const watchReq = {
+        videoId: 'UZKQAIE1-Zs',
+        context: { client: { clientName: 'WEB' } },
+        playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } }
+    };
+    assert.equal(transformPlayerPayload(watchReq, 'channel', { inPlaylist: false }), true);
+    assert.equal(watchReq.context.client.clientScreen, 'CHANNEL');
+    assert.equal(transformPlayerPayload(watchReq, 'pyv', { inPlaylist: false }), true);
+    assert.equal(watchReq.playbackContext.adPlaybackContext.pyv, true);
+    assert.equal(transformPlayerPayload(watchReq, 'ad_type', { inPlaylist: false }), true);
+    assert.equal(watchReq.playbackContext.adPlaybackContext.adType, 'AD_TYPE_INSTREAM');
+    assert.equal(watchReq.playbackContext.adPlaybackContext.pyv, undefined);
+    assert.equal(
+        watchReq.playbackContext.contentPlaybackContext.referer.split('#reloadxhr').length - 1,
+        1
+    );
+
+    const commentReq = { createCommentParams: 'abc', context: { client: { clientName: 'WEB' } }, playbackContext: {} };
+    assert.equal(transformPlayerPayload(commentReq, 'eafg'), false);
+});
+
+test('isRecoverablePlayabilityBlock targets 3037019/UNPLAYABLE while preserving real unavailable/captcha screens', () => {
+    assert.equal(isRecoverablePlayabilityBlock({ status: 'UNPLAYABLE', errorScreen: {} }), true);
+    assert.equal(isRecoverablePlayabilityBlock({ status: 'ERROR' }, 'Hubo un problema. Vuelve a intentarlo más tarde. 282054944'), true);
+    assert.equal(isRecoverablePlayabilityBlock({ status: 'ERROR' }, 'Something went wrong. Please try again later.'), true);
+    assert.equal(isRecoverablePlayabilityBlock({ status: 'LOGIN_REQUIRED' }), false);
+    assert.equal(isRecoverablePlayabilityBlock({ status: 'CONTENT_CHECK_REQUIRED' }), false);
+    assert.equal(isRecoverablePlayabilityBlock({ status: 'UNPLAYABLE', errorScreen: { playerCaptchaViewModel: {} } }), false);
+    assert.equal(isRecoverablePlayabilityBlock({ status: 'UNPLAYABLE' }, 'https://support.google.com/youtube/answer/2802245'), false);
+});
+
+test('installLayer0AdPrune shields google_ad_status, shortens 17s delay, skips toxic isInlinePlaybackNoAd, and respects adSkip:false', async () => {
+    const sentBodies = [];
+    const timerDelays = [];
+    const fakeWin = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs', search: '?v=UZKQAIE1-Zs' },
+        document: { documentElement: { dataset: { supratubeSettings: JSON.stringify({ adSkip: false, antiAdblock: true }) } } },
+        JSON: { parse: JSON.parse, stringify: JSON.stringify },
+        Promise,
+        setTimeout: (_cb, ms) => { timerDelays.push(ms); return 1; },
+        fetch: async (_url, init) => {
+            sentBodies.push(init?.body || '');
+            return {
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                headers: new Headers({ 'content-type': 'application/json' }),
+                clone() {
+                    return {
+                        text: async () => JSON.stringify({
+                            adPlacements: [{ keepWhenAdSkipFalse: true }],
+                            auxiliaryUi: { messageRenderers: { bkaEnforcementMessageViewModel: { isVisible: true } } }
+                        })
+                    };
+                }
+            };
+        }
+    };
+
+    installLayer0AdPrune(fakeWin);
+    assert.equal(fakeWin.google_ad_status, 1);
+
+    const nativeFn = Object.getOwnPropertyDescriptor(Math, 'abs').value;
+    fakeWin.setTimeout(nativeFn, 17000);
+    assert.equal(timerDelays[0], 17);
+
+    const reqBody = JSON.stringify({ context: { client: { clientName: 'WEB' } }, playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } } });
+    const resp = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/player', { method: 'POST', body: reqBody });
+    const parsed = JSON.parse(await resp.text());
+    assert.equal(sentBodies[0].includes('isInlinePlaybackNoAd'), false);
+    assert.equal(Array.isArray(parsed.adPlacements), true);
+    assert.equal('bkaEnforcementMessageViewModel' in parsed.auxiliaryUi.messageRenderers, false);
+});
+
+test('dismissEnforcement rotates out of 3037019 error screen and mounts removable youtube-nocookie embed fallback after exhausting profiles', () => {
+    const loads = [];
+    const mounted = new Map();
+    const mk = tag => ({
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        src: '',
+        textContent: '',
+        style: {},
+        children: [],
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener() {},
+        appendChild(c) {
+            this.children.push(c);
+            if (c.id) mounted.set(c.id, c);
+            return c;
+        },
+        remove() { if (this.id) mounted.delete(this.id); }
+    });
+    const errScreen = {
+        tagName: 'YT-PLAYABILITY-ERROR-SUPPORTED-RENDERERS',
+        style: {},
+        textContent: 'Hubo un problema. Vuelve a intentarlo más tarde. 282054944 Más información',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        remove() {}
+    };
+    const video = { paused: true, ended: false, currentTime: 23.4, play: () => Promise.resolve() };
+    const player = {
+        ...mk('div'),
+        loadVideoById(vid, sec) { loads.push({ vid, sec }); },
+        getVideoData: () => ({ video_id: 'UZKQAIE1-Zs' }),
+        getPlayerResponse: () => ({ playabilityStatus: { status: 'UNPLAYABLE', errorScreen: {} } }),
+        querySelector: sel => (sel === 'video' ? video : null)
+    };
+    const doc = {
+        documentElement: { style: {} },
+        body: { style: {} },
+        createElement: tag => mk(tag),
+        getElementById: id => (id === 'movie_player' ? player : (mounted.get(id) || null)),
+        querySelector: sel => (sel.includes('#error-screen') ? errScreen : null),
+        querySelectorAll: () => []
+    };
+    const win = { setTimeout: () => 0 };
+
+    const rot = getAntiAdblockRotator(win);
+    assert.equal(dismissEnforcement(doc, win, { player, video }), true);
+    assert.equal(rot.state, 'eafg');
+    assert.equal(errScreen.style.display, 'none');
+    assert.deepEqual(loads, [{ vid: 'UZKQAIE1-Zs', sec: 23 }]);
+
+    // Simulate all 6 native states exhausted -> mounts youtube-nocookie embed fallback
+    rot.state = 'ad_type';
+    rot.lastReloadAt = Date.now() - 5000;
+    rot.lastAdvanceAt = Date.now() - 5000;
+    assert.equal(dismissEnforcement(doc, win, { player, video }), true);
+    assert.equal(rot.state, 'embed_fallback');
+    const fb = mounted.get('supratube-embed-fallback');
+    assert.ok(fb);
+    assert.match(fb.children[0]?.src || '', /^https:\/\/www\.youtube-nocookie\.com\/embed\/UZKQAIE1-Zs\?autoplay=1&start=23/);
+
+    clearAntiAdblockFallback(doc);
+    assert.equal(mounted.get('supratube-embed-fallback'), undefined);
 });

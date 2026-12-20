@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.38-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.39-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -55,7 +55,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 | Recarga limpia en pestañas abiertas | [MouseTooltipTranslator](https://github.com/ttop32/MouseTooltipTranslator) y [Youtube bilingual subtitles](https://greasyfork.org/scripts/403096-youtube%E8%AE%B0%E5%BF%86%E6%81%A2%E5%A4%8D%E5%8F%8C%E8%AF%AD%E5%AD%97%E5%B9%95%E5%92%8C%E6%92%AD%E6%94%BE%E9%80%9F%E5%BA%A6-%E4%B8%8B%E8%BD%BD%E5%AD%97%E5%B9%95) (`#403096`) | ttop32 y szdailei | GitHub / Greasy Fork |
 | Captura de audio y botón de subtítulos IA | [VIE-Translate-by-me](https://github.com/chu0n6-iot/VIE-Translate-by-me-), [image-copy](https://github.com/rafa-coelho/image-copy), [murmur](https://github.com/wankdanker/murmur), [saybeam](https://github.com/byjoellobo/saybeam) y [Amazon IVS WebGPU Captions Demo](https://github.com/aws-samples/amazon-ivs-webgpu-captions-demo) | chu0n6-iot, rafa-coelho, wankdanker, byjoellobo y aws-samples | GitHub |
 | Miniaturas en máxima resolución | [YouTube All-in-One](https://greasyfork.org/scripts/605659-youtube-all-in-one-ad-skip-sponsorblock-4k-hd-cpu-tamer-downloader-toolkit) (`#605659`) y [YouTube Playback Plox](https://greasyfork.org/scripts/553387-youtube-playback-plox) (`#553387`) | Comunidad Greasy Fork | Greasy Fork |
-| Eliminación de avisos anti-adblock | [YouTube Premium Lite²](https://greasyfork.org/scripts/541424-youtube-premium-lite-beta) (`#541424`), [youtube-adb](https://greasyfork.org/scripts/459541-youtube-adb) (`#459541`), [vBlockTube](https://greasyfork.org/scripts/557720-vblocktube) (`#557720`) y [uBlock Origin uAssets](https://github.com/uBlockOrigin/uAssets) | Comunidad Greasy Fork y uBO | Greasy Fork / GitHub |
+| Eliminación de avisos anti-adblock | [AdGuard YT Shield](https://greasyfork.org/scripts/604296) (`#604296`), [YouTube Premium Lite²](https://greasyfork.org/scripts/541424-youtube-premium-lite-beta) (`#541424`), [youtube-adb](https://greasyfork.org/scripts/459541-youtube-adb) (`#459541`), [vBlockTube](https://greasyfork.org/scripts/557720-vblocktube) (`#557720`) y [uBlock Origin uAssets](https://github.com/uBlockOrigin/uAssets) | Comunidad Greasy Fork y uBO | Greasy Fork / GitHub |
 
 ### Motores locales y servicios públicos
 
