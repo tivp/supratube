@@ -787,11 +787,15 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                                 pruneByMode(parsed);
                                 const headers = new Headers(resp.headers);
                                 headers.delete('content-length');
-                                return new Response(nativeStringify(parsed), {
+                                const outResp = new Response(nativeStringify(parsed), {
                                     status: resp.status,
                                     statusText: resp.statusText,
                                     headers
                                 });
+                                if (resp.url) {
+                                    try { Object.defineProperty(outResp, 'url', { value: resp.url, configurable: true }); } catch {}
+                                }
+                                return outResp;
                             } catch {
                                 return resp;
                             }

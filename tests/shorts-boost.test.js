@@ -826,12 +826,12 @@ test('ensureWatchPlayerReady kicks loadVideoById on stale/unstarted player and t
         isConnected: true,
         clientHeight: 540,
         getVideoData: () => ({ video_id: 'oldHome0001' }),
-        querySelector: () => ({ readyState: 0, currentTime: 0, currentSrc: '', src: '' }),
+        querySelector: sel => (sel === 'video' ? { readyState: 0, currentTime: 0, currentSrc: '', src: '' } : null),
         loadVideoById: id => kicked.push(id)
     };
     const docA = {
         hidden: false,
-        querySelector: sel => (sel.includes('#movie_player') ? emptyPlayer : null),
+        querySelector: sel => (sel === 'ytd-watch-flexy:not([hidden]) #movie_player' ? emptyPlayer : null),
         getElementById: () => emptyPlayer
     };
     const winA = {
@@ -874,4 +874,214 @@ test('ensureWatchPlayerReady kicks loadVideoById on stale/unstarted player and t
     };
     assert.equal(injectFastPreconnect(docC), 2);
     assert.equal(injectFastPreconnect(docC), 0);
+});
+
+test('installPolymerMemoryFix returns undefined for untouched nodes and preserves detached non-leak SPA elements', () => {
+    class FakeEl {}
+    const fakeWin = { Element: FakeEl };
+    installPolymerMemoryFix(fakeWin);
+
+    const untouched = Object.assign(new FakeEl(), {
+        nodeName: 'DIV',
+        isConnected: true,
+        classList: { length: 0, contains: () => false }
+    });
+    assert.equal(untouched.usePatchedLifecycles, undefined);
+
+    for (const tag of ['YTD-MINIPLAYER', 'YT-PLAYER-OVERLAY-MANAGER', 'DIV']) {
+        const node = Object.assign(new FakeEl(), {
+            nodeName: tag,
+            isConnected: false,
+            classList: { length: 0, contains: () => false }
+        });
+        node.usePatchedLifecycles = 1;
+        assert.equal(node.usePatchedLifecycles, 1, `${tag} must keep usePatchedLifecycles truthy`);
+    }
+});
+
+test('installResourceLockRelease skips closing protected YouTube IDB handles while closing generic ones', () => {
+    let closedMeta = 0;
+    let closedPlayer = 0;
+    let closedGeneric = 0;
+    const timeouts = [];
+    const makeReq = db => ({
+        result: db,
+        addEventListener(type, fn) {
+            if (type === 'success') fn({ target: { result: db } });
+        }
+    });
+    const win = {
+        indexedDB: {
+            open(name) {
+                if (name === 'YtIdbMeta') return makeReq({ close() { closedMeta++; } });
+                if (name === 'yt-player-cache') return makeReq({ close() { closedPlayer++; } });
+                return makeReq({ close() { closedGeneric++; } });
+            }
+        },
+        setTimeout(fn, ms) { timeouts.push({ fn, ms }); return timeouts.length; },
+        clearTimeout() {}
+    };
+
+    assert.equal(installResourceLockRelease(win), true);
+    win.indexedDB.open('YtIdbMeta', 1);
+    win.indexedDB.open('yt-player-cache', 1);
+    assert.equal(timeouts.length, 0);
+
+    win.indexedDB.open('yt-idb-test', 1);
+    assert.equal(timeouts.length, 1);
+    timeouts[0].fn();
+    assert.equal(closedMeta, 0);
+    assert.equal(closedPlayer, 0);
+    assert.equal(closedGeneric, 1);
+});
+
+test('installComputedStyleCache skips caching detached elements during SPA navigation', () => {
+    class FakeElement {}
+    let calls = 0;
+    const win = {
+        Element: FakeElement,
+        getComputedStyle: () => ({ id: ++calls })
+    };
+    installComputedStyleCache({ win, isEnabled: () => true });
+
+    const detached = Object.assign(new FakeElement(), { isConnected: false });
+    assert.equal(win.getComputedStyle(detached).id, 1);
+    assert.equal(win.getComputedStyle(detached).id, 2);
+
+    const connected = Object.assign(new FakeElement(), { isConnected: true });
+    assert.equal(win.getComputedStyle(connected).id, 3);
+    assert.equal(win.getComputedStyle(connected).id, 3);
+});
+
+test('installShortsCpuTamer resets lastTimeupdateAt on yt-navigate-start and opens grace window on /watch link click', () => {
+    const winListeners = {};
+    const docListeners = {};
+    const scheduled = [];
+    let nextId = 1;
+    const doc = {
+        hidden: false,
+        addEventListener(type, fn) { docListeners[type] = fn; }
+    };
+    const win = {
+        location: { pathname: '/watch' },
+        addEventListener(type, fn) { winListeners[type] = fn; },
+        setTimeout(fn, ms) { const id = nextId++; scheduled.push({ id, fn, ms }); return id; },
+        setInterval(fn, ms) { const id = nextId++; scheduled.push({ id, fn, ms }); return id; },
+        clearTimeout() {},
+        clearInterval() {},
+        requestAnimationFrame: () => 1
+    };
+
+    installShortsCpuTamer({ win, doc, isWatchEnabled: () => true });
+    docListeners.timeupdate();
+    docListeners.click({ target: { closest: sel => (sel.includes('/watch') ? {} : null) } });
+    const directFn = () => {};
+    win.setTimeout(directFn, 10);
+    assert.equal(scheduled[scheduled.length - 1].fn, directFn);
+
+    winListeners['yt-navigate-start']();
+    const directFn2 = () => {};
+    win.setInterval(directFn2, 10);
+    assert.equal(scheduled[scheduled.length - 1].fn, directFn2);
+});
+
+test('ensureWatchPlayerReady detects black empty #movie_player, avoids duplicate timer reset, and skips cued/error states', () => {
+    const timers = [];
+    const store = new Map();
+    const kicked = [];
+    let reloaded = 0;
+
+    // Case 1: black #movie_player with clientHeight > 0 but empty video and no controls -> kicks at 650ms & reloads once at 3400ms
+    const blackPlayer = {
+        isConnected: true,
+        clientHeight: 540,
+        getVideoData: () => ({ video_id: 'YL3AFK4j6RQ' }),
+        querySelector: sel => (sel === 'video' ? { readyState: 0, currentTime: 0, currentSrc: '', src: '', videoWidth: 0 } : null),
+        loadVideoById: id => kicked.push(id),
+        playVideo() {}
+    };
+    const doc1 = {
+        hidden: false,
+        querySelector: sel => {
+            if (sel === 'ytd-watch-flexy:not([hidden]) #movie_player') return blackPlayer;
+            if (sel.includes('h1')) return {};
+            return null;
+        },
+        getElementById: () => blackPlayer
+    };
+    const win1 = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=YL3AFK4j6RQ', replace: () => { reloaded++; } },
+        setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+        clearTimeout() {},
+        sessionStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
+    };
+    ensureWatchPlayerReady({ doc: doc1, win: win1, videoId: 'YL3AFK4j6RQ' });
+    assert.equal(timers.length, 4);
+
+    // Case 2: duplicate call for same videoId does NOT wipe or add timers
+    ensureWatchPlayerReady({ doc: doc1, win: win1, videoId: 'YL3AFK4j6RQ' });
+    assert.equal(timers.length, 4);
+
+    timers.find(t => t.ms === 650).fn();
+    assert.deepEqual(kicked, ['YL3AFK4j6RQ']);
+    timers.find(t => t.ms === 3400).fn();
+    assert.equal(reloaded, 1);
+
+    // Case 3: cued thumbnail with controls in unstarted-mode cancels cleanly without kick/reload
+    const cuedTimers = [];
+    let cuedKicked = 0;
+    const cuedPlayer = {
+        isConnected: true,
+        clientHeight: 540,
+        classList: { contains: cls => cls === 'unstarted-mode' },
+        getVideoData: () => ({ video_id: 'cuedVid0001' }),
+        querySelector: sel => {
+            if (sel === 'video') return { readyState: 0, currentTime: 0, currentSrc: '', src: '', videoWidth: 0 };
+            if (sel === '.ytp-chrome-bottom') return {};
+            if (sel === '.ytp-cued-thumbnail-overlay-image') return {};
+            return null;
+        },
+        loadVideoById: () => { cuedKicked++; }
+    };
+    const winCued = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=cuedVid0001', replace: () => { cuedKicked += 10; } },
+        setTimeout: (fn, ms) => { cuedTimers.push({ fn, ms }); return cuedTimers.length; },
+        clearTimeout() {},
+        sessionStorage: { getItem: () => null, setItem() {} }
+    };
+    const docCued = {
+        hidden: false,
+        querySelector: sel => (sel === 'ytd-watch-flexy:not([hidden]) #movie_player' ? cuedPlayer : null),
+        getElementById: () => cuedPlayer
+    };
+    ensureWatchPlayerReady({ doc: docCued, win: winCued, videoId: 'cuedVid0001' });
+    cuedTimers.find(t => t.ms === 650).fn();
+    assert.equal(cuedKicked, 0);
+    assert.equal(winCued.__supratubeSpaWatchGuard.activeVid, '');
+
+    // Case 4: error UI cancels cleanly without kick/reload
+    const errTimers = [];
+    let errKicked = 0;
+    const errPlayer = {
+        isConnected: true,
+        clientHeight: 540,
+        getVideoData: () => ({ video_id: 'errVid00001' }),
+        querySelector: sel => (sel.includes('.ytp-error') ? {} : null),
+        loadVideoById: () => { errKicked++; }
+    };
+    const winErr = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=errVid00001', replace: () => { errKicked += 10; } },
+        setTimeout: (fn, ms) => { errTimers.push({ fn, ms }); return errTimers.length; },
+        clearTimeout() {},
+        sessionStorage: { getItem: () => null, setItem() {} }
+    };
+    const docErr = {
+        hidden: false,
+        querySelector: sel => (sel === 'ytd-watch-flexy:not([hidden]) #movie_player' ? errPlayer : null),
+        getElementById: () => errPlayer
+    };
+    ensureWatchPlayerReady({ doc: docErr, win: winErr, videoId: 'errVid00001' });
+    errTimers.find(t => t.ms === 650).fn();
+    assert.equal(errKicked, 0);
+    assert.equal(winErr.__supratubeSpaWatchGuard.activeVid, '');
 });

@@ -568,7 +568,7 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
-            if (!onShorts && (S.settings.watchBoost !== false || S.settings.platformLite !== false)) {
+            if (!onShorts) {
                 resolveWatchReadyFn()?.({ doc: document, win: window, videoId: vid });
             }
             if (!onShorts && S.settings.platformLite === false && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {

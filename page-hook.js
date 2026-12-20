@@ -526,13 +526,31 @@
             }
         } catch {}
 
-        // 10. Disable ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch
+        // 10. Disable ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch (and keep disabled across ytcfg.set)
         try {
             const disableStreamingWatch = cfg => {
                 try {
                     const flags = cfg?.data_?.EXPERIMENT_FLAGS;
                     if (flags && typeof flags === 'object' && flags.web_streaming_watch !== false) {
                         flags.web_streaming_watch = false;
+                    }
+                    if (cfg && typeof cfg.set === 'function' && !cfg.set.__supratubeYtcfgSetGuard) {
+                        const origSet = cfg.set;
+                        const wrappedSet = function () {
+                            const out = origSet.apply(this, arguments);
+                            try {
+                                if (isAntiAdblockEnabled()) {
+                                    const nextFlags = this?.data_?.EXPERIMENT_FLAGS || cfg?.data_?.EXPERIMENT_FLAGS;
+                                    if (nextFlags && typeof nextFlags === 'object' && nextFlags.web_streaming_watch !== false) {
+                                        nextFlags.web_streaming_watch = false;
+                                    }
+                                    window.__supratubeApplyPerfFlags?.();
+                                }
+                            } catch {}
+                            return out;
+                        };
+                        wrappedSet.__supratubeYtcfgSetGuard = true;
+                        cfg.set = wrappedSet;
                     }
                 } catch {}
             };
@@ -631,16 +649,23 @@
                         'ytd-watch-metadata',
                         'ytd-shorts'
                     ]);
+                    const detachedLeakTags = new Set([
+                        'ytd-reel-video-renderer',
+                        'ytd-rich-item-renderer',
+                        'ytd-comment-thread-renderer',
+                        'ytd-compact-video-renderer',
+                        'ytd-video-renderer'
+                    ]);
                     Object.defineProperty(proto, 'usePatchedLifecycles', {
                         configurable: true,
                         enumerable: false,
                         get() {
                             const val = wm.get(this);
-                            if (val === undefined) return true;
+                            if (val === undefined) return undefined;
                             if (val === 0) return false;
                             const tag = String(this.nodeName || '').toLowerCase();
                             if (protectedTags.has(tag)) return val;
-                            if (val && !this.isConnected && !this.classList?.contains?.('style-scope')) return false;
+                            if (val && detachedLeakTags.has(tag) && !this.isConnected && !this.classList?.contains?.('style-scope')) return false;
                             return val;
                         },
                         set(nv) {
@@ -676,6 +701,7 @@
                         if (window.yt?.config_?.EXPERIMENT_FLAGS) Object.assign(window.yt.config_.EXPERIMENT_FLAGS, perfFlags);
                     } catch {}
                 };
+                window.__supratubeApplyPerfFlags = applyFlags;
                 applyFlags();
                 document.addEventListener?.('DOMContentLoaded', applyFlags, { once: true });
             }
@@ -754,7 +780,7 @@
                         const wmGcs = new WeakMap();
                         const wrappedGcs = function (elem, pseudo) {
                             const ElCtor = window.Element || (typeof Element !== 'undefined' ? Element : null);
-                            if (!isPlatOn() || !elem || typeof elem !== 'object' || (ElCtor && !(elem instanceof ElCtor)) || pseudo || arguments.length > 2) {
+                            if (!isPlatOn() || !elem || typeof elem !== 'object' || elem.isConnected === false || (ElCtor && !(elem instanceof ElCtor)) || pseudo || arguments.length > 2) {
                                 return origGcs.apply(window, arguments);
                             }
                             let cs = wmGcs.get(elem);
@@ -842,7 +868,11 @@
                                 refs.length = 0;
                             }, 18000);
                         };
-                        const wrappedOpen = function () {
+                        const protectedIdbRe = /ytidbmeta|player|watch|polymer|sw-cache/i;
+                        const wrappedOpen = function (name) {
+                            if (protectedIdbRe.test(String(name || ''))) {
+                                return origOpen.apply(this, arguments);
+                            }
                             const req = origOpen.apply(this, arguments);
                             try {
                                 req?.addEventListener?.('success', ev => {
@@ -855,6 +885,11 @@
                             } catch {}
                             return req;
                         };
+                        try {
+                            window.addEventListener?.('yt-navigate-start', () => {
+                                if (timerId !== null) scheduleRelease();
+                            }, { passive: true });
+                        } catch {}
                         wrappedOpen.__supratubeLockWrapped = true;
                         idb.open = wrappedOpen;
                         lockPatched = true;

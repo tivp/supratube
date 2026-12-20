@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.51',
+    version: '1.0.52',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -1235,11 +1235,15 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
                                 pruneByMode(parsed);
                                 const headers = new Headers(resp.headers);
                                 headers.delete('content-length');
-                                return new Response(nativeStringify(parsed), {
+                                const outResp = new Response(nativeStringify(parsed), {
                                     status: resp.status,
                                     statusText: resp.statusText,
                                     headers
                                 });
+                                if (resp.url) {
+                                    try { Object.defineProperty(outResp, 'url', { value: resp.url, configurable: true }); } catch {}
+                                }
+                                return outResp;
                             } catch {
                                 return resp;
                             }
@@ -12896,6 +12900,14 @@ const PROTECTED_SPA_TAGS = new Set([
     'ytd-shorts'
 ]);
 
+const LEAK_DETACHED_TAGS = new Set([
+    'ytd-reel-video-renderer',
+    'ytd-rich-item-renderer',
+    'ytd-comment-thread-renderer',
+    'ytd-compact-video-renderer',
+    'ytd-video-renderer'
+]);
+
 const LEAK_RESET_TAGS = new Set([
     'yt-player-seek-continuation',
     'yt-payments-manager',
@@ -13060,11 +13072,11 @@ function installPolymerMemoryFix(win = typeof window !== 'undefined' ? window : 
             enumerable: false,
             get() {
                 const val = wm.get(this);
-                if (val === undefined) return true;
+                if (val === undefined) return undefined;
                 if (val === 0) return false;
                 const tag = String(this.nodeName || '').toLowerCase();
                 if (PROTECTED_SPA_TAGS.has(tag)) return val;
-                if (val && !this.isConnected && !this.classList?.contains?.('style-scope')) {
+                if (val && LEAK_DETACHED_TAGS.has(tag) && !this.isConnected && !this.classList?.contains?.('style-scope')) {
                     return false;
                 }
                 return val;
@@ -13115,10 +13127,22 @@ function installShortsCpuTamer({
     const origRaf = typeof win.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null;
 
     let navGraceUntil = 0;
-    const markSpaNav = () => { navGraceUntil = Date.now() + 1800; };
+    let lastTimeupdateAt = 0;
+    const markSpaNav = () => {
+        navGraceUntil = Date.now() + 3200;
+        lastTimeupdateAt = 0;
+    };
     try {
         win.addEventListener?.('yt-navigate-start', markSpaNav, { passive: true });
         win.addEventListener?.('yt-navigate-finish', markSpaNav, { passive: true });
+        win.addEventListener?.('yt-page-data-updated', markSpaNav, { passive: true });
+        win.addEventListener?.('popstate', markSpaNav, { passive: true });
+        doc?.addEventListener?.('yt-navigate-start', markSpaNav, { passive: true });
+        doc?.addEventListener?.('yt-navigate-finish', markSpaNav, { passive: true });
+        doc?.addEventListener?.('click', ev => {
+            const link = ev?.target?.closest?.('a[href*="/watch"], a[href*="/shorts/"]');
+            if (link) markSpaNav();
+        }, { capture: true, passive: true });
     } catch {}
 
     const isTamerActive = () => {
@@ -13132,7 +13156,6 @@ function installShortsCpuTamer({
         }
     };
 
-    let lastTimeupdateAt = 0;
     try {
         doc?.addEventListener?.('timeupdate', () => {
             if (isTamerActive()) lastTimeupdateAt = Date.now();
@@ -13513,7 +13536,11 @@ function installResourceLockRelease(win = typeof window !== 'undefined' ? window
                     refs.length = 0;
                 }, 18000);
             };
-            const wrappedOpen = function () {
+            const PROTECTED_IDB_RE = /ytidbmeta|player|watch|polymer|sw-cache/i;
+            const wrappedOpen = function (name) {
+                if (PROTECTED_IDB_RE.test(String(name || ''))) {
+                    return origOpen.apply(this, arguments);
+                }
                 const req = origOpen.apply(this, arguments);
                 try {
                     req?.addEventListener?.('success', ev => {
@@ -13526,6 +13553,11 @@ function installResourceLockRelease(win = typeof window !== 'undefined' ? window
                 } catch {}
                 return req;
             };
+            try {
+                win.addEventListener?.('yt-navigate-start', () => {
+                    if (timerId !== null) scheduleRelease();
+                }, { passive: true });
+            } catch {}
             wrappedOpen.__supratubeLockWrapped = true;
             try {
                 idb.open = wrappedOpen;
@@ -13815,6 +13847,7 @@ function installComputedStyleCache({
             !isOn() ||
             !elem ||
             typeof elem !== 'object' ||
+            elem.isConnected === false ||
             (ElCtor && !(elem instanceof ElCtor)) ||
             pseudo ||
             arguments.length > 2
@@ -13993,12 +14026,18 @@ function ensureWatchPlayerReady({
 
     const guard = win.__supratubeSpaWatchGuard || (win.__supratubeSpaWatchGuard = {
         kickedVids: new Set(),
-        timers: []
+        timers: [],
+        activeVid: '',
+        cancelAll: () => {}
     });
+    if (guard.activeVid === vid && guard.timers.length > 0) {
+        return guard.cancelAll;
+    }
     for (let i = 0; i < guard.timers.length; i++) {
         try { (win.clearTimeout || clearTimeout)(guard.timers[i]); } catch {}
     }
     guard.timers.length = 0;
+    guard.activeVid = vid;
 
     let canceled = false;
     const setT = typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
@@ -14028,7 +14067,9 @@ function ensureWatchPlayerReady({
             try { clearT(guard.timers[i]); } catch {}
         }
         guard.timers.length = 0;
+        if (guard.activeVid === vid) guard.activeVid = '';
     };
+    guard.cancelAll = cancelAll;
 
     const runCheck = stageMs => {
         if (canceled || doc.hidden) return;
@@ -14040,32 +14081,79 @@ function ensureWatchPlayerReady({
         const player = findVisibleWatchPlayer();
         const video = player?.querySelector?.('video') || null;
         const playerVid = player?.getVideoData?.()?.video_id || '';
-        const isBlankBox = !player || !video || (typeof player.clientHeight === 'number' && player.clientHeight === 0);
-
-        if (!isBlankBox && (video.readyState >= 2 || video.currentTime > 0) && (!playerVid || playerVid === vid)) {
+        const hasErrorUi = Boolean(
+            doc.querySelector?.('yt-playability-error-supported-renderers#error-screen, #movie_player > .ytp-error') ||
+            player?.querySelector?.('.ytp-error, yt-playability-error-supported-renderers')
+        );
+        if (hasErrorUi) {
             cancelAll();
             return;
         }
 
+        const hasControls = Boolean(player?.querySelector?.('.ytp-chrome-bottom'));
+        const hasCuedThumb = Boolean(hasControls && player?.querySelector?.('.ytp-cued-thumbnail-overlay-image'));
+        const videoWidth = Number(video?.videoWidth) || 0;
+        const isLoaded = Boolean(
+            player && video &&
+            (!playerVid || playerVid === vid) &&
+            (
+                video.readyState >= 2 ||
+                video.currentTime > 0 ||
+                videoWidth > 0 ||
+                (hasCuedThumb && player.classList?.contains?.('unstarted-mode'))
+            )
+        );
+        if (isLoaded) {
+            cancelAll();
+            return;
+        }
+
+        const isMissingOrCollapsed = !player || !video || (typeof player.clientHeight === 'number' && player.clientHeight === 0);
+        const isEmptyBlackPlayer = Boolean(
+            player && video &&
+            video.readyState === 0 &&
+            !video.currentSrc &&
+            !video.src &&
+            videoWidth === 0
+        );
+        const isStalePlayer = Boolean(player && playerVid && playerVid !== vid);
+        const isUnmountedShell = Boolean(
+            player && !hasControls &&
+            (!video || (video.readyState === 0 && videoWidth === 0))
+        );
+        const isBlankOrStuck = isMissingOrCollapsed || isEmptyBlackPlayer || isStalePlayer || isUnmountedShell;
+
+        const kickPlayer = () => {
+            let kicked = false;
+            if (player && typeof player.loadVideoById === 'function') {
+                try { player.loadVideoById(vid); kicked = true; } catch {}
+                try { player.playVideo?.(); } catch {}
+            }
+            if (!kicked) {
+                try {
+                    const ytdPlayer = doc.querySelector?.('ytd-watch-flexy:not([hidden]) ytd-player, ytd-player');
+                    const inner = ytdPlayer?.getPlayer?.() || ytdPlayer?.player_ || null;
+                    if (typeof inner?.loadVideoById === 'function') {
+                        inner.loadVideoById(vid);
+                        inner.playVideo?.();
+                        kicked = true;
+                    }
+                } catch {}
+            }
+            return kicked;
+        };
+
         if (stageMs <= 1400) {
-            if (player && !guard.kickedVids.has(vid)) {
-                const staleVid = Boolean(playerVid && playerVid !== vid);
-                const unstartedEmpty = Boolean(video && video.readyState === 0 && !video.currentSrc && !video.src);
-                if (staleVid || unstartedEmpty) {
-                    guard.kickedVids.add(vid);
-                    try { player.loadVideoById?.(vid); } catch {}
-                }
+            if (!guard.kickedVids.has(vid) && (isStalePlayer || isEmptyBlackPlayer || isUnmountedShell)) {
+                guard.kickedVids.add(vid);
+                kickPlayer();
             }
             return;
         }
 
         if (stageMs <= 2200) {
-            if (isBlankBox) {
-                try {
-                    const ytdPlayer = doc.querySelector?.('ytd-watch-flexy:not([hidden]) ytd-player');
-                    const inner = ytdPlayer?.getPlayer?.() || ytdPlayer?.player_ || null;
-                    inner?.loadVideoById?.(vid);
-                } catch {}
+            if (isBlankOrStuck) {
+                kickPlayer();
                 try {
                     if (typeof win.Event === 'function') {
                         win.dispatchEvent?.(new win.Event('resize'));
@@ -14075,8 +14163,8 @@ function ensureWatchPlayerReady({
             return;
         }
 
-        if (isBlankBox) {
-            const shellLoaded = Boolean(doc.querySelector?.('ytd-watch-flexy:not([hidden]) h1, ytd-watch-flexy:not([hidden]) #secondary'));
+        if (isBlankOrStuck) {
+            const shellLoaded = Boolean(doc.querySelector?.('ytd-watch-flexy:not([hidden]) h1, ytd-watch-flexy:not([hidden]) #secondary, #title h1'));
             if (!shellLoaded) return;
             const key = `st_spa_blank_${vid}`;
             let alreadyReloaded = false;
@@ -14696,7 +14784,7 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
-            if (!onShorts && (S.settings.watchBoost !== false || S.settings.platformLite !== false)) {
+            if (!onShorts) {
                 resolveWatchReadyFn()?.({ doc: document, win: window, videoId: vid });
             }
             if (!onShorts && S.settings.platformLite === false && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {

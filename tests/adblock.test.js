@@ -606,3 +606,93 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
         assert.equal(parsed2.playerConfig.granularVariableSpeedConfig.maximumPlaybackRate, 200);
     });
 });
+
+test('installLayer0AdPrune preserves resp.url on pruned get_watch JSON and skips multipart/mixed responses', async () => {
+    const jsonResp = new Response(JSON.stringify({ adPlacements: [{ id: 1 }], keep: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=UTF-8' }
+    });
+    Object.defineProperty(jsonResp, 'url', { value: 'https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false' });
+    const mpResp = new Response('--boundary\r\ncontent-type: application/json\r\n\r\n{}', {
+        status: 200,
+        headers: { 'content-type': 'multipart/mixed; boundary=boundary' }
+    });
+    const fakeWin = {
+        location: { href: 'https://www.youtube.com/watch?v=YL3AFK4j6RQ', pathname: '/watch', search: '?v=YL3AFK4j6RQ' },
+        JSON: { parse: JSON.parse, stringify: JSON.stringify },
+        fetch: async url => (String(url).includes('multipart=1') ? mpResp : jsonResp),
+        document: {
+            documentElement: { dataset: {} },
+            addEventListener() {}
+        }
+    };
+    installLayer0AdPrune(fakeWin);
+
+    const outJson = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false');
+    assert.equal(outJson.url, 'https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false');
+    const body = await outJson.json();
+    assert.equal('adPlacements' in body, false);
+    assert.equal(body.keep, 'ok');
+
+    const outMp = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/get_watch?multipart=1');
+    assert.equal(outMp, mpResp);
+});
+
+test('page-hook.js ytcfg.set wrapper keeps web_streaming_watch disabled after late ytcfg.set calls', async () => {
+    const fs = await import('node:fs');
+    const vm = await import('node:vm');
+    const code = fs.readFileSync(new URL('../page-hook.js', import.meta.url), 'utf8');
+    const ytcfgObj = {
+        data_: { EXPERIMENT_FLAGS: { web_streaming_watch: true } },
+        set(patch) {
+            if (patch?.EXPERIMENT_FLAGS) {
+                Object.assign(this.data_.EXPERIMENT_FLAGS, patch.EXPERIMENT_FLAGS);
+            }
+        }
+    };
+    const fakeWin = {
+        top: null,
+        self: null,
+        ytcfg: ytcfgObj,
+        location: { href: 'https://www.youtube.com/', pathname: '/', search: '' },
+        localStorage: { getItem: () => null, setItem() {} },
+        document: {
+            readyState: 'loading',
+            documentElement: { dataset: {} },
+            addEventListener() {}
+        },
+        JSON: { parse: JSON.parse, stringify: JSON.stringify },
+        setTimeout,
+        clearTimeout,
+        Promise,
+        Node: { prototype: { appendChild: n => n } },
+        Element: class {}
+    };
+    fakeWin.top = fakeWin;
+    fakeWin.self = fakeWin;
+    vm.runInContext(code, vm.createContext({
+        window: fakeWin,
+        document: fakeWin.document,
+        localStorage: fakeWin.localStorage,
+        JSON: fakeWin.JSON,
+        setTimeout,
+        clearTimeout,
+        Promise,
+        Set,
+        Map,
+        WeakMap,
+        WeakSet,
+        Boolean,
+        Date,
+        Object,
+        Array,
+        String,
+        Number,
+        Function
+    }), { filename: 'page-hook.js' });
+
+    assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
+    fakeWin.ytcfg.set({ EXPERIMENT_FLAGS: { web_streaming_watch: true, web_animated_actions: true } });
+    assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
+    assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_animated_actions, false);
+});
