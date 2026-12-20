@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.46';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.47';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.

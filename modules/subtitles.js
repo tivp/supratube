@@ -1441,7 +1441,10 @@ async function obtainRawSegmentsForVideo(videoId, win, opts = {}) {
 }
 
 function getActiveVideoIdSafe(player, win) {
-    return player?.getVideoData?.()?.video_id || getVideoId(win?.location?.href || '');
+    const urlVid = getVideoId(win?.location?.href || '') || '';
+    const playerVid = player?.getVideoData?.()?.video_id || '';
+    if (urlVid && playerVid && playerVid.startsWith(urlVid)) return playerVid;
+    return urlVid || playerVid;
 }
 
 function isVideoStillActive(player, win, videoId) {
@@ -2597,6 +2600,7 @@ export function startManualAiCaptions({
     if (typeof ctrl.stopBgPretranscribe === 'function') {
         try { ctrl.stopBgPretranscribe({ keepWhisper: true }); } catch {}
     }
+    try { win.__supratubeManualAiActive = true; } catch {}
     const ok = (hasBridge && (hasTap || canTorrent))
         ? startAiPretranscribeFallback({
             player,
@@ -2629,6 +2633,7 @@ export function startManualAiCaptions({
             initialMessage: changeNotice || initialMsg
         });
     if (!ok) {
+        try { win.__supratubeManualAiActive = false; } catch {}
         player.removeAttribute?.('data-supratube-ai-subs-active');
         doc.documentElement?.removeAttribute?.('data-supratube-ai-subs-active');
         ctrl.activePlayer = null;
@@ -3100,7 +3105,10 @@ export function clearFallbackCaptions(
         tip.setAttribute?.('data-visible', '0');
         if (tip.style) tip.style.display = 'none';
     }
-    if (!keepWhisper) syncAiSubtitleButtonState(doc, win);
+    if (!keepWhisper) {
+        try { if (win) win.__supratubeManualAiActive = false; } catch {}
+        syncAiSubtitleButtonState(doc, win);
+    }
 }
 
 const ROLLUP_TIMELINE_CACHE = new WeakMap();
@@ -4684,12 +4692,18 @@ const MAX_DIRECT_AUDIO_BYTES = 5 * 1024 * 1024;
 const DIRECT_RANGE_BYTES = 1572864;
 
 /** Resolve active video duration in seconds from DOM <video>, player API, or playerResponse metadata. */
-export function resolveVideoDurationSec(player, video, win) {
+export function resolveVideoDurationSec(player, video, win, expectedVideoId = '') {
+    const pickPrLen = pr => {
+        if (!pr) return 0;
+        const prVid = pr.videoDetails?.videoId;
+        if (expectedVideoId && prVid && prVid !== expectedVideoId) return 0;
+        return pr.videoDetails?.lengthSeconds;
+    };
     const candidates = [
         video?.duration,
         player?.getDuration?.(),
-        player?.getPlayerResponse?.()?.videoDetails?.lengthSeconds,
-        win?.ytInitialPlayerResponse?.videoDetails?.lengthSeconds
+        pickPrLen(player?.getPlayerResponse?.()),
+        pickPrLen(win?.ytInitialPlayerResponse)
     ];
     for (let i = 0; i < candidates.length; i++) {
         const n = Number(candidates[i]);
@@ -5368,10 +5382,27 @@ async function fetchPlayerAdaptiveFormatsForClient({ videoId, clientCfg, apiKey,
 
     let data = null;
     if (typeof win?.fetch === 'function') {
+        let ac = null;
+        let timer = null;
         try {
-            const resp = await win.fetch(endpoint, { method: 'POST', credentials: 'omit', headers, body });
+            const AbortCtor = typeof win.AbortController === 'function'
+                ? win.AbortController
+                : (typeof AbortController === 'function' ? AbortController : null);
+            if (AbortCtor) {
+                ac = new AbortCtor();
+                timer = setTimeout(() => {
+                    try { ac.abort(); } catch {}
+                }, 4500);
+                if (typeof timer?.unref === 'function') timer.unref();
+            }
+            const resp = await win.fetch(endpoint, ac
+                ? { method: 'POST', credentials: 'omit', headers, body, signal: ac.signal }
+                : { method: 'POST', credentials: 'omit', headers, body });
             if (resp?.ok) data = JSON.parse(await resp.text());
         } catch {}
+        finally {
+            clearTimeout(timer);
+        }
     }
     if (!data && canBridgeProxy) {
         try {
@@ -5760,7 +5791,7 @@ function startAiPretranscribeFallback({
         syncAiSubtitleButtonState(doc, win);
     }
 
-    let effectiveDurationSec = resolveVideoDurationSec(player, video, win);
+    let effectiveDurationSec = resolveVideoDurationSec(player, video, win, videoId);
     const workerCount = silentBackground ? 1 : 2;
     const cornerLangLabel = formatAiCornerLangLabel(wantBase);
     let stopped = false;
@@ -5816,6 +5847,9 @@ function startAiPretranscribeFallback({
     let mseEmptyTimer = null;
     let provisionalFallbackTimer = null;
     let loadingCapTimer = null;
+    let noCaptionWatchdog = null;
+    let torrentTimeoutTimer = null;
+    let segRejectRecoveryCount = 0;
 
     const isStillRunningSession = () => {
         if (stopped) return false;
@@ -5891,7 +5925,25 @@ function startAiPretranscribeFallback({
         return Boolean(String(raw).trim());
     };
 
+    const clearNoCaptionWatchdog = () => {
+        clearTimeout(noCaptionWatchdog);
+        noCaptionWatchdog = null;
+    };
+
+    const armNoCaptionWatchdog = () => {
+        if (silentBackground || noCaptionWatchdog || stopped || !modelReady || video?.paused) return;
+        if (track.cues.length > 0 || provisionalCues.length > 0 || hasVisibleOverlayText()) return;
+        noCaptionWatchdog = setTimeout(() => {
+            noCaptionWatchdog = null;
+            if (!isStillRunningSession() || video?.paused) return;
+            if (track.cues.length > 0 || provisionalCues.length > 0 || hasVisibleOverlayText()) return;
+            fallbackToLiveStreaming();
+        }, 5500);
+        if (typeof noCaptionWatchdog?.unref === 'function') noCaptionWatchdog.unref();
+    };
+
     const markSubtitlesVisiblyActive = () => {
+        clearNoCaptionWatchdog();
         if (silentBackground || cornerConfigShown || !isStillRunningSession()) return;
         clearTimeout(loadingCapTimer);
         loadingCapTimer = null;
@@ -5927,9 +5979,12 @@ function startAiPretranscribeFallback({
             showCorner(`Cargando ${formatAsrEngineLabel(engine)}...`, 0);
             loadingCapTimer = setTimeout(() => {
                 loadingCapTimer = null;
-                if (isStillRunningSession() && !cornerConfigShown) {
+                if (!isStillRunningSession() || cornerConfigShown) return;
+                if (modelReady || track.cues.length > 0 || provisionalCues.length > 0 || hasVisibleOverlayText()) {
                     cornerConfigShown = true;
                     showCorner('Haz clic en ⚙ para acceder a la configuración.', 3800);
+                } else if (!video?.paused) {
+                    fallbackToLiveStreaming();
                 }
             }, 12000);
             if (typeof loadingCapTimer?.unref === 'function') loadingCapTimer.unref();
@@ -5943,10 +5998,14 @@ function startAiPretranscribeFallback({
         clearTimeout(mseEmptyTimer);
         clearTimeout(provisionalFallbackTimer);
         clearTimeout(loadingCapTimer);
+        clearTimeout(noCaptionWatchdog);
+        clearTimeout(torrentTimeoutTimer);
         ackTimer = null;
         mseEmptyTimer = null;
         provisionalFallbackTimer = null;
         loadingCapTimer = null;
+        noCaptionWatchdog = null;
+        torrentTimeoutTimer = null;
         win?.removeEventListener?.('supratube-whisper-evt', onEvt);
         win?.removeEventListener?.('supratube-audio-segment', onAudioSeg);
         video?.removeEventListener?.('seeked', onSeek);
@@ -5987,7 +6046,10 @@ function startAiPretranscribeFallback({
             win,
             requestFn,
             manualForce: Boolean(manualForce),
-            initialMessage: video?.paused ? 'Subtítulos IA listos (reproduce el video)' : 'Haz clic en ⚙ para acceder a la configuración.'
+            forceInit: true,
+            initialMessage: video?.paused
+                ? 'Subtítulos IA listos (reproduce el video)'
+                : (modelReady ? 'Haz clic en ⚙ para acceder a la configuración.' : `Cargando ${formatAsrEngineLabel(engine)}...`)
         });
         syncAiSubtitleButtonState(doc, win);
     };
@@ -6069,7 +6131,8 @@ function startAiPretranscribeFallback({
             decodeFailCount++;
             track.doneRanges.push({ start: nextSeg.startSec, end: nextSeg.endSec });
             if (nextSeg.seq != null) inflightSegSeqs.delete(nextSeg.seq);
-            if (decodeFailCount >= 2 && !track.cues.length && !torrentSegments?.length) {
+            if (decodeFailCount >= 2 && !track.cues.length) {
+                torrentSegments = null;
                 fallbackToLiveStreaming();
                 return;
             }
@@ -6211,11 +6274,15 @@ function startAiPretranscribeFallback({
             if (await applyProvisionalCueSource(fastOrigin.cues, fastOrigin.lang, false)) return;
         }
 
+        const playerPr = player?.getPlayerResponse?.();
+        const playerPrValid = playerPr && (!playerPr.videoDetails?.videoId || playerPr.videoDetails.videoId === videoId) ? playerPr : null;
+        const initPr = win?.ytInitialPlayerResponse;
+        const initPrValid = initPr && (!initPr.videoDetails?.videoId || initPr.videoDetails.videoId === videoId) ? initPr : null;
         const hasKnownCaptionMeta = Boolean(
             fastTarget?.cues?.length ||
             fastOrigin?.cues?.length ||
-            player?.getPlayerResponse?.()?.captions ||
-            win?.ytInitialPlayerResponse?.captions ||
+            playerPrValid?.captions ||
+            initPrValid?.captions ||
             (Array.isArray(player?.getOption?.('captions', 'tracklist')) && player.getOption('captions', 'tracklist').length) ||
             typeof win?.fetch === 'function'
         );
@@ -6301,7 +6368,22 @@ function startAiPretranscribeFallback({
     };
 
     if (canTorrentDecode) {
+        let torrentSettled = false;
+        const settleTorrentTimeout = () => {
+            if (torrentSettled) return;
+            torrentSettled = true;
+            torrentTimeoutTimer = null;
+            torrentPending = false;
+            if (isStillRunningSession()) armMseEmptyWatchdog();
+        };
+        torrentTimeoutTimer = setTimeout(settleTorrentTimeout, 5500);
+        if (typeof torrentTimeoutTimer?.unref === 'function') torrentTimeoutTimer.unref();
+
         void resolveTorrentAudioManifest({ videoId, player, doc, win, requestFn }).then(manifest => {
+            if (torrentSettled) return;
+            torrentSettled = true;
+            clearTimeout(torrentTimeoutTimer);
+            torrentTimeoutTimer = null;
             torrentPending = false;
             if (!isStillRunningSession()) return;
             const segList = manifest?.mode === 'sidx' && manifest.fragments?.length
@@ -6317,6 +6399,10 @@ function startAiPretranscribeFallback({
             }
             armMseEmptyWatchdog();
         }).catch(() => {
+            if (torrentSettled) return;
+            torrentSettled = true;
+            clearTimeout(torrentTimeoutTimer);
+            torrentTimeoutTimer = null;
             torrentPending = false;
             if (!stopped) armMseEmptyWatchdog();
         });
@@ -6347,6 +6433,7 @@ function startAiPretranscribeFallback({
             showCorner('Haz clic en ⚙ para acceder a la configuración.', 4000);
         }
         armMseEmptyWatchdog();
+        armNoCaptionWatchdog();
         pumpAllWorkers();
     };
 
@@ -6370,6 +6457,7 @@ function startAiPretranscribeFallback({
                         cornerConfigShown = true;
                         showCorner('Haz clic en ⚙ para acceder a la configuración.', 4000);
                     }
+                    armNoCaptionWatchdog();
                 }
             }
             if (d.kind === 'lang_detected' && !silentBackground && !ctrl.hasReceivedWhisperCaption && !cornerConfigShown) {
@@ -6397,10 +6485,42 @@ function startAiPretranscribeFallback({
             }
             return;
         }
+        if (d.kind === 'segment_rejected') {
+            let wIdx = d.segId ? inflightByWorker.findIndex(j => j && j.segId === d.segId) : -1;
+            if (wIdx < 0 && Number.isInteger(d.workerIndex) && d.workerIndex >= 0 && d.workerIndex < workerCount) {
+                wIdx = d.workerIndex;
+            }
+            const rejectedJob = wIdx >= 0 ? inflightByWorker[wIdx] : null;
+            if (wIdx >= 0) {
+                inflightByWorker[wIdx] = null;
+                if (rejectedJob) pendingSubWindowsByWorker[wIdx].unshift(rejectedJob);
+            }
+            segRejectRecoveryCount++;
+            if (segRejectRecoveryCount <= 2) {
+                bridgeReady = false;
+                dispatchWhisperCmd(win, {
+                    action: 'start',
+                    videoId,
+                    targetLang: effectiveTargetLang,
+                    spokenLang,
+                    asrEngine: engine,
+                    aiAudioLang: prefAudioLang,
+                    manualForce: Boolean(manualForce),
+                    silentBackground: Boolean(silentBackground),
+                    forceInit: true,
+                    pretranscribeOnly: true,
+                    workerCount
+                });
+            } else {
+                fallbackToLiveStreaming();
+            }
+            return;
+        }
         if (d.kind === 'srt_segment') {
             clearTimeout(ackTimer);
             clearTimeout(mseEmptyTimer);
             clearTimeout(loadingCapTimer);
+            clearNoCaptionWatchdog();
             ackTimer = null;
             mseEmptyTimer = null;
             loadingCapTimer = null;
@@ -6564,6 +6684,7 @@ function startWhisperLiveFallback({
     win,
     requestFn = gmRequest,
     manualForce = false,
+    forceInit = false,
     changeNotice = '',
     initialMessage = ''
 }) {
@@ -6942,7 +7063,7 @@ function startWhisperLiveFallback({
         if (typeof bridgeWatchdog?.unref === 'function') bridgeWatchdog.unref();
     }
 
-    dispatchWhisperCmd(win, { action: 'start', videoId, targetLang: effectiveTargetLang, spokenLang, asrEngine: engine, aiAudioLang: prefAudioLang, manualForce: Boolean(manualForce), forceInit: Boolean(noticeText) });
+    dispatchWhisperCmd(win, { action: 'start', videoId, targetLang: effectiveTargetLang, spokenLang, asrEngine: engine, aiAudioLang: prefAudioLang, manualForce: Boolean(manualForce), forceInit: Boolean(forceInit || noticeText) });
     return true;
 }
 

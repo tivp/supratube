@@ -18,6 +18,18 @@ export function isShortsUrl(hrefOrPath = '') {
 export function selectActivePlayer(doc, hrefOrPath = '', expectedVideoId = '') {
     if (!doc) return null;
     const onShorts = isShortsUrl(hrefOrPath);
+    const isHiddenNode = el => {
+        const hiddenAttr = el?.getAttribute?.('hidden');
+        return Boolean(
+            el?.hidden ||
+            (hiddenAttr !== null && hiddenAttr !== undefined) ||
+            el?.closest?.('[hidden], ytd-browse[hidden], ytd-watch-flexy[hidden]')
+        );
+    };
+    const isInlinePreview = el => Boolean(
+        el?.id === 'inline-preview-player' ||
+        el?.closest?.('#inline-preview-player, ytd-video-preview')
+    );
     const candidates = onShorts
         ? [
               doc.querySelector?.('ytd-reel-video-renderer[is-active] #shorts-player'),
@@ -29,12 +41,21 @@ export function selectActivePlayer(doc, hrefOrPath = '', expectedVideoId = '') {
               doc.querySelector?.('.html5-video-player')
           ]
         : [
+              doc.querySelector?.('ytd-watch-flexy:not([hidden]) #movie_player'),
               doc.getElementById?.('movie_player'),
               doc.getElementById?.('shorts-player'),
               doc.querySelector?.('.html5-video-player')
           ];
 
     let unique = candidates.filter((p, i) => p && p.isConnected !== false && candidates.indexOf(p) === i);
+    const nonPreview = unique.filter(p => !isInlinePreview(p));
+    if (nonPreview.length) {
+        unique = nonPreview;
+    }
+    const visible = unique.filter(p => !isHiddenNode(p));
+    if (visible.length) {
+        unique = visible;
+    }
     if (onShorts) {
         const nonWatchPlayers = unique.filter(p => p.id !== 'movie_player');
         if (nonWatchPlayers.length) {

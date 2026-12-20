@@ -1174,6 +1174,7 @@
         }
 
         SourceBuffer.prototype.appendBuffer = function (data) {
+            const entry = sbMap.get(this);
             if (!window.__supratubeManualAiActive) {
                 let skipTap = false;
                 try {
@@ -1189,10 +1190,31 @@
                     }
                 } catch {}
                 if (skipTap) {
+                    if (entry && !entry.initSeg && data && (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) && data.byteLength >= 16) {
+                        try {
+                            const view = data instanceof ArrayBuffer
+                                ? new Uint8Array(data)
+                                : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                            if (entry.isMp4) {
+                                const split = splitMp4InitAndMedia(view);
+                                if (split?.init) {
+                                    entry.initSeg = split.init;
+                                    const ts = parseMp4Timescale(split.init);
+                                    if (ts > 0) entry.timescale = ts;
+                                    entry.videoId = getCurVid() || entry.videoId;
+                                }
+                            } else if (entry.isWebm && view[0] === 0x1a && view[1] === 0x45 && view[2] === 0xdf && view[3] === 0xa3) {
+                                const cOff = findWebmClusterOffset(view);
+                                const initSlice = cOff > 0 ? view.slice(0, cOff) : view.slice(0);
+                                entry.initSeg = initSlice;
+                                entry.timecodeScale = parseWebmTimecodeScale(initSlice);
+                                entry.videoId = getCurVid() || entry.videoId;
+                            }
+                        } catch {}
+                    }
                     return origAppendBuffer.apply(this, arguments);
                 }
             }
-            const entry = sbMap.get(this);
             if (entry && data && (data instanceof ArrayBuffer || ArrayBuffer.isView(data))) {
                 try {
                     const copy = data instanceof ArrayBuffer
@@ -1308,6 +1330,7 @@
                     for (let i = entries.length - 1; i >= 0; i--) {
                         const ent = entries[i];
                         if (!ent.segments.length) continue;
+                        if (ent.videoId && ent.videoId !== targetVid) continue;
                         if (now - ent.lastAppendTs > 15000 && vBuf.length === 0) continue;
                         const sbBuf = snapshotBuffered(ent.sb?.buffered);
                         if (!vBuf.length || !sbBuf.length || rangesOverlap(vBuf, sbBuf)) {
@@ -1318,6 +1341,7 @@
                     if (bestEntry) {
                         for (let j = 0; j < bestEntry.segments.length; j++) {
                             const seg = bestEntry.segments[j];
+                            if (seg.videoId && seg.videoId !== targetVid) continue;
                             if (seg.initSeg && seg.bytes?.byteLength) out.push(seg);
                         }
                     }

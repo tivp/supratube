@@ -284,14 +284,40 @@
         return out;
     }
 
+    function resolveTargetVideo(videoId) {
+        const isVisibleVideo = el => {
+            if (!el || el.isConnected === false) return false;
+            const h = el.getAttribute?.('hidden');
+            if (el.hidden || (h !== null && h !== undefined)) return false;
+            if (el.closest?.('[hidden], ytd-browse[hidden], ytd-watch-flexy[hidden], #inline-preview-player, ytd-video-preview')) {
+                return false;
+            }
+            return true;
+        };
+        const ordered = [
+            videoId ? document.querySelector(`video[data-supratube-whisper-target="${videoId}"]`) : null,
+            document.querySelector('ytd-watch-flexy:not([hidden]) #movie_player video.html5-main-video'),
+            document.querySelector('#movie_player video.html5-main-video'),
+            document.querySelector('ytd-reel-video-renderer[is-active] video'),
+            document.querySelector('#shorts-player video')
+        ];
+        for (let i = 0; i < ordered.length; i++) {
+            if (ordered[i] && isVisibleVideo(ordered[i])) return ordered[i];
+        }
+        const mains = document.querySelectorAll('video.html5-main-video');
+        for (let i = 0; i < mains.length; i++) {
+            if (isVisibleVideo(mains[i])) return mains[i];
+        }
+        const all = document.querySelectorAll('video');
+        for (let i = 0; i < all.length; i++) {
+            if (isVisibleVideo(all[i])) return all[i];
+        }
+        return ordered.find(Boolean) || all[0] || null;
+    }
+
     async function startWhisperCapture({ videoId, targetLang = 'es', spokenLang = '', asrEngine = 'turbo', aiAudioLang = 'auto', manualForce = false, silentBackground = false, pretranscribeOnly = false, forceInit = false, workerCount = 2 }) {
         if (!videoId) return;
-        const vidEl =
-            document.querySelector(`video[data-supratube-whisper-target="${videoId}"]`) ||
-            document.querySelector('ytd-reel-video-renderer[is-active] video') ||
-            document.querySelector('#shorts-player video') ||
-            document.querySelector('video.html5-main-video') ||
-            document.querySelector('video');
+        const vidEl = resolveTargetVideo(videoId);
         if (!vidEl && !pretranscribeOnly) return;
 
         const effWorkers = Math.max(1, Math.min(2, Number(workerCount) || 2));
@@ -329,6 +355,7 @@
                         aiAudioLang: String(aiAudioLang || 'auto'),
                         manualForce: Boolean(manualForce),
                         silentBackground: Boolean(silentBackground),
+                        forceInit: Boolean(forceInit),
                         workerCount: effWorkers
                     },
                     r => resolve(chrome.runtime.lastError ? { ok: false, error: chrome.runtime.lastError.message || 'offscreen unavailable' } : (r || { ok: false }))
@@ -363,8 +390,45 @@
             captureByVideo.delete(vidEl);
             entry = null;
         }
-        if (entry) {
-            refreshEntryAudioSource(vidEl, entry, true);
+        if (entry && !entry.usedMediaElement) {
+            const refreshed = refreshEntryAudioSource(vidEl, entry, true);
+            if (!refreshed) {
+                const fresh = await waitAudioTracks(vidEl, token, videoId);
+                if (token !== whisperStartSeq) return;
+                if (fresh.length) {
+                    try {
+                        if (entry.connected) {
+                            try { entry.src.disconnect(entry.proc); } catch {}
+                        }
+                        entry.src = entry.ctx.createMediaStreamSource(new MediaStream(fresh));
+                        entry.tracks = fresh;
+                        if (entry.connected) entry.src.connect(entry.proc);
+                    } catch {
+                        entry = null;
+                    }
+                } else if (typeof entry.ctx?.createMediaElementSource === 'function') {
+                    try {
+                        if (entry.connected) {
+                            try { entry.src.disconnect(entry.proc); } catch {}
+                        }
+                        const elSrc = vidEl.__supratubeMediaElemSrc || entry.ctx.createMediaElementSource(vidEl);
+                        vidEl.__supratubeMediaElemSrc = elSrc;
+                        elSrc.connect(entry.ctx.destination);
+                        entry.src = elSrc;
+                        entry.usedMediaElement = true;
+                        entry.tracks = [];
+                        if (entry.connected) entry.src.connect(entry.proc);
+                    } catch {
+                        disconnectProc(entry);
+                        captureByVideo.delete(vidEl);
+                        entry = null;
+                    }
+                } else {
+                    disconnectProc(entry);
+                    captureByVideo.delete(vidEl);
+                    entry = null;
+                }
+            }
         }
         if (!entry) {
             const aTracks = await waitAudioTracks(vidEl, token, videoId);

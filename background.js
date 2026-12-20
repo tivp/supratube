@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.46';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.47';
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -789,14 +789,17 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
     if (mensaje.action === 'SUPRATUBE_WHISPER_STOP') {
         const seq = ++whisperControlSeq;
         if (!activeWhisperTabId || sender.tab?.id === activeWhisperTabId) {
+            const shouldStopOffscreen = !mensaje.videoId || mensaje.videoId === activeWhisperVideoId;
             const vid = mensaje.videoId || activeWhisperVideoId;
-            if ((!mensaje.videoId || mensaje.videoId === activeWhisperVideoId) && seq === whisperControlSeq) {
+            if (shouldStopOffscreen && seq === whisperControlSeq) {
                 activeWhisperTabId = null;
                 activeWhisperVideoId = '';
                 activeWhisperManualForce = false;
                 clearActiveWhisperSession();
             }
-            chrome.runtime.sendMessage({ target: 'offscreen', type: 'STOP', videoId: vid }).catch(() => {});
+            if (shouldStopOffscreen) {
+                chrome.runtime.sendMessage({ target: 'offscreen', type: 'STOP', videoId: vid }).catch(() => {});
+            }
         }
         return false;
     }

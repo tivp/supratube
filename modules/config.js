@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.46',
+    version: '1.0.47',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -49,8 +49,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Aligera todo YouTube quitando vistas previas, sombras y AV1',
-    'Elimina sobrecarga interna y pausa IA de fondo hasta usarla'
+    'Corrige fallos del modo IA al cambiar de video sin recargar',
+    'Recupera subtítulos IA si el audio demora o cambia el reproductor'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

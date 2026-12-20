@@ -52,8 +52,13 @@ import {
     parseMp4SidxFragments,
     resolveTorrentAudioManifest,
     selectBestDirectAudioFormat,
-    buildChunkedWindowsFromPcm16
+    buildChunkedWindowsFromPcm16,
+    resolveVideoDurationSec
 } from '../modules/subtitles.js';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import path from 'node:path';
+import { selectActivePlayer } from '../modules/utils.js';
 
 test('detectVideoAudioLang inspects active dubbed audio track first, then default audio, then asr caption', () => {
     assert.equal(
@@ -4565,4 +4570,272 @@ test('restartActiveAiCaptionsIfRunning keeps IA button active with red underline
     assert.equal(iaBtn.getAttribute('data-active'), '1');
 
     clearFallbackCaptions(doc, win);
+});
+
+test('SPA navigation ignores hidden/preview players and stale ytInitialPlayerResponse metadata', () => {
+    const inlinePreview = {
+        id: 'inline-preview-player',
+        isConnected: true,
+        hidden: false,
+        getAttribute: () => null,
+        closest: sel => (sel.includes('#inline-preview-player') ? inlinePreview : null),
+        getVideoData: () => ({ video_id: 'prevHome001' })
+    };
+    const hiddenOldWatch = {
+        id: 'movie_player',
+        isConnected: true,
+        hidden: false,
+        getAttribute: () => null,
+        closest: sel => (sel.includes('ytd-watch-flexy[hidden]') ? {} : null),
+        getVideoData: () => ({ video_id: 'oldVideo00A' })
+    };
+    const visibleNewWatch = {
+        id: 'movie_player',
+        isConnected: true,
+        hidden: false,
+        getAttribute: () => null,
+        closest: () => null,
+        getVideoData: () => ({ video_id: 'newVideo00B' })
+    };
+
+    const doc = {
+        querySelector: sel => {
+            if (sel === 'ytd-watch-flexy:not([hidden]) #movie_player') return visibleNewWatch;
+            if (sel === '.html5-video-player') return inlinePreview;
+            return null;
+        },
+        getElementById: id => {
+            if (id === 'movie_player') return hiddenOldWatch;
+            return null;
+        }
+    };
+    assert.equal(selectActivePlayer(doc, '/watch?v=newVideo00B', 'newVideo00B'), visibleNewWatch);
+
+    const docPreviewOnlyFallback = {
+        querySelector: sel => (sel === '.html5-video-player' ? inlinePreview : null),
+        getElementById: id => (id === 'movie_player' ? hiddenOldWatch : null)
+    };
+    assert.equal(selectActivePlayer(docPreviewOnlyFallback, '/watch?v=newVideo00B', 'newVideo00B'), hiddenOldWatch);
+
+    // resolveVideoDurationSec must ignore stale ytInitialPlayerResponse from Video A when expectedVideoId is Video B
+    const winStale = {
+        ytInitialPlayerResponse: { videoDetails: { videoId: 'oldVideo00A', lengthSeconds: '1200' } }
+    };
+    const playerStale = {
+        getDuration: () => 0,
+        getPlayerResponse: () => ({ videoDetails: { videoId: 'oldVideo00A', lengthSeconds: '900' } })
+    };
+    assert.equal(resolveVideoDurationSec(playerStale, { duration: 0 }, winStale, 'newVideo00B'), 0);
+    assert.equal(resolveVideoDurationSec(playerStale, { duration: 0 }, winStale, 'oldVideo00A'), 900);
+});
+
+test('startAiPretranscribeFallback retries segment_rejected with forceInit and falls back on 3rd rejection or decode failures', async () => {
+    const vid = 'spaRetry001';
+    const cmds = [];
+    const elements = new Map();
+    const listeners = new Map();
+    const makeNode = tag => ({
+        tagName: String(tag || 'div').toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        style: {},
+        attrs: {},
+        children: [],
+        appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elements.set(c.id, c); return c; },
+        remove() { if (this.id) elements.delete(this.id); },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        removeAttribute(k) { delete this.attrs[k]; },
+        addEventListener() {},
+        removeEventListener() {}
+    });
+    const videoEl = makeNode('video');
+    videoEl.paused = false;
+    videoEl.currentTime = 5;
+    videoEl.duration = 120;
+    const player = makeNode('div');
+    player.id = 'movie_player';
+    player.getVideoData = () => ({ video_id: vid });
+    player.querySelector = sel => (sel === 'video' || sel === 'video.html5-main-video' ? videoEl : elements.get(sel.replace(/^#/, '')) || null);
+    player.querySelectorAll = () => [];
+    const doc = {
+        documentElement: { dataset: { supratubeWhisperBridge: '1' }, setAttribute() {}, removeAttribute() {} },
+        head: makeNode('head'),
+        createElement: makeNode,
+        getElementById: id => elements.get(id) || null,
+        querySelector: sel => (sel === 'video' ? videoEl : null),
+        querySelectorAll: () => []
+    };
+    const fakeTap = {
+        installed: true,
+        getSegments: v => (v === vid ? [{
+            seq: 1,
+            videoId: vid,
+            startSec: 0,
+            endSec: 12,
+            initSeg: new Uint8Array([0, 0, 0, 12]),
+            bytes: new Uint8Array(64),
+            mimeType: 'audio/mp4'
+        }] : [])
+    };
+    class FakeCustomEvent {
+        constructor(type, init) { this.type = type; this.detail = init?.detail; }
+    }
+    const win = {
+        location: { href: `https://www.youtube.com/watch?v=${vid}`, pathname: '/watch' },
+        __supratubeAudioTap: fakeTap,
+        CustomEvent: FakeCustomEvent,
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) {
+            if (ev?.type === 'supratube-whisper-cmd') cmds.push(ev.detail);
+            for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev);
+        },
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval
+    };
+
+    const ok = startManualAiCaptions({
+        player,
+        videoId: vid,
+        userLang: 'es',
+        asrEngine: 'turbo',
+        doc,
+        win,
+        requestFn: async () => ({ status: 500, text: '' })
+    });
+    assert.equal(ok, true);
+    assert.equal(win.__supratubeManualAiActive, true);
+    assert.equal(cmds.filter(c => c.action === 'start').length, 1);
+
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', { detail: { kind: 'ack', videoId: vid } }));
+    for (let i = 0; i < 2; i++) {
+        win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
+            detail: { kind: 'segment_rejected', videoId: vid, workerIndex: 0, error: 'inactive' }
+        }));
+    }
+    const retryStarts = cmds.filter(c => c.action === 'start' && c.pretranscribeOnly && c.forceInit);
+    assert.equal(retryStarts.length, 2);
+
+    // 3rd rejection falls back to live streaming start (forceInit: true, without pretranscribeOnly)
+    win.dispatchEvent(new FakeCustomEvent('supratube-whisper-evt', {
+        detail: { kind: 'segment_rejected', videoId: vid, workerIndex: 0, error: 'inactive' }
+    }));
+    const liveFallbackStart = cmds.find(c => c.action === 'start' && !c.pretranscribeOnly && c.forceInit === true);
+    assert.ok(liveFallbackStart, '3rd segment_rejected must fall back to live streaming with forceInit: true');
+
+    clearFallbackCaptions(doc, win);
+    assert.equal(win.__supratubeManualAiActive, false);
+});
+
+test('page-hook MSE tap captures initSeg under platformLite and never leaks segments across SPA video IDs', () => {
+    const code = fs.readFileSync(path.resolve('page-hook.js'), 'utf8');
+    const sbListeners = new Map();
+    const dispatched = [];
+    const makeBuffered = ranges => ({
+        length: ranges.length,
+        start: i => ranges[i][0],
+        end: i => ranges[i][1]
+    });
+    let activeRanges = [];
+    class FakeSourceBuffer {
+        get buffered() { return makeBuffered(activeRanges); }
+        addEventListener(ev, fn) {
+            if (!sbListeners.has(this)) sbListeners.set(this, new Map());
+            sbListeners.get(this).set(ev, fn);
+        }
+        abort() {}
+        appendBuffer() {}
+    }
+    class FakeMediaSource {
+        addSourceBuffer() { return new FakeSourceBuffer(); }
+    }
+    const win = {
+        top: null,
+        self: null,
+        location: { href: 'https://www.youtube.com/watch?v=spaVidA0001', pathname: '/watch' },
+        localStorage: { getItem: k => (k === 'supratube_platform_lite_enabled' ? '1' : null), setItem() {} },
+        document: { documentElement: { dataset: {} }, addEventListener() {} },
+        MediaSource: FakeMediaSource,
+        SourceBuffer: FakeSourceBuffer,
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+        dispatchEvent: ev => dispatched.push(ev),
+        addEventListener() {},
+        removeEventListener() {},
+        setTimeout,
+        clearTimeout
+    };
+    win.top = win;
+    win.self = win;
+    const ctx = vm.createContext({
+        window: win,
+        document: win.document,
+        localStorage: win.localStorage,
+        MediaSource: FakeMediaSource,
+        SourceBuffer: FakeSourceBuffer,
+        CustomEvent: win.CustomEvent,
+        URL,
+        JSON,
+        Proxy,
+        Reflect,
+        WeakMap,
+        WeakSet,
+        Map,
+        Set,
+        Array,
+        Uint8Array,
+        ArrayBuffer,
+        Function,
+        Object,
+        String,
+        Number,
+        Boolean,
+        Date,
+        Math,
+        setTimeout,
+        clearTimeout
+    });
+    vm.runInContext(code, ctx, { filename: 'page-hook.js' });
+
+    const ms = new FakeMediaSource();
+    const sb = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+    const mkBox = (tag, payload) => {
+        const out = new Uint8Array(8 + payload.length);
+        const dv = new DataView(out.buffer);
+        dv.setUint32(0, out.length, false);
+        for (let i = 0; i < 4; i++) out[4 + i] = tag.charCodeAt(i);
+        out.set(payload, 8);
+        return out;
+    };
+    const ftyp = mkBox('ftyp', new Uint8Array(8));
+    const mdhdBody = new Uint8Array(24);
+    new DataView(mdhdBody.buffer).setUint32(12, 48000, false);
+    const moov = mkBox('moov', mkBox('mdia', mkBox('mdhd', mdhdBody)));
+    const initBuf = new Uint8Array(ftyp.length + moov.length);
+    initBuf.set(ftyp, 0);
+    initBuf.set(moov, ftyp.length);
+
+    // platformLite ON + manual AI OFF: captures initSeg only, emits no segment events
+    win.__supratubeManualAiActive = false;
+    sb.appendBuffer(initBuf);
+    assert.equal(dispatched.filter(e => e.type === 'supratube-audio-segment').length, 0);
+
+    // Now user clicks [IA] mid-video: media chunk should emit immediately using the captured initSeg
+    win.__supratubeManualAiActive = true;
+    const moofChunk = mkBox('moof', new Uint8Array(20));
+    sb.appendBuffer(moofChunk);
+    activeRanges = [[0, 10]];
+    sbListeners.get(sb)?.get('updateend')?.();
+    assert.equal(dispatched.filter(e => e.type === 'supratube-audio-segment').length, 1);
+
+    const segsA = win.__supratubeAudioTap.getSegments('spaVidA0001', { buffered: makeBuffered([[0, 10]]) });
+    assert.equal(segsA.length, 1);
+    assert.equal(segsA[0].initSeg.byteLength, initBuf.byteLength);
+
+    // SPA navigation to Video B: must NOT leak Video A's segments
+    const segsB = win.__supratubeAudioTap.getSegments('spaVidB0002', { buffered: makeBuffered([[0, 10]]) });
+    assert.equal(segsB.length, 0);
 });

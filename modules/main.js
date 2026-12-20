@@ -129,7 +129,15 @@ function getPlayer() {
         }
         return S._player;
     }
-    if (S._player && S._player.isConnected) return S._player;
+    if (S._player && S._player.isConnected) {
+        const h = S._player.getAttribute?.('hidden');
+        const isHidden = Boolean(S._player.hidden || (h !== null && h !== undefined) || S._player.closest?.('[hidden]'));
+        const isPreviewOnWatch = !isShortsUrl(location.pathname) && S._player.id === 'inline-preview-player';
+        if (!isHidden && !isPreviewOnWatch) return S._player;
+        S._player = null;
+        S._video = null;
+        S._videoListened = false;
+    }
     return null;
 }
 
@@ -205,15 +213,22 @@ function getEffectiveUserLang() {
 
 const isTabVisible = () => typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden');
 
-function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
-    const targetVid = vid || getVideoId() || S.videoId;
+function toggleAiSubtitlesForVideo(vid) {
+    const urlVid = getVideoId();
+    const targetVid = vid || urlVid || S.videoId;
     if (targetVid && S.videoId !== targetVid) {
+        clearTimeout(S._navTimer);
+        S._navTimer = null;
+        stopBackgroundAiPretranscribe(window);
+        clearFallbackCaptions(document, window);
+        clearVideoCache();
         S.videoId = targetVid;
         S.lastUrl = location.href;
     }
     const p = getPlayer();
     if (!targetVid || !p) return false;
     const lang = getEffectiveUserLang();
+    try { window.__supratubeManualAiActive = true; } catch {}
     const started = startManualAiCaptions({
         player: p,
         videoId: targetVid,
@@ -524,6 +539,13 @@ function onNavigate() {
     S.lastUrl = location.href;
     clearTimeout(S._navTimer);
     clearSubTimers();
+    const immediateVid = getVideoId();
+    if (immediateVid !== S.videoId) {
+        stopBackgroundAiPretranscribe(window);
+        clearFallbackCaptions(document, window);
+        clearVideoCache();
+        S.videoId = null;
+    }
     const onShorts = isShortsUrl(location.pathname);
     S._navTimer = setTimeout(() => {
         if (S._tornDown) return;
@@ -841,6 +863,9 @@ function boot() {
     window.addEventListener('yt-navigate-start', () => {
         S.sbVideoId = null;
         S.sbSegments = [];
+        S.videoId = null;
+        clearTimeout(S._navTimer);
+        S._navTimer = null;
         try { window.__supratubeManualAiActive = false; } catch {}
         stopBackgroundAiPretranscribe(window);
         clearFallbackCaptions(document, window);
@@ -850,6 +875,7 @@ function boot() {
     }, passiveOpts);
     window.addEventListener('yt-navigate-finish', () => onNavigate(), passiveOpts);
     window.addEventListener('yt-page-data-updated', () => onNavigate(), passiveOpts);
+    window.addEventListener('popstate', () => onNavigate(), passiveOpts);
     document.addEventListener('visibilitychange', () => {
         if (!S._tornDown && !document.hidden) {
             syncIaButton();
