@@ -1,6 +1,6 @@
 import { CFG } from './config.js';
 import { getVideoId, selectActivePlayer, readBridgeSettings, subscribeSettings, gmRequest } from './utils.js';
-import { installLayer0AdPrune, injectAdStyles, trySkipAd, dismissEnforcement, clearAntiAdblockFallback } from './adblock.js';
+import { installLayer0AdPrune, injectAdStyles, trySkipAd, dismissEnforcement, clearAntiAdblockFallback, getAntiAdblockRotator } from './adblock.js';
 import { fetchSponsorSegments, renderGreenProgressBar, tickSponsorBlock } from './sponsorblock.js';
 import { apply1080pQuality } from './quality.js';
 import { resolveUserNativeLang, parseGeoCookie } from './geo-lang.js';
@@ -609,6 +609,10 @@ function boot() {
         const prevTranslate = S.settings?.aiTranslate !== false;
         const prevTranslateLang = S.settings?.aiTranslateLang || 'auto';
         S.settings = nextSettings;
+        try {
+            localStorage.setItem('supratube_anti_adblock_enabled', nextSettings?.antiAdblock === false ? '0' : '1');
+            localStorage.setItem('supratube_ad_skip_enabled', nextSettings?.adSkip === false ? '0' : '1');
+        } catch {}
         syncThreeDotsMenu();
         const activeVid = getVideoId() || S.videoId;
         let restartedAi = false;
@@ -676,6 +680,9 @@ function boot() {
         }
         if (nextSettings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: activeVid });
+        } else {
+            getAntiAdblockRotator(window).disable?.();
+            clearAntiAdblockFallback(document);
         }
         refreshProgressBar();
         if (S.videoId) {

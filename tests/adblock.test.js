@@ -277,7 +277,7 @@ test('dismissEnforcement recovers hard-blocked player via throttled loadVideoByI
     assert.equal(loads.length, 1);
 });
 
-test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corrupting playlists or comments', () => {
+test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corrupting playlists, telemetry, YAHI, or comments', () => {
     const nextReq = {
         params: 'outerNextParam',
         context: { client: { clientName: 'WEB', configInfo: { appInstallData: 'secret' } } },
@@ -287,11 +287,14 @@ test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corru
             playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs&list=PL123' } }
         }
     };
-    assert.equal(transformPlayerPayload(nextReq, 'eafg', { inPlaylist: true }), true);
+    assert.equal(transformPlayerPayload(nextReq, 'param_first', { inPlaylist: true }), true);
     assert.equal(nextReq.params, 'outerNextParam');
     assert.equal(nextReq.playerRequest.params, 'eAFgAQ');
     assert.equal('appInstallData' in nextReq.context.client.configInfo, false);
     assert.equal(nextReq.playerRequest.playbackContext.contentPlaybackContext.referer.endsWith('#reloadxhr'), true);
+
+    assert.equal(transformPlayerPayload(nextReq, 'eafg', { inPlaylist: true }), true);
+    assert.equal(nextReq.playerRequest.params, 'eAFgAQ');
 
     assert.equal(transformPlayerPayload(nextReq, 'oaeb', { inPlaylist: true }), true);
     assert.equal(nextReq.playerRequest.params, 'oAEBogYBLg');
@@ -305,6 +308,8 @@ test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corru
         context: { client: { clientName: 'WEB' } },
         playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } }
     };
+    assert.equal(transformPlayerPayload(watchReq, 'client_screen', { inPlaylist: false }), true);
+    assert.equal(watchReq.context.client.clientScreen, 'CHANNEL');
     assert.equal(transformPlayerPayload(watchReq, 'channel', { inPlaylist: false }), true);
     assert.equal(watchReq.context.client.clientScreen, 'CHANNEL');
     assert.equal(transformPlayerPayload(watchReq, 'pyv', { inPlaylist: false }), true);
@@ -316,9 +321,24 @@ test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corru
         watchReq.playbackContext.contentPlaybackContext.referer.split('#reloadxhr').length - 1,
         1
     );
+    assert.equal(transformPlayerPayload(watchReq, 'none'), false);
+
+    const telemetryReq = {
+        context: { client: { clientName: 'WEB' } },
+        playbackContext: { vis: 0 }
+    };
+    assert.equal(transformPlayerPayload(telemetryReq, 'param_first'), false);
+
+    const yahiReq = {
+        params: 'YAHIAQM',
+        context: { client: { clientName: 'WEB' } },
+        playbackContext: { contentPlaybackContext: {} }
+    };
+    assert.equal(transformPlayerPayload(yahiReq, 'param_first'), false);
+    assert.equal(yahiReq.params, 'YAHIAQM');
 
     const commentReq = { createCommentParams: 'abc', context: { client: { clientName: 'WEB' } }, playbackContext: {} };
-    assert.equal(transformPlayerPayload(commentReq, 'eafg'), false);
+    assert.equal(transformPlayerPayload(commentReq, 'param_first'), false);
 });
 
 test('isRecoverablePlayabilityBlock targets 3037019/UNPLAYABLE while preserving real unavailable/captcha screens', () => {
@@ -374,7 +394,7 @@ test('installLayer0AdPrune shields google_ad_status, shortens 17s delay, skips t
     assert.equal('bkaEnforcementMessageViewModel' in parsed.auxiliaryUi.messageRenderers, false);
 });
 
-test('dismissEnforcement rotates out of 3037019 error screen and mounts removable youtube-nocookie embed fallback after exhausting profiles', () => {
+test('dismissEnforcement rotates out of 3037019 error screen natively without mounting any iframe, caps at one final reload, and clears legacy fallback', () => {
     const loads = [];
     const mounted = new Map();
     const mk = tag => ({
@@ -394,6 +414,10 @@ test('dismissEnforcement rotates out of 3037019 error screen and mounts removabl
         },
         remove() { if (this.id) mounted.delete(this.id); }
     });
+    const legacyFb = mk('div');
+    legacyFb.id = 'supratube-embed-fallback';
+    mounted.set('supratube-embed-fallback', legacyFb);
+
     const errScreen = {
         tagName: 'YT-PLAYABILITY-ERROR-SUPPORTED-RENDERERS',
         style: {},
@@ -418,24 +442,141 @@ test('dismissEnforcement rotates out of 3037019 error screen and mounts removabl
         querySelector: sel => (sel.includes('#error-screen') ? errScreen : null),
         querySelectorAll: () => []
     };
-    const win = { setTimeout: () => 0 };
+    const win = {
+        setTimeout: () => 0,
+        ytcfg: { data_: { EXPERIMENT_FLAGS: { web_streaming_watch: true } } }
+    };
 
     const rot = getAntiAdblockRotator(win);
+    assert.equal(rot.state, 'param_first');
     assert.equal(dismissEnforcement(doc, win, { player, video }), true);
-    assert.equal(rot.state, 'eafg');
+    assert.equal(mounted.get('supratube-embed-fallback'), undefined);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
+    assert.equal(rot.state, 'param_first');
     assert.equal(errScreen.style.display, 'none');
     assert.deepEqual(loads, [{ vid: 'UZKQAIE1-Zs', sec: 23 }]);
 
-    // Simulate all 6 native states exhausted -> mounts youtube-nocookie embed fallback
+    // After cooldown, advances to oaeb and reloads once:
+    rot.lastReloadAt = Date.now() - 5000;
+    rot.lastAdvanceAt = Date.now() - 5000;
+    assert.equal(dismissEnforcement(doc, win, { player, video }), true);
+    assert.equal(rot.state, 'oaeb');
+    assert.equal(loads.length, 2);
+
+    // Exhaust all native states -> lands on 'none', does NOT mount iframe, reloads at most ONCE more:
     rot.state = 'ad_type';
     rot.lastReloadAt = Date.now() - 5000;
     rot.lastAdvanceAt = Date.now() - 5000;
     assert.equal(dismissEnforcement(doc, win, { player, video }), true);
-    assert.equal(rot.state, 'embed_fallback');
-    const fb = mounted.get('supratube-embed-fallback');
-    assert.ok(fb);
-    assert.match(fb.children[0]?.src || '', /^https:\/\/www\.youtube-nocookie\.com\/embed\/UZKQAIE1-Zs\?autoplay=1&start=23/);
+    assert.equal(rot.state, 'none');
+    assert.equal(mounted.get('supratube-embed-fallback'), undefined);
+    assert.equal(loads.length, 3);
 
+    // Subsequent ticks in 'none' do NOT reload again (no infinite spam):
+    rot.lastReloadAt = Date.now() - 5000;
+    assert.equal(dismissEnforcement(doc, win, { player, video }), false);
+    assert.equal(loads.length, 3);
+
+    // Legacy clearAntiAdblockFallback helper still cleans any lingering element:
+    mounted.set('supratube-embed-fallback', legacyFb);
     clearAntiAdblockFallback(doc);
     assert.equal(mounted.get('supratube-embed-fallback'), undefined);
+});
+
+test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send (string & array), and JSON.parse fixes', () => {
+    const seenEncoded = [];
+    const seenReqBodies = [];
+    const seenXhrBodies = [];
+    class FakeTE {
+        encode(str) {
+            seenEncoded.push(str);
+            return new Uint8Array();
+        }
+    }
+    class FakeRequest {
+        constructor(url, init) {
+            this.url = url;
+            this.body = init?.body;
+            seenReqBodies.push(init?.body || '');
+        }
+    }
+    class FakeXHR {
+        open() {}
+        send(body) {
+            seenXhrBodies.push(body);
+        }
+        addEventListener() {}
+    }
+    const fakeWin = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs', search: '?v=UZKQAIE1-Zs' },
+        document: { documentElement: { dataset: { supratubeSettings: JSON.stringify({ adSkip: false, antiAdblock: true }) } } },
+        TextEncoder: FakeTE,
+        Request: FakeRequest,
+        XMLHttpRequest: FakeXHR,
+        JSON: { parse: JSON.parse, stringify: JSON.stringify },
+        Promise,
+        ytcfg: { data_: { EXPERIMENT_FLAGS: { web_streaming_watch: true } } },
+        setTimeout: () => 1
+    };
+
+    const samplePayload = () => JSON.stringify({
+        context: { client: { clientName: 'WEB' } },
+        playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } }
+    });
+
+    // Re-run via a fresh module import query string to bypass process-wide _layer0Installed flag:
+    return import('../modules/adblock.js?ch4=1').then(({ installLayer0AdPrune: installFresh, getAntiAdblockRotator: getRot }) => {
+        installFresh(fakeWin);
+        assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
+
+        // 1. TextEncoder.prototype.encode
+        new fakeWin.TextEncoder().encode(samplePayload());
+        const teParsed = JSON.parse(seenEncoded[0]);
+        assert.equal(teParsed.params, 'eAFgAQ');
+        assert.equal(teParsed.playbackContext.params, 'eAFgAQ');
+
+        // 2. Request constructor
+        new fakeWin.Request('https://www.youtube.com/youtubei/v1/player', { method: 'POST', body: samplePayload() });
+        const reqParsed = JSON.parse(seenReqBodies[0]);
+        assert.equal(reqParsed.params, 'eAFgAQ');
+
+        // 3. JSON.stringify
+        const obj = {
+            context: { client: { clientName: 'WEB' } },
+            playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } }
+        };
+        const outObj = JSON.parse(fakeWin.JSON.stringify(obj));
+        assert.equal(outObj.params, 'eAFgAQ');
+
+        // 4. XHR.send (string and array)
+        const x1 = new fakeWin.XMLHttpRequest();
+        x1.open('POST', 'https://www.youtube.com/youtubei/v1/player');
+        x1.send(samplePayload());
+        assert.equal(JSON.parse(seenXhrBodies[0]).params, 'eAFgAQ');
+
+        const x2 = new fakeWin.XMLHttpRequest();
+        x2.open('POST', 'https://www.youtube.com/youtubei/v1/player');
+        x2.send([samplePayload()]);
+        assert.equal(JSON.parse(seenXhrBodies[1][0]).params, 'eAFgAQ');
+
+        // 5. JSON.parse param_first muteOnStart/youThereRenderer cleanup
+        const parsed1 = fakeWin.JSON.parse(JSON.stringify({
+            responseContext: {},
+            playabilityStatus: { status: 'OK' },
+            playerConfig: { audioConfig: { muteOnStart: true } },
+            messages: [{ youThereRenderer: { items: [] } }]
+        }));
+        assert.equal('muteOnStart' in parsed1.playerConfig.audioConfig, false);
+        assert.equal('youThereRenderer' in parsed1.messages[0], false);
+
+        // 6. JSON.parse ad_type granularVariableSpeedConfig unlock
+        getRot(fakeWin).state = 'ad_type';
+        const parsed2 = fakeWin.JSON.parse(JSON.stringify({
+            responseContext: {},
+            playabilityStatus: { status: 'OK' },
+            playerConfig: { granularVariableSpeedConfig: { minimumPlaybackRate: 100, maximumPlaybackRate: 100 } }
+        }));
+        assert.equal(parsed2.playerConfig.granularVariableSpeedConfig.minimumPlaybackRate, 25);
+        assert.equal(parsed2.playerConfig.granularVariableSpeedConfig.maximumPlaybackRate, 200);
+    });
 });

@@ -48,6 +48,10 @@
             document.documentElement.dataset.supratubeWhisperBridge = '1';
             document.documentElement.dataset.supratubeSettings = JSON.stringify(merged);
         }
+        try {
+            localStorage.setItem('supratube_anti_adblock_enabled', merged.antiAdblock === false ? '0' : '1');
+            localStorage.setItem('supratube_ad_skip_enabled', merged.adSkip === false ? '0' : '1');
+        } catch {}
         if (dispatchEvent) {
             window.dispatchEvent(new CustomEvent('supratube-settings-updated', { detail: merged }));
         }
