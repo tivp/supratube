@@ -24,7 +24,7 @@ import {
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
-import { createShortsBoostController, createWatchBoostController } from './shorts-boost.js';
+import { createShortsBoostController, createWatchBoostController, createPlatformLiteController } from './shorts-boost.js';
 
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -43,6 +43,11 @@ const resolveShortsFactory = () =>
 const resolveWatchFactory = () =>
     typeof createWatchBoostController === 'function'
         ? createWatchBoostController
+        : null;
+
+const resolvePlatformFactory = () =>
+    typeof createPlatformLiteController === 'function'
+        ? createPlatformLiteController
         : null;
 
 const S = {
@@ -88,6 +93,12 @@ const S = {
     })(),
     _watchCtrl: (() => {
         const fn = resolveWatchFactory();
+        return typeof fn === 'function'
+            ? fn({ doc: document, win: window })
+            : { tick() { return false; }, destroy() {} };
+    })(),
+    _platformCtrl: (() => {
+        const fn = resolvePlatformFactory();
         return typeof fn === 'function'
             ? fn({ doc: document, win: window })
             : { tick() { return false; }, destroy() {} };
@@ -271,7 +282,7 @@ async function runSubtitlesForCurrentVideo() {
         });
         const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
-        if (!isShortsUrl(location.pathname) && (S.settings.transcriptDownload !== false || S.settings.autoSubtitles)) {
+        if (!isShortsUrl(location.pathname) && S.settings.platformLite === false && (S.settings.transcriptDownload !== false || S.settings.autoSubtitles)) {
             prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
             if (isTabVisible()) {
                 startBackgroundAiPretranscribe({
@@ -470,7 +481,7 @@ function setupObservers() {
                             return;
                         }
                         if (
-                            (!isShortsUrl(location.pathname) || node.tagName === 'YTD-POPUP-CONTAINER') &&
+                            (node.tagName === 'YTD-POPUP-CONTAINER' || node.tagName === 'YTD-WATCH-FLEXY') &&
                             node.querySelector?.('ytd-enforcement-message-view-model, tp-yt-paper-dialog, yt-dialog-view-model, .ytp-error')
                         ) {
                             scheduleEnforceKill();
@@ -530,7 +541,7 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
-            if (!onShorts && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
+            if (!onShorts && S.settings.platformLite === false && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
                 prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
             }
             (onShorts ? [400, 1400] : [500, 1500, 3000]).forEach(delay => {
@@ -549,6 +560,7 @@ function onNavigate() {
         }
         setupObservers();
         runAdPass();
+        S._platformCtrl.tick({ enabled: S.settings.platformLite !== false });
         S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname, force: true });
         S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname, force: true });
         if (S.settings.antiAdblock !== false) {
@@ -589,6 +601,7 @@ function teardown() {
     try { S._abortCtrl?.abort?.(); } catch {}
     try { S._aiCtrl?.destroy?.(); } catch {}
     try { S._tdCtrl?.destroy?.(); } catch {}
+    try { S._platformCtrl?.destroy?.(); } catch {}
     try { S._shortsCtrl?.destroy?.(); } catch {}
     try { S._watchCtrl?.destroy?.(); } catch {}
     clearFallbackCaptions(document, window);
@@ -671,7 +684,9 @@ function boot() {
             localStorage.setItem('supratube_ad_skip_enabled', nextSettings?.adSkip === false ? '0' : '1');
             localStorage.setItem('supratube_shorts_boost_enabled', nextSettings?.shortsBoost === false ? '0' : '1');
             localStorage.setItem('supratube_watch_boost_enabled', nextSettings?.watchBoost === false ? '0' : '1');
+            localStorage.setItem('supratube_platform_lite_enabled', nextSettings?.platformLite === false ? '0' : '1');
         } catch {}
+        S._platformCtrl.tick({ enabled: nextSettings?.platformLite !== false });
         S._shortsCtrl.tick({ enabled: nextSettings?.shortsBoost !== false, pathname: location.pathname, force: true });
         S._watchCtrl.tick({ enabled: nextSettings?.watchBoost !== false, pathname: location.pathname, force: true });
         syncThreeDotsMenu();
@@ -709,7 +724,7 @@ function boot() {
                     win: window,
                     requestFn: gmRequest
                 });
-                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid) && !isShortsUrl(location.pathname)) {
+                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid) && !isShortsUrl(location.pathname) && nextSettings?.platformLite === false) {
                     stopBackgroundAiPretranscribe(window);
                     const activeP = getPlayer();
                     if (activeP && isTabVisible()) {
@@ -783,6 +798,7 @@ function boot() {
         if (onShortsTick) S._shortsSlowTick = (S._shortsSlowTick || 0) + 1;
         const runSlowTick = !onShortsTick || (S._shortsSlowTick % 3 === 0);
         if (S.settings.adSkip) runAdPass();
+        S._platformCtrl.tick({ enabled: S.settings.platformLite !== false });
         S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname });
         S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname });
         if (runSlowTick && S.settings.antiAdblock !== false) {

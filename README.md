@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.45-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.46-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -32,6 +32,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 | 11 | Anti-adblock de YouTube | Cierra avisos de bloqueo de anuncios, limpia respuestas y reanuda el video automáticamente. |
 | 12 | Modo ligero en Shorts | Acelera Shorts al quitar AV1 lento, animaciones y capturas de audio de fondo, y libera videos fuera de vista. |
 | 13 | Modo ligero en videos | Reduce el lag en videos normales al quitar efectos pesados, liberar bloqueos y contener listas largas. |
+| 14 | Aligerar plataforma | Aligera todo YouTube al bloquear vistas previas al pasar el mouse, sombras, AV1 y tareas pesadas en segundo plano. |
 
 ---
 
@@ -58,7 +59,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 | Captura de audio y botón de subtítulos IA | [VIE-Translate-by-me](https://github.com/chu0n6-iot/VIE-Translate-by-me-), [image-copy](https://github.com/rafa-coelho/image-copy), [murmur](https://github.com/wankdanker/murmur), [saybeam](https://github.com/byjoellobo/saybeam) y [Amazon IVS WebGPU Captions Demo](https://github.com/aws-samples/amazon-ivs-webgpu-captions-demo) | chu0n6-iot, rafa-coelho, wankdanker, byjoellobo y aws-samples | GitHub |
 | Miniaturas en máxima resolución | [YouTube All-in-One](https://greasyfork.org/scripts/605659-youtube-all-in-one-ad-skip-sponsorblock-4k-hd-cpu-tamer-downloader-toolkit) (`#605659`) y [YouTube Playback Plox](https://greasyfork.org/scripts/553387-youtube-playback-plox) (`#553387`) | Comunidad Greasy Fork | Greasy Fork |
 | Eliminación de avisos anti-adblock | [AdGuard Filters](https://github.com/AdguardTeam/AdguardFilters), [AdGuard YT Shield](https://greasyfork.org/scripts/604296) (`#604296`), [YouTube Premium Lite²](https://greasyfork.org/scripts/541424-youtube-premium-lite-beta) (`#541424`), [youtube-adb](https://greasyfork.org/scripts/459541-youtube-adb) (`#459541`), [vBlockTube](https://greasyfork.org/scripts/557720-vblocktube) (`#557720`) y [uBlock Origin uAssets](https://github.com/uBlockOrigin/uAssets) | Comunidad Greasy Fork, AdGuard y uBO | Greasy Fork / GitHub |
-| Rendimiento y fluidez en Shorts y videos | [YouTube CPU Tamer by AnimationFrame](https://greasyfork.org/scripts/431573) (`#431573`), [Unhold YouTube Resource Locks](https://greasyfork.org/scripts/457205) (`#457205`), [YouTube Super Fast Chat](https://greasyfork.org/scripts/469878) (`#469878`), [Open YouTube Optimizer](https://greasyfork.org/scripts/562908) (`#562908`), [YT - Advanced Web Tweaks](https://greasyfork.org/scripts/549335) (`#549335`), [YouTube LCP Speed Booster](https://greasyfork.org/scripts/575637) (`#575637`), [YouTube Mobile Lite](https://greasyfork.org/scripts/600230) (`#600230`), [YouTube Plus](https://greasyfork.org/scripts/608800) (`#608800`), [YouTube Ad Remover](https://greasyfork.org/scripts/408680) (`#408680`) y [YouTube All-in-One](https://greasyfork.org/scripts/605659) (`#605659`) | CY Fung y Comunidad Greasy Fork | Greasy Fork |
+| Rendimiento y fluidez en Shorts y videos | [YouTube CPU Tamer by AnimationFrame](https://greasyfork.org/scripts/431573) (`#431573`), [YouTube JS Engine Tamer](https://greasyfork.org/scripts/473972) (`#473972`), [Unhold YouTube Resource Locks](https://greasyfork.org/scripts/457205) (`#457205`), [YouTube Super Fast Chat](https://greasyfork.org/scripts/469878) (`#469878`), [Block Autoplay Preview Thumbnail](https://greasyfork.org/scripts/555488) (`#555488`), [Open YouTube Optimizer](https://greasyfork.org/scripts/562908) (`#562908`), [YT - Advanced Web Tweaks](https://greasyfork.org/scripts/549335) (`#549335`), [YouTube LCP Speed Booster](https://greasyfork.org/scripts/575637) (`#575637`), [YouTube Mobile Lite](https://greasyfork.org/scripts/600230) (`#600230`), [YouTube Plus](https://greasyfork.org/scripts/608800) (`#608800`), [YouTube Ad Remover](https://greasyfork.org/scripts/408680) (`#408680`) y [YouTube All-in-One](https://greasyfork.org/scripts/605659) (`#605659`) | CY Fung y Comunidad Greasy Fork | Greasy Fork |
 
 ### Motores locales y servicios públicos
 

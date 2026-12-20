@@ -11,7 +11,9 @@ export const SHORTS_PERF_FLAGS = Object.freeze({
     web_cinematic_theater_mode: false,
     web_cinematic_fullscreen: false,
     web_cinematic_masthead: false,
-    enable_cinematic_blur_desktop_loading: false
+    enable_cinematic_blur_desktop_loading: false,
+    kevlar_refresh_on_theme_change: false,
+    web_enable_ab_rsp_cl: false
 });
 
 const LEAK_RESET_TAGS = new Set([
@@ -88,21 +90,27 @@ const AV1_CODEC_RE = /\bav01\b|av01\./i;
 
 export function installShortsFastCodec({
     win = typeof window !== 'undefined' ? window : null,
-    isEnabled
+    isEnabled,
+    isPlatformEnabled
 } = {}) {
     if (!win) return false;
     if (typeof isEnabled === 'function') {
         win.__supratubeShortsBoostEnabled = isEnabled;
     } else if (typeof win.__supratubeShortsBoostEnabled !== 'function') {
-        win.__supratubeShortsBoostEnabled = () => true;
+        win.__supratubeShortsBoostEnabled = () => false;
+    }
+    if (typeof isPlatformEnabled === 'function') {
+        win.__supratubePlatformLiteEnabled = isPlatformEnabled;
+    } else if (typeof win.__supratubePlatformLiteEnabled !== 'function') {
+        win.__supratubePlatformLiteEnabled = () => false;
     }
     if (win.__supratubeShortsCodecFast) return false;
 
     const shouldDropAv1 = type => {
         try {
-            if (!String(win.location?.pathname || '').startsWith('/shorts/')) return false;
-            if (!win.__supratubeShortsBoostEnabled?.()) return false;
-            return AV1_CODEC_RE.test(String(type || ''));
+            if (!AV1_CODEC_RE.test(String(type || ''))) return false;
+            if (win.__supratubePlatformLiteEnabled?.()) return true;
+            return String(win.location?.pathname || '').startsWith('/shorts/') && Boolean(win.__supratubeShortsBoostEnabled?.());
         } catch {
             return false;
         }
@@ -686,6 +694,141 @@ export function createWatchBoostController({
                 lastReclaimAt = now;
                 reclaimWatchMedia(doc);
             }
+            return true;
+        },
+        destroy() {
+            enabledFlag = false;
+            disableUi();
+        }
+    };
+}
+
+// --- Modo ligero para toda la plataforma YouTube ---
+const PLATFORM_LITE_CSS_ID = 'supratube-platform-lite-css';
+const PLATFORM_LITE_CSS = `
+    html[data-supratube-platform-lite="1"] ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] .ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] ytd-thumbnail-overlay-loading-preview-renderer,
+    html[data-supratube-platform-lite="1"] ytd-video-preview:not(#player-container ytd-video-preview),
+    html[data-supratube-platform-lite="1"] #video-preview-container:not(#player-container #video-preview-container),
+    html[data-supratube-platform-lite="1"] ytd-channel-video-player-renderer,
+    html[data-supratube-platform-lite="1"] #c4-player {
+        display: none !important;
+        pointer-events: none !important;
+    }
+    html[data-supratube-platform-lite="1"] ytd-app #masthead-container *,
+    html[data-supratube-platform-lite="1"] ytd-browse *,
+    html[data-supratube-platform-lite="1"] ytd-search *,
+    html[data-supratube-platform-lite="1"] ytd-watch-flexy #below *,
+    html[data-supratube-platform-lite="1"] ytd-watch-flexy #secondary * {
+        box-shadow: none !important;
+        text-shadow: none !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        animation: none !important;
+        transition: none !important;
+    }
+    html[data-supratube-platform-lite="1"] tp-yt-paper-ripple,
+    html[data-supratube-platform-lite="1"] .yt-spec-touch-feedback-shape,
+    html[data-supratube-platform-lite="1"] lottie-player,
+    html[data-supratube-platform-lite="1"] .smartimation__border {
+        display: none !important;
+        animation: none !important;
+    }
+    html[data-supratube-platform-lite="1"] ytd-rich-grid-row,
+    html[data-supratube-platform-lite="1"] ytd-rich-section-renderer,
+    html[data-supratube-platform-lite="1"] ytd-shelf-renderer,
+    html[data-supratube-platform-lite="1"] ytd-item-section-renderer,
+    html[data-supratube-platform-lite="1"] ytd-video-renderer,
+    html[data-supratube-platform-lite="1"] ytd-channel-renderer,
+    html[data-supratube-platform-lite="1"] ytd-grid-video-renderer {
+        content-visibility: auto !important;
+        contain: layout style !important;
+        contain-intrinsic-size: 1px 260px !important;
+    }
+`;
+
+export function injectPlatformLiteStyles(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc || doc.getElementById?.(PLATFORM_LITE_CSS_ID)) return false;
+    const target = doc.head || doc.documentElement;
+    if (!target || typeof doc.createElement !== 'function') return false;
+    const style = doc.createElement('style');
+    style.id = PLATFORM_LITE_CSS_ID;
+    style.textContent = PLATFORM_LITE_CSS;
+    target.appendChild?.(style);
+    return true;
+}
+
+export function installServiceWorkerNeutralizer(win = typeof window !== 'undefined' ? window : null) {
+    if (!win || win.__supratubeSwNeutralized) return false;
+    const sw = win.navigator?.serviceWorker;
+    if (!sw) return false;
+    const isYtSw = url => String(url || '').endsWith('/sw.js');
+    let patched = false;
+    try {
+        if (typeof sw.register === 'function' && !sw.register.__supratubeSwGuard) {
+            const origReg = sw.register.bind(sw);
+            const wrappedReg = function (url) {
+                if (isYtSw(url)) {
+                    return Promise.reject(new TypeError('ServiceWorker disabled by SupraTube platformLite'));
+                }
+                return origReg.apply(this, arguments);
+            };
+            wrappedReg.__supratubeSwGuard = true;
+            sw.register = wrappedReg;
+            patched = true;
+        }
+    } catch {}
+    try {
+        if (typeof sw.getRegistrations === 'function') {
+            sw.getRegistrations().then(regs => {
+                if (!Array.isArray(regs)) return;
+                for (let i = 0; i < regs.length; i++) {
+                    const reg = regs[i];
+                    const u = reg?.active?.scriptURL || reg?.installing?.scriptURL || reg?.waiting?.scriptURL || '';
+                    if (isYtSw(u)) {
+                        try { reg.unregister?.()?.catch?.(() => {}); } catch {}
+                    }
+                }
+            }).catch(() => {});
+            patched = true;
+        }
+    } catch {}
+    if (patched) win.__supratubeSwNeutralized = true;
+    return patched;
+}
+
+export function createPlatformLiteController({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null
+} = {}) {
+    let enabledFlag = true;
+    const disableUi = () => {
+        try {
+            if (doc?.documentElement?.dataset) {
+                delete doc.documentElement.dataset.supratubePlatformLite;
+            }
+        } catch {}
+    };
+    return {
+        tick({ enabled = true } = {}) {
+            enabledFlag = enabled !== false;
+            if (!enabledFlag) {
+                disableUi();
+                return false;
+            }
+            try {
+                if (doc?.documentElement?.dataset) {
+                    doc.documentElement.dataset.supratubePlatformLite = '1';
+                }
+            } catch {}
+            injectPlatformLiteStyles(doc);
+            applyShortsExperimentFlags(win);
+            installPolymerMemoryFix(win);
+            installResourceLockRelease(win);
+            installServiceWorkerNeutralizer(win);
+            installShortsFastCodec({ win, isPlatformEnabled: () => enabledFlag });
+            installShortsCpuTamer({ win, doc, isWatchEnabled: () => enabledFlag });
             return true;
         },
         destroy() {

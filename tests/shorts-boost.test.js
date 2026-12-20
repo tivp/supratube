@@ -11,7 +11,9 @@ import {
     installResourceLockRelease,
     reclaimWatchMedia,
     createWatchBoostController,
-    installShortsFastCodec
+    installShortsFastCodec,
+    installServiceWorkerNeutralizer,
+    createPlatformLiteController
 } from '../modules/shorts-boost.js';
 
 test('applyShortsExperimentFlags disables ambient, cinematics, and animated action flags on ytcfg and yt.config_', () => {
@@ -451,4 +453,75 @@ test('reclaimOffscreenShorts defaults to maxDistance=1 and evicts src on distant
     assert.equal(reels[3].vid.loadCalls, 1);
     assert.equal(img.decoding, 'async');
     assert.equal(img.loading, 'lazy');
+});
+
+test('installShortsFastCodec drops av01 platform-wide when isPlatformEnabled is true and stops when toggled off', () => {
+    const win = {
+        location: { pathname: '/' },
+        MediaSource: { isTypeSupported: () => true }
+    };
+    let platOn = true;
+    assert.equal(installShortsFastCodec({ win, isPlatformEnabled: () => platOn }), true);
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"'), true);
+    platOn = false;
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+});
+
+test('installServiceWorkerNeutralizer unregisters /sw.js, keeps other SWs, and rejects new /sw.js registrations', async () => {
+    let ytUnreg = 0;
+    let otherUnreg = 0;
+    const win = {
+        navigator: {
+            serviceWorker: {
+                register: async url => ({ url }),
+                getRegistrations: async () => [
+                    { active: { scriptURL: 'https://www.youtube.com/sw.js' }, unregister: async () => { ytUnreg++; } },
+                    { active: { scriptURL: 'https://www.youtube.com/other-worker.js' }, unregister: async () => { otherUnreg++; } }
+                ]
+            }
+        }
+    };
+
+    assert.equal(installServiceWorkerNeutralizer(win), true);
+    assert.equal(installServiceWorkerNeutralizer(win), false); // idempotent
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(ytUnreg, 1);
+    assert.equal(otherUnreg, 0);
+
+    await assert.rejects(() => win.navigator.serviceWorker.register('https://www.youtube.com/sw.js'), TypeError);
+    const kept = await win.navigator.serviceWorker.register('https://www.youtube.com/other-worker.js');
+    assert.equal(kept.url, 'https://www.youtube.com/other-worker.js');
+});
+
+test('createPlatformLiteController sets dataset, injects platform-lite CSS, neutralizes /sw.js, drops av01, and cleans up', () => {
+    const styles = new Map();
+    const doc = {
+        documentElement: { dataset: {}, appendChild(el) { styles.set(el.id, el); } },
+        head: { appendChild(el) { styles.set(el.id, el); } },
+        getElementById: id => styles.get(id) || null,
+        createElement: () => ({ id: '', textContent: '' })
+    };
+    const win = {
+        location: { pathname: '/' },
+        ytcfg: { data_: { EXPERIMENT_FLAGS: { kevlar_refresh_on_theme_change: true } } },
+        MediaSource: { isTypeSupported: () => true },
+        navigator: { serviceWorker: { register: async () => ({}), getRegistrations: async () => [] } },
+        setTimeout: () => 1,
+        setInterval: () => 1
+    };
+
+    const ctrl = createPlatformLiteController({ doc, win });
+    assert.equal(ctrl.tick({ enabled: true }), true);
+    assert.equal(doc.documentElement.dataset.supratubePlatformLite, '1');
+    assert.ok(styles.has('supratube-platform-lite-css'));
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_refresh_on_theme_change, false);
+    assert.equal(win.__supratubeSwNeutralized, true);
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
+
+    assert.equal(ctrl.tick({ enabled: false }), false);
+    assert.equal(doc.documentElement.dataset.supratubePlatformLite, undefined);
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+    ctrl.destroy();
 });

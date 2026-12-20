@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.45',
+    version: '1.0.46',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -36,7 +36,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     transcriptDownload: true,
     thumbnailDownload: true,
     shortsBoost: true,
-    watchBoost: true
+    watchBoost: true,
+    platformLite: true
 });
 
 /*
@@ -48,8 +49,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Acelera Shorts al quitar AV1 lento y animaciones de desplazamiento',
-    'Reduce el uso de memoria y pausa capturas innecesarias en Shorts'
+    'Aligera todo YouTube quitando vistas previas, sombras y AV1',
+    'Elimina sobrecarga interna y pausa IA de fondo hasta usarla'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

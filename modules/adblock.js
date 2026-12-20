@@ -568,21 +568,20 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
         }
     } catch {}
 
-    // TextEncoder.prototype.encode outbound hook
+    // TextEncoder.prototype.encode outbound hook (direct fast wrapper)
     try {
         const teProto = win.TextEncoder?.prototype;
-        if (teProto && typeof teProto.encode === 'function' && !teProto.encode.__supratubeTextEncoderTrapped && typeof Proxy === 'function') {
-            const wrappedEncode = new Proxy(teProto.encode, {
-                apply(target, thisArg, args) {
+        if (teProto && typeof teProto.encode === 'function' && !teProto.encode.__supratubeTextEncoderTrapped) {
+            const origEncode = teProto.encode;
+            const wrappedEncode = function (input) {
+                if (typeof input === 'string' && input.length >= 40) {
                     try {
-                        if (typeof args[0] === 'string') {
-                            const nb = rewriteOutboundBody(args[0]);
-                            if (nb) args[0] = nb;
-                        }
+                        const nb = rewriteOutboundBody(input);
+                        if (nb) return origEncode.call(this, nb);
                     } catch {}
-                    return Reflect.apply(target, thisArg, args);
                 }
-            });
+                return origEncode.apply(this, arguments);
+            };
             wrappedEncode.__supratubeTextEncoderTrapped = true;
             teProto.encode = wrappedEncode;
         }
@@ -687,19 +686,29 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
     } catch {}
 
     try {
-        if (win.Promise?.prototype?.then && !win.Promise.prototype.then.__supratubeAbnTrap && !win.__supratubeAbnTrap && typeof Proxy === 'function') {
+        if (win.Promise?.prototype?.then && !win.Promise.prototype.then.__supratubeAbnTrap && !win.__supratubeAbnTrap) {
             win.__supratubeAbnTrap = true;
-            const wrappedThen = new Proxy(win.Promise.prototype.then, {
-                apply(target, thisArg, args) {
-                    try {
-                        const fn = args?.[0];
-                        if (typeof fn === 'function' && Function.prototype.toString.call(fn).includes('onAbnormalityDetected')) {
-                            args[0] = function () {};
-                        }
-                    } catch {}
-                    return Reflect.apply(target, thisArg, args);
+            const origThen = win.Promise.prototype.then;
+            const checkedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
+            const blockedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
+            const noop = function () {};
+            const wrappedThen = function (onFulfilled, onRejected) {
+                if (typeof onFulfilled === 'function') {
+                    if (blockedFns?.has(onFulfilled)) {
+                        return origThen.call(this, noop, onRejected);
+                    }
+                    if (!checkedFns?.has(onFulfilled)) {
+                        checkedFns?.add(onFulfilled);
+                        try {
+                            if (Function.prototype.toString.call(onFulfilled).includes('onAbnormalityDetected')) {
+                                blockedFns?.add(onFulfilled);
+                                return origThen.call(this, noop, onRejected);
+                            }
+                        } catch {}
+                    }
                 }
-            });
+                return origThen.apply(this, arguments);
+            };
             wrappedThen.__supratubeAbnTrap = true;
             win.Promise.prototype.then = wrappedThen;
         }
@@ -710,18 +719,15 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             win.__supratubeTimeoutTrap = true;
             const origSetTimeout = win.setTimeout;
             const wrappedTimeout = function (cb, delay) {
-                try {
-                    if (
-                        delay === 17000 &&
-                        typeof cb === 'function' &&
-                        Function.prototype.toString.call(cb).includes('[native code]') &&
-                        isAntiAdblockActive(win)
-                    ) {
-                        const nextArgs = Array.prototype.slice.call(arguments);
-                        nextArgs[1] = 17;
-                        return origSetTimeout.apply(this, nextArgs);
-                    }
-                } catch {}
+                if (delay === 17000 && typeof cb === 'function') {
+                    try {
+                        if (Function.prototype.toString.call(cb).includes('[native code]') && isAntiAdblockActive(win)) {
+                            const nextArgs = Array.prototype.slice.call(arguments);
+                            nextArgs[1] = 17;
+                            return origSetTimeout.apply(this, nextArgs);
+                        }
+                    } catch {}
+                }
                 return origSetTimeout.apply(this, arguments);
             };
             wrappedTimeout.__supratubeTimeoutTrap = true;
@@ -731,72 +737,21 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
 
     try {
         const nodeProto = win.Node?.prototype;
-        if (nodeProto && typeof nodeProto.appendChild === 'function' && !nodeProto.appendChild.__supratubeIframeGuard && !nodeProto.__supratubeIframeGuard && typeof Proxy === 'function') {
+        if (nodeProto && typeof nodeProto.appendChild === 'function' && !nodeProto.appendChild.__supratubeIframeGuard && !nodeProto.__supratubeIframeGuard) {
             nodeProto.__supratubeIframeGuard = true;
-            const wrappedAppend = new Proxy(nodeProto.appendChild, {
-                apply(target, thisArg, args) {
-                    const out = Reflect.apply(target, thisArg, args);
+            const origAppend = nodeProto.appendChild;
+            const wrappedAppend = function (node) {
+                const out = origAppend.apply(this, arguments);
+                if (out && out.tagName === 'IFRAME' && out.src === 'about:blank' && out.contentWindow) {
                     try {
-                        if (
-                            out &&
-                            String(out.tagName || '').toUpperCase() === 'IFRAME' &&
-                            out.src === 'about:blank' &&
-                            out.contentWindow
-                        ) {
-                            if (typeof win.fetch === 'function') out.contentWindow.fetch = win.fetch;
-                            if (win.Request) out.contentWindow.Request = win.Request;
-                        }
+                        if (typeof win.fetch === 'function') out.contentWindow.fetch = win.fetch;
+                        if (win.Request) out.contentWindow.Request = win.Request;
                     } catch {}
-                    return out;
                 }
-            });
+                return out;
+            };
             wrappedAppend.__supratubeIframeGuard = true;
             nodeProto.appendChild = wrappedAppend;
-        }
-    } catch {}
-
-    // Map.prototype.has & Array.prototype.push stall detector (uBlock quick-fixes)
-    try {
-        const checkPlayerStall = () => {
-            try {
-                if (!isAntiAdblockActive(win) || isRotationExcludedPath(win) || rot.state === 'none') return;
-                const p = win.document?.getElementById?.('movie_player');
-                const st = p?.getPlayerStateObject?.();
-                const stats = p?.getStatsForNerds?.();
-                if (st?.isBuffering && stats?.buffer_health_seconds === '0.00 s' && stats?.resolution === '0x0') {
-                    rot.stallDetected = true;
-                }
-            } catch {}
-        };
-        if (win.Map?.prototype?.has && !win.Map.prototype.has.__supratubeStallTrap && typeof Proxy === 'function') {
-            const wrappedHas = new Proxy(win.Map.prototype.has, {
-                apply(target, thisArg, args) {
-                    if (args?.[0] === 'onSnackbarMessage' && !rot.stallDetected) checkPlayerStall();
-                    return Reflect.apply(target, thisArg, args);
-                }
-            });
-            wrappedHas.__supratubeStallTrap = true;
-            win.Map.prototype.has = wrappedHas;
-        }
-        if (win.Array?.prototype?.push && !win.Array.prototype.push.__supratubeStallTrap && typeof Proxy === 'function') {
-            const wrappedPush = new Proxy(win.Array.prototype.push, {
-                apply(target, thisArg, args) {
-                    const item = args?.[0];
-                    if (
-                        !rot.stallDetected &&
-                        item &&
-                        typeof item === 'object' &&
-                        item.constructor?.name === 'Uint8Array' &&
-                        item.buffer?.byteLength === item.length &&
-                        (item.length === 104 || item.length === 105)
-                    ) {
-                        checkPlayerStall();
-                    }
-                    return Reflect.apply(target, thisArg, args);
-                }
-            });
-            wrappedPush.__supratubeStallTrap = true;
-            win.Array.prototype.push = wrappedPush;
         }
     } catch {}
 

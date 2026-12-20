@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.45',
+    version: '1.0.46',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -46,7 +46,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     transcriptDownload: true,
     thumbnailDownload: true,
     shortsBoost: true,
-    watchBoost: true
+    watchBoost: true,
+    platformLite: true
 });
 
 /*
@@ -58,8 +59,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Acelera Shorts al quitar AV1 lento y animaciones de desplazamiento',
-    'Reduce el uso de memoria y pausa capturas innecesarias en Shorts'
+    'Aligera todo YouTube quitando vistas previas, sombras y AV1',
+    'Elimina sobrecarga interna y pausa IA de fondo hasta usarla'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -994,21 +995,20 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
         }
     } catch {}
 
-    // TextEncoder.prototype.encode outbound hook
+    // TextEncoder.prototype.encode outbound hook (direct fast wrapper)
     try {
         const teProto = win.TextEncoder?.prototype;
-        if (teProto && typeof teProto.encode === 'function' && !teProto.encode.__supratubeTextEncoderTrapped && typeof Proxy === 'function') {
-            const wrappedEncode = new Proxy(teProto.encode, {
-                apply(target, thisArg, args) {
+        if (teProto && typeof teProto.encode === 'function' && !teProto.encode.__supratubeTextEncoderTrapped) {
+            const origEncode = teProto.encode;
+            const wrappedEncode = function (input) {
+                if (typeof input === 'string' && input.length >= 40) {
                     try {
-                        if (typeof args[0] === 'string') {
-                            const nb = rewriteOutboundBody(args[0]);
-                            if (nb) args[0] = nb;
-                        }
+                        const nb = rewriteOutboundBody(input);
+                        if (nb) return origEncode.call(this, nb);
                     } catch {}
-                    return Reflect.apply(target, thisArg, args);
                 }
-            });
+                return origEncode.apply(this, arguments);
+            };
             wrappedEncode.__supratubeTextEncoderTrapped = true;
             teProto.encode = wrappedEncode;
         }
@@ -1113,19 +1113,29 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
     } catch {}
 
     try {
-        if (win.Promise?.prototype?.then && !win.Promise.prototype.then.__supratubeAbnTrap && !win.__supratubeAbnTrap && typeof Proxy === 'function') {
+        if (win.Promise?.prototype?.then && !win.Promise.prototype.then.__supratubeAbnTrap && !win.__supratubeAbnTrap) {
             win.__supratubeAbnTrap = true;
-            const wrappedThen = new Proxy(win.Promise.prototype.then, {
-                apply(target, thisArg, args) {
-                    try {
-                        const fn = args?.[0];
-                        if (typeof fn === 'function' && Function.prototype.toString.call(fn).includes('onAbnormalityDetected')) {
-                            args[0] = function () {};
-                        }
-                    } catch {}
-                    return Reflect.apply(target, thisArg, args);
+            const origThen = win.Promise.prototype.then;
+            const checkedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
+            const blockedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
+            const noop = function () {};
+            const wrappedThen = function (onFulfilled, onRejected) {
+                if (typeof onFulfilled === 'function') {
+                    if (blockedFns?.has(onFulfilled)) {
+                        return origThen.call(this, noop, onRejected);
+                    }
+                    if (!checkedFns?.has(onFulfilled)) {
+                        checkedFns?.add(onFulfilled);
+                        try {
+                            if (Function.prototype.toString.call(onFulfilled).includes('onAbnormalityDetected')) {
+                                blockedFns?.add(onFulfilled);
+                                return origThen.call(this, noop, onRejected);
+                            }
+                        } catch {}
+                    }
                 }
-            });
+                return origThen.apply(this, arguments);
+            };
             wrappedThen.__supratubeAbnTrap = true;
             win.Promise.prototype.then = wrappedThen;
         }
@@ -1136,18 +1146,15 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
             win.__supratubeTimeoutTrap = true;
             const origSetTimeout = win.setTimeout;
             const wrappedTimeout = function (cb, delay) {
-                try {
-                    if (
-                        delay === 17000 &&
-                        typeof cb === 'function' &&
-                        Function.prototype.toString.call(cb).includes('[native code]') &&
-                        isAntiAdblockActive(win)
-                    ) {
-                        const nextArgs = Array.prototype.slice.call(arguments);
-                        nextArgs[1] = 17;
-                        return origSetTimeout.apply(this, nextArgs);
-                    }
-                } catch {}
+                if (delay === 17000 && typeof cb === 'function') {
+                    try {
+                        if (Function.prototype.toString.call(cb).includes('[native code]') && isAntiAdblockActive(win)) {
+                            const nextArgs = Array.prototype.slice.call(arguments);
+                            nextArgs[1] = 17;
+                            return origSetTimeout.apply(this, nextArgs);
+                        }
+                    } catch {}
+                }
                 return origSetTimeout.apply(this, arguments);
             };
             wrappedTimeout.__supratubeTimeoutTrap = true;
@@ -1157,72 +1164,21 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
 
     try {
         const nodeProto = win.Node?.prototype;
-        if (nodeProto && typeof nodeProto.appendChild === 'function' && !nodeProto.appendChild.__supratubeIframeGuard && !nodeProto.__supratubeIframeGuard && typeof Proxy === 'function') {
+        if (nodeProto && typeof nodeProto.appendChild === 'function' && !nodeProto.appendChild.__supratubeIframeGuard && !nodeProto.__supratubeIframeGuard) {
             nodeProto.__supratubeIframeGuard = true;
-            const wrappedAppend = new Proxy(nodeProto.appendChild, {
-                apply(target, thisArg, args) {
-                    const out = Reflect.apply(target, thisArg, args);
+            const origAppend = nodeProto.appendChild;
+            const wrappedAppend = function (node) {
+                const out = origAppend.apply(this, arguments);
+                if (out && out.tagName === 'IFRAME' && out.src === 'about:blank' && out.contentWindow) {
                     try {
-                        if (
-                            out &&
-                            String(out.tagName || '').toUpperCase() === 'IFRAME' &&
-                            out.src === 'about:blank' &&
-                            out.contentWindow
-                        ) {
-                            if (typeof win.fetch === 'function') out.contentWindow.fetch = win.fetch;
-                            if (win.Request) out.contentWindow.Request = win.Request;
-                        }
+                        if (typeof win.fetch === 'function') out.contentWindow.fetch = win.fetch;
+                        if (win.Request) out.contentWindow.Request = win.Request;
                     } catch {}
-                    return out;
                 }
-            });
+                return out;
+            };
             wrappedAppend.__supratubeIframeGuard = true;
             nodeProto.appendChild = wrappedAppend;
-        }
-    } catch {}
-
-    // Map.prototype.has & Array.prototype.push stall detector (uBlock quick-fixes)
-    try {
-        const checkPlayerStall = () => {
-            try {
-                if (!isAntiAdblockActive(win) || isRotationExcludedPath(win) || rot.state === 'none') return;
-                const p = win.document?.getElementById?.('movie_player');
-                const st = p?.getPlayerStateObject?.();
-                const stats = p?.getStatsForNerds?.();
-                if (st?.isBuffering && stats?.buffer_health_seconds === '0.00 s' && stats?.resolution === '0x0') {
-                    rot.stallDetected = true;
-                }
-            } catch {}
-        };
-        if (win.Map?.prototype?.has && !win.Map.prototype.has.__supratubeStallTrap && typeof Proxy === 'function') {
-            const wrappedHas = new Proxy(win.Map.prototype.has, {
-                apply(target, thisArg, args) {
-                    if (args?.[0] === 'onSnackbarMessage' && !rot.stallDetected) checkPlayerStall();
-                    return Reflect.apply(target, thisArg, args);
-                }
-            });
-            wrappedHas.__supratubeStallTrap = true;
-            win.Map.prototype.has = wrappedHas;
-        }
-        if (win.Array?.prototype?.push && !win.Array.prototype.push.__supratubeStallTrap && typeof Proxy === 'function') {
-            const wrappedPush = new Proxy(win.Array.prototype.push, {
-                apply(target, thisArg, args) {
-                    const item = args?.[0];
-                    if (
-                        !rot.stallDetected &&
-                        item &&
-                        typeof item === 'object' &&
-                        item.constructor?.name === 'Uint8Array' &&
-                        item.buffer?.byteLength === item.length &&
-                        (item.length === 104 || item.length === 105)
-                    ) {
-                        checkPlayerStall();
-                    }
-                    return Reflect.apply(target, thisArg, args);
-                }
-            });
-            wrappedPush.__supratubeStallTrap = true;
-            win.Array.prototype.push = wrappedPush;
         }
     } catch {}
 
@@ -12687,7 +12643,9 @@ const SHORTS_PERF_FLAGS = Object.freeze({
     web_cinematic_theater_mode: false,
     web_cinematic_fullscreen: false,
     web_cinematic_masthead: false,
-    enable_cinematic_blur_desktop_loading: false
+    enable_cinematic_blur_desktop_loading: false,
+    kevlar_refresh_on_theme_change: false,
+    web_enable_ab_rsp_cl: false
 });
 
 const LEAK_RESET_TAGS = new Set([
@@ -12764,21 +12722,27 @@ const AV1_CODEC_RE = /\bav01\b|av01\./i;
 
 function installShortsFastCodec({
     win = typeof window !== 'undefined' ? window : null,
-    isEnabled
+    isEnabled,
+    isPlatformEnabled
 } = {}) {
     if (!win) return false;
     if (typeof isEnabled === 'function') {
         win.__supratubeShortsBoostEnabled = isEnabled;
     } else if (typeof win.__supratubeShortsBoostEnabled !== 'function') {
-        win.__supratubeShortsBoostEnabled = () => true;
+        win.__supratubeShortsBoostEnabled = () => false;
+    }
+    if (typeof isPlatformEnabled === 'function') {
+        win.__supratubePlatformLiteEnabled = isPlatformEnabled;
+    } else if (typeof win.__supratubePlatformLiteEnabled !== 'function') {
+        win.__supratubePlatformLiteEnabled = () => false;
     }
     if (win.__supratubeShortsCodecFast) return false;
 
     const shouldDropAv1 = type => {
         try {
-            if (!String(win.location?.pathname || '').startsWith('/shorts/')) return false;
-            if (!win.__supratubeShortsBoostEnabled?.()) return false;
-            return AV1_CODEC_RE.test(String(type || ''));
+            if (!AV1_CODEC_RE.test(String(type || ''))) return false;
+            if (win.__supratubePlatformLiteEnabled?.()) return true;
+            return String(win.location?.pathname || '').startsWith('/shorts/') && Boolean(win.__supratubeShortsBoostEnabled?.());
         } catch {
             return false;
         }
@@ -13371,6 +13335,141 @@ function createWatchBoostController({
     };
 }
 
+// --- Modo ligero para toda la plataforma YouTube ---
+const PLATFORM_LITE_CSS_ID = 'supratube-platform-lite-css';
+const PLATFORM_LITE_CSS = `
+    html[data-supratube-platform-lite="1"] ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] .ytd-moving-thumbnail-renderer,
+    html[data-supratube-platform-lite="1"] ytd-thumbnail-overlay-loading-preview-renderer,
+    html[data-supratube-platform-lite="1"] ytd-video-preview:not(#player-container ytd-video-preview),
+    html[data-supratube-platform-lite="1"] #video-preview-container:not(#player-container #video-preview-container),
+    html[data-supratube-platform-lite="1"] ytd-channel-video-player-renderer,
+    html[data-supratube-platform-lite="1"] #c4-player {
+        display: none !important;
+        pointer-events: none !important;
+    }
+    html[data-supratube-platform-lite="1"] ytd-app #masthead-container *,
+    html[data-supratube-platform-lite="1"] ytd-browse *,
+    html[data-supratube-platform-lite="1"] ytd-search *,
+    html[data-supratube-platform-lite="1"] ytd-watch-flexy #below *,
+    html[data-supratube-platform-lite="1"] ytd-watch-flexy #secondary * {
+        box-shadow: none !important;
+        text-shadow: none !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        animation: none !important;
+        transition: none !important;
+    }
+    html[data-supratube-platform-lite="1"] tp-yt-paper-ripple,
+    html[data-supratube-platform-lite="1"] .yt-spec-touch-feedback-shape,
+    html[data-supratube-platform-lite="1"] lottie-player,
+    html[data-supratube-platform-lite="1"] .smartimation__border {
+        display: none !important;
+        animation: none !important;
+    }
+    html[data-supratube-platform-lite="1"] ytd-rich-grid-row,
+    html[data-supratube-platform-lite="1"] ytd-rich-section-renderer,
+    html[data-supratube-platform-lite="1"] ytd-shelf-renderer,
+    html[data-supratube-platform-lite="1"] ytd-item-section-renderer,
+    html[data-supratube-platform-lite="1"] ytd-video-renderer,
+    html[data-supratube-platform-lite="1"] ytd-channel-renderer,
+    html[data-supratube-platform-lite="1"] ytd-grid-video-renderer {
+        content-visibility: auto !important;
+        contain: layout style !important;
+        contain-intrinsic-size: 1px 260px !important;
+    }
+`;
+
+function injectPlatformLiteStyles(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc || doc.getElementById?.(PLATFORM_LITE_CSS_ID)) return false;
+    const target = doc.head || doc.documentElement;
+    if (!target || typeof doc.createElement !== 'function') return false;
+    const style = doc.createElement('style');
+    style.id = PLATFORM_LITE_CSS_ID;
+    style.textContent = PLATFORM_LITE_CSS;
+    target.appendChild?.(style);
+    return true;
+}
+
+function installServiceWorkerNeutralizer(win = typeof window !== 'undefined' ? window : null) {
+    if (!win || win.__supratubeSwNeutralized) return false;
+    const sw = win.navigator?.serviceWorker;
+    if (!sw) return false;
+    const isYtSw = url => String(url || '').endsWith('/sw.js');
+    let patched = false;
+    try {
+        if (typeof sw.register === 'function' && !sw.register.__supratubeSwGuard) {
+            const origReg = sw.register.bind(sw);
+            const wrappedReg = function (url) {
+                if (isYtSw(url)) {
+                    return Promise.reject(new TypeError('ServiceWorker disabled by SupraTube platformLite'));
+                }
+                return origReg.apply(this, arguments);
+            };
+            wrappedReg.__supratubeSwGuard = true;
+            sw.register = wrappedReg;
+            patched = true;
+        }
+    } catch {}
+    try {
+        if (typeof sw.getRegistrations === 'function') {
+            sw.getRegistrations().then(regs => {
+                if (!Array.isArray(regs)) return;
+                for (let i = 0; i < regs.length; i++) {
+                    const reg = regs[i];
+                    const u = reg?.active?.scriptURL || reg?.installing?.scriptURL || reg?.waiting?.scriptURL || '';
+                    if (isYtSw(u)) {
+                        try { reg.unregister?.()?.catch?.(() => {}); } catch {}
+                    }
+                }
+            }).catch(() => {});
+            patched = true;
+        }
+    } catch {}
+    if (patched) win.__supratubeSwNeutralized = true;
+    return patched;
+}
+
+function createPlatformLiteController({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null
+} = {}) {
+    let enabledFlag = true;
+    const disableUi = () => {
+        try {
+            if (doc?.documentElement?.dataset) {
+                delete doc.documentElement.dataset.supratubePlatformLite;
+            }
+        } catch {}
+    };
+    return {
+        tick({ enabled = true } = {}) {
+            enabledFlag = enabled !== false;
+            if (!enabledFlag) {
+                disableUi();
+                return false;
+            }
+            try {
+                if (doc?.documentElement?.dataset) {
+                    doc.documentElement.dataset.supratubePlatformLite = '1';
+                }
+            } catch {}
+            injectPlatformLiteStyles(doc);
+            applyShortsExperimentFlags(win);
+            installPolymerMemoryFix(win);
+            installResourceLockRelease(win);
+            installServiceWorkerNeutralizer(win);
+            installShortsFastCodec({ win, isPlatformEnabled: () => enabledFlag });
+            installShortsCpuTamer({ win, doc, isWatchEnabled: () => enabledFlag });
+            return true;
+        },
+        destroy() {
+            enabledFlag = false;
+            disableUi();
+        }
+    };
+}
+
 // --- main.js ---
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -13389,6 +13488,11 @@ const resolveShortsFactory = () =>
 const resolveWatchFactory = () =>
     typeof createWatchBoostController === 'function'
         ? createWatchBoostController
+        : null;
+
+const resolvePlatformFactory = () =>
+    typeof createPlatformLiteController === 'function'
+        ? createPlatformLiteController
         : null;
 
 const S = {
@@ -13434,6 +13538,12 @@ const S = {
     })(),
     _watchCtrl: (() => {
         const fn = resolveWatchFactory();
+        return typeof fn === 'function'
+            ? fn({ doc: document, win: window })
+            : { tick() { return false; }, destroy() {} };
+    })(),
+    _platformCtrl: (() => {
+        const fn = resolvePlatformFactory();
         return typeof fn === 'function'
             ? fn({ doc: document, win: window })
             : { tick() { return false; }, destroy() {} };
@@ -13617,7 +13727,7 @@ async function runSubtitlesForCurrentVideo() {
         });
         const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
-        if (!isShortsUrl(location.pathname) && (S.settings.transcriptDownload !== false || S.settings.autoSubtitles)) {
+        if (!isShortsUrl(location.pathname) && S.settings.platformLite === false && (S.settings.transcriptDownload !== false || S.settings.autoSubtitles)) {
             prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
             if (isTabVisible()) {
                 startBackgroundAiPretranscribe({
@@ -13816,7 +13926,7 @@ function setupObservers() {
                             return;
                         }
                         if (
-                            (!isShortsUrl(location.pathname) || node.tagName === 'YTD-POPUP-CONTAINER') &&
+                            (node.tagName === 'YTD-POPUP-CONTAINER' || node.tagName === 'YTD-WATCH-FLEXY') &&
                             node.querySelector?.('ytd-enforcement-message-view-model, tp-yt-paper-dialog, yt-dialog-view-model, .ytp-error')
                         ) {
                             scheduleEnforceKill();
@@ -13876,7 +13986,7 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
-            if (!onShorts && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
+            if (!onShorts && S.settings.platformLite === false && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
                 prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
             }
             (onShorts ? [400, 1400] : [500, 1500, 3000]).forEach(delay => {
@@ -13895,6 +14005,7 @@ function onNavigate() {
         }
         setupObservers();
         runAdPass();
+        S._platformCtrl.tick({ enabled: S.settings.platformLite !== false });
         S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname, force: true });
         S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname, force: true });
         if (S.settings.antiAdblock !== false) {
@@ -13935,6 +14046,7 @@ function teardown() {
     try { S._abortCtrl?.abort?.(); } catch {}
     try { S._aiCtrl?.destroy?.(); } catch {}
     try { S._tdCtrl?.destroy?.(); } catch {}
+    try { S._platformCtrl?.destroy?.(); } catch {}
     try { S._shortsCtrl?.destroy?.(); } catch {}
     try { S._watchCtrl?.destroy?.(); } catch {}
     clearFallbackCaptions(document, window);
@@ -14017,7 +14129,9 @@ function boot() {
             localStorage.setItem('supratube_ad_skip_enabled', nextSettings?.adSkip === false ? '0' : '1');
             localStorage.setItem('supratube_shorts_boost_enabled', nextSettings?.shortsBoost === false ? '0' : '1');
             localStorage.setItem('supratube_watch_boost_enabled', nextSettings?.watchBoost === false ? '0' : '1');
+            localStorage.setItem('supratube_platform_lite_enabled', nextSettings?.platformLite === false ? '0' : '1');
         } catch {}
+        S._platformCtrl.tick({ enabled: nextSettings?.platformLite !== false });
         S._shortsCtrl.tick({ enabled: nextSettings?.shortsBoost !== false, pathname: location.pathname, force: true });
         S._watchCtrl.tick({ enabled: nextSettings?.watchBoost !== false, pathname: location.pathname, force: true });
         syncThreeDotsMenu();
@@ -14055,7 +14169,7 @@ function boot() {
                     win: window,
                     requestFn: gmRequest
                 });
-                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid) && !isShortsUrl(location.pathname)) {
+                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid) && !isShortsUrl(location.pathname) && nextSettings?.platformLite === false) {
                     stopBackgroundAiPretranscribe(window);
                     const activeP = getPlayer();
                     if (activeP && isTabVisible()) {
@@ -14129,6 +14243,7 @@ function boot() {
         if (onShortsTick) S._shortsSlowTick = (S._shortsSlowTick || 0) + 1;
         const runSlowTick = !onShortsTick || (S._shortsSlowTick % 3 === 0);
         if (S.settings.adSkip) runAdPass();
+        S._platformCtrl.tick({ enabled: S.settings.platformLite !== false });
         S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname });
         S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname });
         if (runSlowTick && S.settings.antiAdblock !== false) {
