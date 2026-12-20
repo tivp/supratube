@@ -36,6 +36,10 @@ test('pruneAdObject removes adPlacements, playerAds, enforcement modals, and fee
             { videoRenderer: { videoId: 'ok1' } },
             { richItemRenderer: { content: { adSlotRenderer: { id: 'ad1' } } } },
             { videoRenderer: { videoId: 'ok2' } }
+        ],
+        entries: [
+            { command: { reelWatchEndpoint: { videoId: 'shortOk' } } },
+            { command: { reelWatchEndpoint: { videoId: 'shortAd', adClientParams: { isAd: true } } } }
         ]
     };
 
@@ -46,6 +50,7 @@ test('pruneAdObject removes adPlacements, playerAds, enforcement modals, and fee
     assert.equal(payload.auxiliaryUi.messageRenderers.keepMe, true);
     assert.equal(payload.contents.length, 2);
     assert.deepEqual(payload.contents.map(c => c.videoRenderer.videoId), ['ok1', 'ok2']);
+    assert.deepEqual(payload.entries.map(e => e.command.reelWatchEndpoint.videoId), ['shortOk']);
 });
 
 test('injectNoAdContextBody adds isInlinePlaybackNoAd when contentPlaybackContext is present', () => {

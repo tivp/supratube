@@ -221,6 +221,7 @@ function toggleAiSubtitlesForVideo(vid = getVideoId() || S.videoId) {
     } else {
         S.subsUserTouchedVideo = targetVid;
     }
+    try { window.__supratubeManualAiActive = Boolean(started); } catch {}
     if (!S.userNativeLang) {
         resolveUserNativeLang().then(l => { S.userNativeLang = l; }).catch(() => {});
     }
@@ -512,6 +513,7 @@ function onNavigate() {
     S.lastUrl = location.href;
     clearTimeout(S._navTimer);
     clearSubTimers();
+    const onShorts = isShortsUrl(location.pathname);
     S._navTimer = setTimeout(() => {
         if (S._tornDown) return;
         const vid = getVideoId();
@@ -528,10 +530,10 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
-            if (!isShortsUrl(location.pathname) && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
+            if (!onShorts && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
                 prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
             }
-            [500, 1500, 3000].forEach(delay => {
+            (onShorts ? [400, 1400] : [500, 1500, 3000]).forEach(delay => {
                 const tid = setTimeout(() => {
                     if (S._tornDown || S.videoId !== vid) return;
                     apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p);
@@ -552,10 +554,10 @@ function onNavigate() {
         if (S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
-        if (!isShortsUrl(location.pathname)) {
+        if (!onShorts) {
             S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: vid });
         }
-    }, 350);
+    }, onShorts ? 120 : 350);
 }
 
 /** Cleanly disconnect all active timers, observers, and DOM listeners before hot-reinjection. */
@@ -593,6 +595,7 @@ function teardown() {
     clearAntiAdblockFallback(document);
     stopBackgroundAiPretranscribe(window);
     removeAiSubtitleButtons(document);
+    try { window.__supratubeManualAiActive = false; } catch {}
     try { window.__supratubeEjecutado = false; } catch {}
 }
 
@@ -776,10 +779,13 @@ function boot() {
             S.lastUrl = location.href;
             onNavigate();
         }
+        const onShortsTick = isShortsUrl(location.pathname);
+        if (onShortsTick) S._shortsSlowTick = (S._shortsSlowTick || 0) + 1;
+        const runSlowTick = !onShortsTick || (S._shortsSlowTick % 3 === 0);
         if (S.settings.adSkip) runAdPass();
         S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname });
         S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname });
-        if (S.settings.antiAdblock !== false) {
+        if (runSlowTick && S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
         }
         if (S.settings.sponsorBlock && S.settings.greenBar && S.sbSegments.length && !document.getElementById('supratube-sb-track')) {
@@ -802,7 +808,7 @@ function boot() {
         if (!isShortsUrl(location.pathname)) {
             S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
         }
-        if (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false) S._tdCtrl.scan();
+        if (runSlowTick && (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false)) S._tdCtrl.scan();
         syncIaButton();
     }, 800);
 
@@ -819,6 +825,7 @@ function boot() {
     window.addEventListener('yt-navigate-start', () => {
         S.sbVideoId = null;
         S.sbSegments = [];
+        try { window.__supratubeManualAiActive = false; } catch {}
         stopBackgroundAiPretranscribe(window);
         clearFallbackCaptions(document, window);
         clearAntiAdblockFallback(document);

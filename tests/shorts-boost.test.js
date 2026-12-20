@@ -10,7 +10,8 @@ import {
     createShortsBoostController,
     installResourceLockRelease,
     reclaimWatchMedia,
-    createWatchBoostController
+    createWatchBoostController,
+    installShortsFastCodec
 } from '../modules/shorts-boost.js';
 
 test('applyShortsExperimentFlags disables ambient, cinematics, and animated action flags on ytcfg and yt.config_', () => {
@@ -375,4 +376,79 @@ test('createWatchBoostController activates on /watch, injects scoped CSS, disabl
     assert.equal(ctrl.tick({ enabled: false, pathname: '/watch' }), false);
     assert.equal(doc.documentElement.dataset.supratubeWatchBoost, undefined);
     ctrl.destroy();
+});
+
+test('installShortsFastCodec drops av01 only on /shorts/ while allowing avc1, vp9, and /watch av01', () => {
+    class FakeMedia {
+        canPlayType(type) {
+            return type ? 'probably' : '';
+        }
+    }
+    const win = {
+        location: { pathname: '/shorts/fast123' },
+        MediaSource: { isTypeSupported: () => true },
+        HTMLMediaElement: FakeMedia
+    };
+    let enabled = true;
+    assert.equal(installShortsFastCodec({ win, isEnabled: () => enabled }), true);
+    assert.equal(installShortsFastCodec({ win, isEnabled: () => enabled }), false); // idempotent
+
+    const m = new FakeMedia();
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"'), true);
+    assert.equal(win.MediaSource.isTypeSupported('video/webm; codecs="vp9"'), true);
+    assert.equal(m.canPlayType('video/mp4; codecs="av01.0.05M.08"'), '');
+    assert.equal(m.canPlayType('video/mp4; codecs="avc1.640028"'), 'probably');
+
+    win.location.pathname = '/watch';
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+    assert.equal(m.canPlayType('video/mp4; codecs="av01.0.05M.08"'), 'probably');
+
+    win.location.pathname = '/shorts/fast123';
+    enabled = false;
+    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+});
+
+test('reclaimOffscreenShorts defaults to maxDistance=1 and evicts src on distant stray videos', () => {
+    const mkVid = (inShortsPlayer, src) => ({
+        paused: false,
+        src,
+        loadCalls: 0,
+        pauseCalls: 0,
+        removedSrc: false,
+        closest: sel => (inShortsPlayer && sel === '#shorts-player' ? {} : null),
+        pause() { this.paused = true; this.pauseCalls++; },
+        getAttribute(k) { return k === 'src' ? (this.removedSrc ? '' : src) : ''; },
+        removeAttribute(k) { if (k === 'src') { this.removedSrc = true; this.src = ''; } },
+        load() { this.loadCalls++; }
+    });
+    const img = { decoding: '', loading: '' };
+    const reels = Array.from({ length: 6 }, (_, i) => {
+        const isActive = i === 0;
+        const vid = mkVid(isActive, `blob:https://www.youtube.com/${i}`);
+        return {
+            el: {
+                style: { visibility: '' },
+                dataset: {},
+                hasAttribute: attr => isActive && attr === 'is-active',
+                querySelectorAll: sel => (sel === 'video' ? [vid] : (sel === 'img' ? [img] : []))
+            },
+            vid
+        };
+    });
+    const doc = {
+        querySelectorAll: sel => (sel === 'ytd-reel-video-renderer' ? reels.map(r => r.el) : [])
+    };
+
+    const stats = reclaimOffscreenShorts(doc);
+    assert.equal(stats.hidden, 4); // indices 2,3,4,5 (dist > 1)
+    assert.equal(stats.evicted, 3); // indices 3,4,5 (dist > 2)
+    assert.equal(reels[0].vid.removedSrc, false);
+    assert.equal(reels[1].el.style.visibility, '');
+    assert.equal(reels[2].el.style.visibility, 'hidden');
+    assert.equal(reels[2].vid.removedSrc, false);
+    assert.equal(reels[3].vid.removedSrc, true);
+    assert.equal(reels[3].vid.loadCalls, 1);
+    assert.equal(img.decoding, 'async');
+    assert.equal(img.loading, 'lazy');
 });

@@ -1,6 +1,6 @@
 import { AD_PRUNE_KEYS, AD_RENDERER_KEYS, SKIP_SELECTORS, ENFORCEMENT_SELS, ENFORCEMENT_OBJ_KEYS } from './config.js';
 
-const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|browse|search|guide)/;
+const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|reel\/reel_watch_sequence|browse|search|guide)/;
 const ANTI_ADBLOCK_TEXT_RE = /bloqueador(?:es)?\s+de\s+anuncios|infringen\s+las\s+condiciones|cu[aá]l\s+de\s+estas\s+extensiones\s+tiene|no\s+ejecutar\s+en\s+p[aá]ginas\s+de\s+este\s+sitio|permitir\s+anuncios\s+de\s+youtube|reproductor\s+de\s+video\s+se\s+bloquear[aá]|el\s+v[ií]deo\s+se\s+interrumpe|v[ií]deo\s+se\s+interrumpe|ad\s*blocker|which\s+of\s+these\s+extensions\s+do\s+you\s+have|allow\s+youtube\s+ads|violates?\s+youtube'?s\s+terms|video\s+player\s+will\s+be\s+blocked|experiencing\s+interruptions|ublock\s+origin[\s\S]{0,80}adblock|adblock\s+plus[\s\S]{0,80}ublock|блокировщик|广告拦截|help\.youtube\.com\/answer\/14746816|support\.google\.com\/youtube\/answer\/3037019|hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
 const SOFT_BLOCK_ERROR_RE = /hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
 const EXCLUDED_PLAYABILITY_STATUSES = new Set([
@@ -386,6 +386,13 @@ export function stripEnforcementPayload(obj, depth = 0) {
             } catch {}
         }
     }
+    if (Array.isArray(obj.entries) && obj.entries.length) {
+        for (let n = obj.entries.length - 1; n >= 0; n--) {
+            if (obj.entries[n]?.command?.reelWatchEndpoint?.adClientParams?.isAd === true) {
+                try { obj.entries.splice(n, 1); } catch {}
+            }
+        }
+    }
     const keys = Object.keys(obj);
     for (let i = 0; i < keys.length; i++) {
         const val = obj[keys[i]];
@@ -428,6 +435,13 @@ export function pruneAdObject(obj, depth = 0) {
         }
     } catch {}
 
+    if (Array.isArray(obj.entries) && obj.entries.length) {
+        for (let n = obj.entries.length - 1; n >= 0; n--) {
+            if (obj.entries[n]?.command?.reelWatchEndpoint?.adClientParams?.isAd === true) {
+                try { obj.entries.splice(n, 1); } catch {}
+            }
+        }
+    }
     const keys = Object.keys(obj);
     for (let i = 0; i < keys.length; i++) {
         const val = obj[keys[i]];

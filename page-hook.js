@@ -580,12 +580,54 @@
         } catch {}
     }
 
-    // Early Polymer memory leak fix (Open YouTube Optimizer), ambient/animation flags & Watch lock release
-    if (!window.__supratubePolymerMemFix || !window.__supratubeResourceLockFix) {
+    // Early Polymer memory leak fix (Open YouTube Optimizer), ambient/animation flags, AV1-off on Shorts & Watch lock release
+    if (!window.__supratubePolymerMemFix || !window.__supratubeResourceLockFix || !window.__supratubeShortsCodecFast) {
         try {
             const shortsBoostOn = localStorage.getItem('supratube_shorts_boost_enabled') !== '0';
             const watchBoostOn = localStorage.getItem('supratube_watch_boost_enabled') !== '0';
             const isShortsPath = String(window.location?.pathname || '').startsWith('/shorts/');
+            if (!window.__supratubeShortsCodecFast && shortsBoostOn) {
+                const av1Re = /\bav01\b|av01\./i;
+                const dropAv1 = type => {
+                    try {
+                        if (!String(window.location?.pathname || '').startsWith('/shorts/')) return false;
+                        const liveOn = typeof window.__supratubeShortsBoostEnabled === 'function'
+                            ? window.__supratubeShortsBoostEnabled()
+                            : (localStorage.getItem('supratube_shorts_boost_enabled') !== '0');
+                        return liveOn && av1Re.test(String(type || ''));
+                    } catch {
+                        return false;
+                    }
+                };
+                let codecPatched = false;
+                try {
+                    const ms = window.MediaSource;
+                    if (ms && typeof ms.isTypeSupported === 'function' && !ms.isTypeSupported.__supratubeAv1Guard) {
+                        const origIsType = ms.isTypeSupported.bind(ms);
+                        const wrappedIsType = function (type) {
+                            if (dropAv1(type)) return false;
+                            return origIsType(type);
+                        };
+                        wrappedIsType.__supratubeAv1Guard = true;
+                        ms.isTypeSupported = wrappedIsType;
+                        codecPatched = true;
+                    }
+                } catch {}
+                try {
+                    const mProto = window.HTMLMediaElement?.prototype;
+                    if (mProto && typeof mProto.canPlayType === 'function' && !mProto.canPlayType.__supratubeAv1Guard) {
+                        const origCanPlay = mProto.canPlayType;
+                        const wrappedCanPlay = function (type) {
+                            if (dropAv1(type)) return '';
+                            return origCanPlay.apply(this, arguments);
+                        };
+                        wrappedCanPlay.__supratubeAv1Guard = true;
+                        mProto.canPlayType = wrappedCanPlay;
+                        codecPatched = true;
+                    }
+                } catch {}
+                if (codecPatched) window.__supratubeShortsCodecFast = true;
+            }
             if (!window.__supratubePolymerMemFix && (shortsBoostOn || watchBoostOn)) {
                 const proto = window.Element?.prototype;
                 const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'usePatchedLifecycles') : null;
@@ -1142,6 +1184,15 @@
         }
 
         SourceBuffer.prototype.appendBuffer = function (data) {
+            const skipShortsTap =
+                String(window.location?.pathname || '').startsWith('/shorts/') &&
+                !window.__supratubeManualAiActive &&
+                (typeof window.__supratubeShortsBoostEnabled === 'function'
+                    ? window.__supratubeShortsBoostEnabled()
+                    : (() => { try { return localStorage.getItem('supratube_shorts_boost_enabled') !== '0'; } catch { return true; } })());
+            if (skipShortsTap) {
+                return origAppendBuffer.apply(this, arguments);
+            }
             const entry = sbMap.get(this);
             if (entry && data && (data instanceof ArrayBuffer || ArrayBuffer.isView(data))) {
                 try {
