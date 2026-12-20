@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.41',
+    version: '1.0.42',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -45,8 +45,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Corrige el error 152-4 al reemplazar el aviso anti-adblock',
-    'Usa el motor nativo de AdGuard y uBlock desde el inicio de la página'
+    'Oculta el aviso "¿El video se interrumpe?" en YouTube',
+    'Mejora la actualización en pestañas ya abiertas sin error 152-4'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

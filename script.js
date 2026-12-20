@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.41',
+    version: '1.0.42',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -55,8 +55,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Corrige el error 152-4 al reemplazar el aviso anti-adblock',
-    'Usa el motor nativo de AdGuard y uBlock desde el inicio de la página'
+    'Oculta el aviso "¿El video se interrumpe?" en YouTube',
+    'Mejora la actualización en pestañas ya abiertas sin error 152-4'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -424,7 +424,7 @@ function subscribeSettings(win, doc, onChange) {
 
 // --- adblock.js ---
 const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|browse|search|guide)/;
-const ANTI_ADBLOCK_TEXT_RE = /bloqueador(?:es)?\s+de\s+anuncios|infringen\s+las\s+condiciones|cu[aá]l\s+de\s+estas\s+extensiones\s+tiene|no\s+ejecutar\s+en\s+p[aá]ginas\s+de\s+este\s+sitio|permitir\s+anuncios\s+de\s+youtube|reproductor\s+de\s+video\s+se\s+bloquear[aá]|ad\s*blocker|which\s+of\s+these\s+extensions\s+do\s+you\s+have|allow\s+youtube\s+ads|violates?\s+youtube'?s\s+terms|video\s+player\s+will\s+be\s+blocked|experiencing\s+interruptions|ublock\s+origin[\s\S]{0,80}adblock|adblock\s+plus[\s\S]{0,80}ublock|блокировщик|广告拦截|help\.youtube\.com\/answer\/14746816|support\.google\.com\/youtube\/answer\/3037019|hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
+const ANTI_ADBLOCK_TEXT_RE = /bloqueador(?:es)?\s+de\s+anuncios|infringen\s+las\s+condiciones|cu[aá]l\s+de\s+estas\s+extensiones\s+tiene|no\s+ejecutar\s+en\s+p[aá]ginas\s+de\s+este\s+sitio|permitir\s+anuncios\s+de\s+youtube|reproductor\s+de\s+video\s+se\s+bloquear[aá]|el\s+v[ií]deo\s+se\s+interrumpe|v[ií]deo\s+se\s+interrumpe|ad\s*blocker|which\s+of\s+these\s+extensions\s+do\s+you\s+have|allow\s+youtube\s+ads|violates?\s+youtube'?s\s+terms|video\s+player\s+will\s+be\s+blocked|experiencing\s+interruptions|ublock\s+origin[\s\S]{0,80}adblock|adblock\s+plus[\s\S]{0,80}ublock|блокировщик|广告拦截|help\.youtube\.com\/answer\/14746816|support\.google\.com\/youtube\/answer\/3037019|hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
 const SOFT_BLOCK_ERROR_RE = /hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
 const EXCLUDED_PLAYABILITY_STATUSES = new Set([
     'LOGIN_REQUIRED',
@@ -1021,7 +1021,7 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
 
     try {
         const jsonObj = win.JSON;
-        if (jsonObj && typeof jsonObj.parse === 'function' && !jsonObj.parse.__supratubeJsonParseTrapped && !jsonObj.parse.__supratubeTrapped) {
+        if (jsonObj && typeof jsonObj.parse === 'function' && !jsonObj.parse.__supratubeJsonParseTrapped) {
             const origJsonParse = jsonObj.parse;
             const wrappedParse = function (text, reviver) {
                 const result = origJsonParse.apply(this, arguments);
@@ -1063,7 +1063,7 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
             try { Object.defineProperty(jsonObj, 'parse', { value: wrappedParse, configurable: true, writable: true }); }
             catch { jsonObj.parse = wrappedParse; }
         }
-        if (jsonObj && typeof jsonObj.stringify === 'function' && !jsonObj.stringify.__supratubeJsonStringifyTrapped && !jsonObj.stringify.__supratubeTrapped) {
+        if (jsonObj && typeof jsonObj.stringify === 'function' && !jsonObj.stringify.__supratubeJsonStringifyTrapped) {
             const origJsonStringify = jsonObj.stringify;
             const wrappedStringify = function (value) {
                 try {
@@ -1345,7 +1345,9 @@ function injectAdStyles(doc = typeof document !== 'undefined' ? document : null)
         tp-yt-paper-dialog:has(#feedback.ytd-enforcement-message-view-model),
         yt-dialog-view-model:has(ytd-enforcement-message-view-model),
         yt-notification-action-renderer:has(a[href*="help.youtube.com/answer/14746816"]),
-        yt-notification-action-renderer:has(a[href*="support.google.com/youtube/answer/3037019"])
+        yt-notification-action-renderer:has(a[href*="support.google.com/youtube/answer/3037019"]),
+        tp-yt-paper-toast:has(a[href*="support.google.com/youtube/answer/3037019"]),
+        tp-yt-paper-toast:has(a[href*="help.youtube.com/answer/14746816"])
         { display: none !important; }
     `;
     try {
@@ -1510,12 +1512,13 @@ function dismissEnforcement(
             killedPopup = true;
         }
 
-        const toasts = doc.querySelectorAll?.('yt-notification-action-renderer') || [];
+        const toasts = doc.querySelectorAll?.('yt-notification-action-renderer, tp-yt-paper-toast') || [];
         for (let i = 0; i < toasts.length; i++) {
             const toast = toasts[i];
             if (!toast) continue;
             if (hasEnforcementLink(toast) || isAntiAdblockText(toast.textContent)) {
-                try { toast.remove?.(); } catch {}
+                const target = toast.closest?.('tp-yt-paper-toast') || toast;
+                try { target.remove?.(); } catch {}
                 killedPopup = true;
             }
         }

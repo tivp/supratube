@@ -483,6 +483,27 @@ test('dismissEnforcement rotates out of 3037019 error screen natively without mo
     assert.equal(mounted.get('supratube-embed-fallback'), undefined);
 });
 
+test('isAntiAdblockText and dismissEnforcement remove "¿El video se interrumpe?" paper toast', () => {
+    assert.equal(isAntiAdblockText('¿El video se interrumpe?'), true);
+    let toastRemoved = false;
+    const toast = {
+        tagName: 'TP-YT-PAPER-TOAST',
+        textContent: '¿El video se interrumpe?',
+        querySelector: () => null,
+        closest: sel => (sel === 'tp-yt-paper-toast' ? toast : null),
+        remove() { toastRemoved = true; }
+    };
+    const doc = {
+        documentElement: { style: {} },
+        body: { style: {} },
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: sel => (sel.includes('tp-yt-paper-toast') ? [toast] : [])
+    };
+    assert.equal(dismissEnforcement(doc, { setTimeout: () => 0 }), true);
+    assert.equal(toastRemoved, true);
+});
+
 test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send (string & array), and JSON.parse fixes', () => {
     const seenEncoded = [];
     const seenReqBodies = [];
