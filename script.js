@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.50',
+    version: '1.0.51',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -3253,8 +3253,8 @@ function createLiveTraditionalSegmenter({ maxCueChars = 76, maxLineChars = 42 } 
     };
 
     const push = (rawText, { mode = 'final', leadPunct = '', nowMs = Date.now(), isShorts = false } = {}) => {
-        const effMaxCue = isShorts ? Math.min(58, maxCueChars) : maxCueChars;
-        const effMaxLine = isShorts ? Math.min(32, maxLineChars) : maxLineChars;
+        const effMaxCue = isShorts ? Math.min(46, maxCueChars) : maxCueChars;
+        const effMaxLine = isShorts ? Math.min(24, maxLineChars) : maxLineChars;
         const parsed = stExtractLeadingPunct(rawText || '');
         const mergedLeadPunct = String(leadPunct || parsed.leadPunct || '').trim();
         const rest = parsed.rest;
@@ -3626,25 +3626,28 @@ function purgeLegacyCaptionPos(win) {
     try { win?.localStorage?.removeItem?.(LEGACY_CAPTION_POS_KEY); } catch {}
 }
 
-function configureSegWrapperStyle(segEl, { isShorts = false, fontPx = 20, fontWeight = '500', align = 'left' } = {}) {
+function configureSegWrapperStyle(segEl, { isShorts = false, fontPx = 20, fontWeight = '400', align = 'center', interactive = false } = {}) {
     if (!segEl) return;
-    segEl.__supratubeLineStyle = { isShorts, fontPx, fontWeight: String(fontWeight), align };
+    segEl.__supratubeLineStyle = { isShorts, fontPx, fontWeight: String(fontWeight), align, interactive: Boolean(interactive) };
     if (!segEl.style) return;
     Object.assign(segEl.style, {
-        display: 'inline-flex',
-        flexDirection: 'column',
-        alignItems: align === 'center' ? 'center' : 'flex-start',
-        gap: '0px',
+        display: 'inline-block',
+        maxWidth: '100%',
         background: 'transparent',
         color: '#ffffff',
         fontFamily: '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif',
         fontSize: `${fontPx}px`,
         fontWeight: String(fontWeight),
-        lineHeight: '1.24',
-        padding: '0px',
+        lineHeight: '1.32',
+        padding: '2px',
+        border: '1px solid transparent',
         borderRadius: '0px',
         textShadow: 'none',
+        textAlign: align,
         whiteSpace: 'normal',
+        boxSizing: 'border-box',
+        pointerEvents: interactive ? 'auto' : 'none',
+        cursor: interactive ? 'grab' : 'default',
         boxDecorationBreak: '',
         WebkitBoxDecorationBreak: ''
     });
@@ -3760,8 +3763,9 @@ function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
     const cfg = {
         isShorts: opts.isShorts ?? prev.isShorts ?? false,
         fontPx: opts.fontPx ?? prev.fontPx ?? 20,
-        fontWeight: String(opts.fontWeight ?? prev.fontWeight ?? (opts.isShorts ? '600' : '400')),
-        align: opts.align ?? prev.align ?? (opts.isShorts ? 'center' : 'left')
+        fontWeight: String(opts.fontWeight ?? prev.fontWeight ?? (opts.isShorts ? '500' : '400')),
+        align: opts.align ?? prev.align ?? 'center',
+        interactive: opts.interactive ?? prev.interactive ?? false
     };
     configureSegWrapperStyle(segEl, cfg);
 
@@ -3792,7 +3796,6 @@ function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
                 lines[0].startsWith(prevLines[prevLines.length - 1].slice(0, Math.min(10, prevLines[prevLines.length - 1].length)))))
     );
     const shouldAnimateRollUp = Boolean(
-        !cfg.isShorts &&
         lines.length >= 2 &&
         prevLines.length >= 1 &&
         ((nextRollKey && prevRollKey && nextRollKey !== prevRollKey && (prevLines.length === 1 || lines[0] !== prevLines[0])) || (!nextRollKey && promotedFromPrev))
@@ -3801,7 +3804,7 @@ function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
     const canReuseSpans = Boolean(
         segEl.nodeType === 1 &&
         segEl.children?.length === lines.length &&
-        Array.from(segEl.children).every(c => c?.className === 'supratube-caption-line')
+        Array.from(segEl.children).every(c => c?.className === 'supratube-caption-row' && c.children?.[0]?.className === 'supratube-caption-line')
     );
     if (!canReuseSpans) {
         while (segEl.firstChild && typeof segEl.removeChild === 'function') {
@@ -3816,37 +3819,62 @@ function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
         const radius = '0px';
 
         if (canReuseSpans) {
-            const lineSpan = segEl.children[i];
+            const rowSpan = segEl.children[i];
+            const lineSpan = rowSpan.children[0];
+            if (rowSpan.style) {
+                rowSpan.style.textAlign = cfg.align;
+                rowSpan.style.lineHeight = '1.32';
+            }
             setCaptionLineContent(lineSpan, lineText, doc, opts.player);
             if (lineSpan.style) {
+                lineSpan.style.display = 'inline';
                 lineSpan.style.fontSize = `${cfg.fontPx}px`;
                 lineSpan.style.fontWeight = cfg.fontWeight;
+                lineSpan.style.lineHeight = '1.32';
                 lineSpan.style.borderRadius = radius;
+                lineSpan.style.boxDecorationBreak = 'clone';
+                lineSpan.style.WebkitBoxDecorationBreak = 'clone';
             }
         } else if (createEl) {
+            const rowSpan = createEl('span');
+            rowSpan.className = 'supratube-caption-row';
+            if (rowSpan.style) {
+                Object.assign(rowSpan.style, {
+                    display: 'block',
+                    background: 'transparent',
+                    textAlign: cfg.align,
+                    lineHeight: '1.32',
+                    margin: '0px',
+                    padding: '0px'
+                });
+            }
             const lineSpan = createEl('span');
             lineSpan.className = 'supratube-caption-line';
             if (lineSpan.style) {
                 Object.assign(lineSpan.style, {
-                    display: 'inline-block',
+                    display: 'inline',
                     background: 'rgba(8, 8, 8, 0.75)',
                     color: '#ffffff',
                     fontFamily: '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif',
                     fontSize: `${cfg.fontPx}px`,
                     fontWeight: cfg.fontWeight,
-                    lineHeight: '1.24',
-                    padding: '0.09em 0.34em',
+                    lineHeight: '1.32',
+                    padding: '0.06em 0.32em',
                     margin: '0px',
                     borderRadius: radius,
+                    boxDecorationBreak: 'clone',
+                    WebkitBoxDecorationBreak: 'clone',
                     textShadow: cfg.isShorts ? '0 1px 2px rgba(0, 0, 0, 0.85)' : 'none',
-                    whiteSpace: 'pre-wrap'
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word'
                 });
             }
             setCaptionLineContent(lineSpan, lineText, doc, opts.player);
+            rowSpan.appendChild?.(lineSpan);
             if (i > 0 && typeof doc?.createTextNode === 'function') {
                 segEl.appendChild?.(doc.createTextNode('\n'));
             }
-            segEl.appendChild?.(lineSpan);
+            segEl.appendChild?.(rowSpan);
         }
     }
 
@@ -3858,7 +3886,7 @@ function renderOverlayCaptionLines(segEl, text, doc, opts = {}) {
     if (shouldAnimateRollUp && typeof segEl.animate === 'function') {
         try {
             segEl.animate(
-                [{ transform: 'translateY(1.24em)' }, { transform: 'translateY(0)' }],
+                [{ transform: 'translateY(1.32em)' }, { transform: 'translateY(0)' }],
                 { duration: 155, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
             );
         } catch {}
@@ -3900,7 +3928,7 @@ function ensureAiCornerBox(player, doc, win) {
     });
     const segEl = box.children?.[0];
     if (segEl) {
-        configureSegWrapperStyle(segEl, { isShorts, fontPx, fontWeight: '400', align: 'left' });
+        configureSegWrapperStyle(segEl, { isShorts, fontPx, fontWeight: '400', align: 'left', interactive: false });
     }
     return box;
 }
@@ -3913,7 +3941,7 @@ function showAiCornerBanner(player, doc, win, { langLabel, subLine = 'Haz clic e
     const line1 = String(langLabel || 'Español (generado automáticamente)').trim();
     const line2 = String(subLine || '').trim();
     const text = line2 ? `${line1}\n${line2}` : line1;
-    if (span) renderOverlayCaptionLines(span, text, doc, { align: 'left', fontWeight: '400', player });
+    if (span) renderOverlayCaptionLines(span, text, doc, { align: 'left', fontWeight: '400', interactive: false, player });
     box.style.display = 'block';
     clearTimeout(ctrl.cornerTimer);
     ctrl.cornerTimer = null;
@@ -4047,6 +4075,10 @@ function saveCaptionPos(win, isShorts, pos) {
 function applyBoxPositionStyle(box, player, isShorts, savedPos) {
     if (!box?.style) return;
     if (savedPos) {
+        box.style.width = 'max-content';
+        box.style.right = 'auto';
+        box.style.maxWidth = isShorts ? '92%' : '84%';
+        box.style.pointerEvents = 'auto';
         const pw = Number(player?.clientWidth) || Number(player?.getBoundingClientRect?.()?.width) || 0;
         const ph = Number(player?.clientHeight) || Number(player?.getBoundingClientRect?.()?.height) || 0;
         if (pw > 0 && ph > 0) {
@@ -4067,17 +4099,15 @@ function applyBoxPositionStyle(box, player, isShorts, savedPos) {
         box.setAttribute?.('data-supratube-custom-pos', '1');
         return;
     }
-    if (isShorts) {
-        box.style.left = '50%';
-        box.style.top = 'auto';
-        box.style.bottom = '18%';
-        box.style.transform = 'translateX(-50%)';
-    } else {
-        box.style.left = '20%';
-        box.style.top = 'auto';
-        box.style.bottom = '9.5%';
-        box.style.transform = 'none';
-    }
+    box.style.left = isShorts ? '4%' : '8%';
+    box.style.right = isShorts ? '4%' : '8%';
+    box.style.width = isShorts ? '92%' : '84%';
+    box.style.maxWidth = isShorts ? '92%' : '84%';
+    box.style.top = 'auto';
+    box.style.bottom = isShorts ? '18%' : '9.5%';
+    box.style.transform = 'none';
+    box.style.textAlign = 'center';
+    box.style.pointerEvents = 'none';
     box.removeAttribute?.('data-supratube-custom-pos');
 }
 
@@ -4114,10 +4144,16 @@ function bindFallbackBoxDrag(box, player, doc, win) {
         : (doc && typeof doc.addEventListener === 'function' ? doc : box);
 
     const setFrameVisible = (active, strong = false) => {
-        if (!box?.style) return;
-        box.style.border = active
+        const targetEl = box.children?.[0] || box;
+        if (!targetEl?.style) return;
+        targetEl.style.border = active
             ? `1px solid rgba(255, 255, 255, ${strong ? '0.65' : '0.35'})`
             : '1px solid transparent';
+    };
+
+    const setCursor = value => {
+        if (box.children?.[0]?.style) box.children[0].style.cursor = value;
+        if (box.style) box.style.cursor = value;
     };
 
     const onMove = ev => {
@@ -4128,15 +4164,20 @@ function bindFallbackBoxDrag(box, player, doc, win) {
         const dx = cx - drag.startX;
         const dy = cy - drag.startY;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) drag.moved = true;
+        const isShorts = Boolean(player?.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
         const nextLeft = Math.max(4, Math.min(drag.maxL, Math.round(drag.origLeft + dx)));
         const nextTop = Math.max(4, Math.min(drag.maxT, Math.round(drag.origTop + dy)));
         drag.curLeft = nextLeft;
         drag.curTop = nextTop;
+        box.style.width = 'max-content';
+        box.style.right = 'auto';
+        box.style.maxWidth = isShorts ? '92%' : '84%';
+        box.style.pointerEvents = 'auto';
         box.style.left = `${nextLeft}px`;
         box.style.top = `${nextTop}px`;
         box.style.bottom = 'auto';
         box.style.transform = 'none';
-        box.style.cursor = 'grabbing';
+        setCursor('grabbing');
         box.setAttribute?.('data-supratube-custom-pos', '1');
         ev.stopPropagation?.();
     };
@@ -4150,7 +4191,7 @@ function bindFallbackBoxDrag(box, player, doc, win) {
         moveTarget.removeEventListener?.('pointerup', onEnd, true);
         moveTarget.removeEventListener?.('pointercancel', onEnd, true);
         moveTarget.removeEventListener?.('mouseup', onEnd, true);
-        if (box.style) box.style.cursor = 'grab';
+        setCursor('grab');
         setFrameVisible(false, false);
         if (ev?.pointerId != null) {
             try { box.releasePointerCapture?.(ev.pointerId); } catch {}
@@ -4175,7 +4216,8 @@ function bindFallbackBoxDrag(box, player, doc, win) {
         if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
 
         const pRect = player?.getBoundingClientRect?.();
-        const bRect = box.getBoundingClientRect?.();
+        const segRect = box.children?.[0]?.getBoundingClientRect?.();
+        const bRect = (segRect && Number(segRect.width) > 0) ? segRect : box.getBoundingClientRect?.();
         const pw = Number(pRect?.width) || Number(player?.clientWidth) || 0;
         const ph = Number(pRect?.height) || Number(player?.clientHeight) || 0;
         const bw = Number(bRect?.width) || Number(box.offsetWidth) || 0;
@@ -4200,7 +4242,7 @@ function bindFallbackBoxDrag(box, player, doc, win) {
             maxT: Math.max(4, ph > 0 ? ph - bh - 4 : origTop + 600),
             moved: false
         };
-        box.style.cursor = 'grabbing';
+        setCursor('grabbing');
         setFrameVisible(true, true);
         if (ev?.pointerId != null) {
             try { box.setPointerCapture?.(ev.pointerId); } catch {}
@@ -4249,25 +4291,30 @@ function ensureFallbackBox(player, doc, win) {
     }
     const isShorts = Boolean(player.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
     const cw = Number(player.clientWidth) || (isShorts ? 380 : 900);
-    const fontPx = Math.round(Math.max(isShorts ? 19 : 16, Math.min(isShorts ? 24 : 30, cw * (isShorts ? 0.058 : 0.024))));
+    const fontPx = isShorts
+        ? Math.round(Math.max(16, Math.min(20, cw * 0.044)))
+        : Math.round(Math.max(16, Math.min(30, cw * 0.024)));
     Object.assign(box.style, {
         position: 'absolute',
-        width: 'max-content',
-        maxWidth: isShorts ? '90%' : '64%',
         overflow: 'hidden',
         zIndex: '200',
-        pointerEvents: 'auto',
-        cursor: 'grab',
+        background: 'transparent',
         userSelect: 'none',
         touchAction: 'none',
-        border: '1px solid transparent',
+        border: 'none',
         borderRadius: '0px',
-        padding: '2px',
-        textAlign: isShorts ? 'center' : 'left'
+        padding: '0px',
+        boxSizing: 'border-box',
+        textAlign: 'center'
     });
     if (box.getAttribute?.('data-supratube-custom-pos') !== '1') {
         const savedPos = loadSavedCaptionPos(win, isShorts);
         applyBoxPositionStyle(box, player, isShorts, savedPos);
+    } else {
+        box.style.width = 'max-content';
+        box.style.right = 'auto';
+        box.style.maxWidth = isShorts ? '92%' : '84%';
+        box.style.pointerEvents = 'auto';
     }
     bindFallbackBoxDrag(box, player, doc, win);
     const segEl = box.children?.[0];
@@ -4275,8 +4322,9 @@ function ensureFallbackBox(player, doc, win) {
         configureSegWrapperStyle(segEl, {
             isShorts,
             fontPx,
-            fontWeight: isShorts ? '600' : '400',
-            align: isShorts ? 'center' : 'left'
+            fontWeight: isShorts ? '500' : '400',
+            align: 'center',
+            interactive: true
         });
     }
     return box;
@@ -4318,8 +4366,8 @@ function ensureShortsCaptionStyle(doc) {
         '    margin-left: 0 !important;',
         '    margin-right: 0 !important;',
         '    transform: translateX(-50%) !important;',
-        '    width: max-content !important;',
-        '    max-width: 90% !important;',
+        '    width: 92% !important;',
+        '    max-width: 92% !important;',
         '    text-align: center !important;',
         '    box-sizing: border-box !important;',
         '}',
@@ -4330,6 +4378,9 @@ function ensureShortsCaptionStyle(doc) {
         '    white-space: normal !important;',
         '}',
         '#shorts-player .ytp-caption-segment, ytd-reel-video-renderer .ytp-caption-segment, ytd-shorts .ytp-caption-segment {',
+        '    display: inline !important;',
+        '    box-decoration-break: clone !important;',
+        '    -webkit-box-decoration-break: clone !important;',
         '    font-size: clamp(18px, 1.55vw, 21px) !important;',
         '    line-height: 1.28 !important;',
         '    padding: 2px 7px !important;',
@@ -5504,6 +5555,16 @@ function findActiveChunkText(chunks, timeSec) {
     return '';
 }
 
+function computeCaptionMaxLineChars(player, isShorts, fontPx) {
+    const cw = Number(player?.clientWidth) || (isShorts ? 380 : 900);
+    if (isShorts) {
+        const px = Math.max(14, Number(fontPx) || 17);
+        return Math.max(18, Math.min(25, Math.floor((cw * 0.86) / (px * 0.62))));
+    }
+    const px = Math.max(16, Number(fontPx) || 22);
+    return Math.max(28, Math.min(40, Math.floor((cw * 0.80) / (px * 0.58))));
+}
+
 function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks, onCaptionVisible = null }) {
     const ctrl = getFallbackCtrl(win);
     if (typeof ctrl.stopLoop === 'function') {
@@ -5520,6 +5581,8 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks, on
     let lastRenderedFont = 0;
     let lastRenderedRollKey = '';
     let cachedBox = null;
+    let cachedMaxLineChars = 40;
+    let cachedIsShorts = false;
     let lastHousekeepingMs = 0;
     let nativeHidden = false;
     const runHousekeeping = force => {
@@ -5545,6 +5608,10 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks, on
         }
         cachedBox = ensureFallbackBox(player, doc, win);
         if (!cachedBox) return null;
+        cachedIsShorts = Boolean(player?.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
+        const segForWidth = cachedBox.children?.[0];
+        const fontForWidth = segForWidth?.__supratubeLineStyle?.fontPx || (cachedIsShorts ? 17 : 22);
+        cachedMaxLineChars = computeCaptionMaxLineChars(player, cachedIsShorts, fontForWidth);
         nativeHidden = Boolean(!ctrl.whisperManualForce && hasVisibleNativeCaptions(player));
         if (nativeHidden) {
             cachedBox.style.display = 'none';
@@ -5558,33 +5625,27 @@ function startFallbackSyncLoop({ player, video, videoId, doc, win, getChunks, on
         if (!box || nativeHidden) return;
         const t = Number(video?.currentTime) || 0;
         const activeList = getChunks();
-        const isShorts = Boolean(player?.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
+        const isShorts = cachedIsShorts;
         const segEl = box.children?.[0];
-        let formatted = '';
-        let rollKey = '';
-        if (isShorts) {
-            const txt = findActiveChunkText(activeList, t);
-            formatted = txt ? formatTraditionalTwoLines(txt, 32) : '';
-        } else {
-            const roll = resolveRollupCueDisplay(activeList, t, {
-                maxLineChars: 40,
-                progressive: true,
-                leadSec: video?.paused ? 0 : 0.16
-            });
-            formatted = roll.text;
-            rollKey = roll.rollKey;
-        }
+        const curFont = segEl?.__supratubeLineStyle?.fontPx || (isShorts ? 17 : 22);
+        const maxLineChars = cachedMaxLineChars || (isShorts ? 22 : 40);
+        const roll = resolveRollupCueDisplay(activeList, t, {
+            maxLineChars,
+            progressive: true,
+            leadSec: video?.paused ? 0 : 0.16
+        });
+        const formatted = roll.text;
+        const rollKey = roll.rollKey;
         if (formatted && typeof onCaptionVisible === 'function') {
             onCaptionVisible(formatted);
         }
-        const curFont = segEl?.__supratubeLineStyle?.fontPx || 0;
         const needsDomRender = Boolean(segEl && (formatted !== lastRenderedTxt || rollKey !== lastRenderedRollKey || curFont !== lastRenderedFont || (formatted && !segEl.children?.length)));
         if (!needsDomRender) return;
 
         lastRenderedTxt = formatted;
         lastRenderedRollKey = rollKey;
         lastRenderedFont = curFont;
-        renderOverlayCaptionLines(segEl, formatted, doc, { isShorts, align: isShorts ? 'center' : 'left', rollKey });
+        renderOverlayCaptionLines(segEl, formatted, doc, { isShorts, align: 'center', rollKey });
         const nextDisplay = formatted ? 'block' : 'none';
         if (box.style.display !== nextDisplay) box.style.display = nextDisplay;
         if (formatted && box.getAttribute?.('data-supratube-custom-pos') === '1') {
@@ -8455,10 +8516,11 @@ function startAiPretranscribeFallback({
                 if (!cleaned) return;
                 const finalLine = await translateAiTextImmediate(cleaned, wantBase, requestFn, spokenLang);
                 if (!finalLine || !isStillRunningSession() || isTimeCovered(Number(video?.currentTime) || 0)) return;
+                const isShortsHere = Boolean(player?.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
                 provisionalCues = [{
                     start: sliceStartSec,
                     end: Math.max(sliceEndSec, sliceStartSec + 3.5),
-                    text: formatTraditionalTwoLines(finalLine, 42)
+                    text: formatTraditionalTwoLines(finalLine, isShortsHere ? 24 : 42)
                 }];
                 cueTimelineVer++;
                 ctrl.tickFallbackLoop?.();
@@ -8869,8 +8931,8 @@ function startWhisperLiveFallback({
 
     const isShortsPlayer = Boolean(player?.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
     const liveSegmenter = createLiveTraditionalSegmenter({
-        maxCueChars: isShortsPlayer ? 58 : 76,
-        maxLineChars: isShortsPlayer ? 32 : 42
+        maxCueChars: isShortsPlayer ? 46 : 76,
+        maxLineChars: isShortsPlayer ? 24 : 42
     });
     const cornerLangLabel = formatAiCornerLangLabel(wantBase);
     let fadeTimer = null;
@@ -8906,7 +8968,7 @@ function startWhisperLiveFallback({
         const formatted = text
             ? (segMeta
                 ? liveSegmenter.push(text, { mode: segMeta.mode || 'final', leadPunct: segMeta.leadPunct || '', isShorts: isShortsPlayer })
-                : formatTraditionalTwoLines(text, isShortsPlayer ? 32 : 42))
+                : formatTraditionalTwoLines(text, isShortsPlayer ? 24 : 42))
             : '';
         if (!formatted) return;
         if (!cornerConfigShown) {
@@ -8916,7 +8978,7 @@ function startWhisperLiveFallback({
         const box = ensureFallbackBox(player, doc, win);
         if (!box) return;
         const segEl = box.children?.[0];
-        if (segEl) renderOverlayCaptionLines(segEl, formatted, doc, { isShorts: isShortsPlayer, align: isShortsPlayer ? 'center' : 'left' });
+        if (segEl) renderOverlayCaptionLines(segEl, formatted, doc, { isShorts: isShortsPlayer, align: 'center' });
         box.style.display = formatted ? 'block' : 'none';
         if (formatted) reclampFallbackBoxPosition(box, player, doc, win);
         clearTimeout(fadeTimer);
@@ -8939,7 +9001,7 @@ function startWhisperLiveFallback({
             if (box) {
                 const segEl = box.children?.[0];
                 const isShorts = Boolean(player.id === 'shorts-player' || isShortsUrl(win?.location?.pathname || ''));
-                if (segEl) renderOverlayCaptionLines(segEl, `Subtítulos IA: ${msg}`, doc, { isShorts, align: isShorts ? 'center' : 'left' });
+                if (segEl) renderOverlayCaptionLines(segEl, `Subtítulos IA: ${msg}`, doc, { isShorts, align: 'center' });
                 box.style.display = 'block';
                 const clearErrTimer = setTimeout(() => {
                     if (!getFallbackCtrl(win).activeVid) {

@@ -880,14 +880,14 @@ test('Shorts Subtítulos IA survives capture-phase bindManualCaptionListeners, p
             translated: 'Hola desde el Short en vivo.'
         }
     }));
-    assert.equal(box.children[0]?.textContent, 'Hola desde el Short en vivo.');
+    assert.equal(box.children[0]?.textContent, 'Hola desde\nel Short en vivo.');
     assert.equal(box.style.display, 'block');
 
     // Clicking unrelated items in the Shorts root 3-dots menu (e.g. Descripción) must NOT kill AI captions.
     simulateTrustedClick(menuItems['Descripción'].children[0]);
     await new Promise(r => setTimeout(r, 80));
     assert.equal(isManualAiCaptionsActive(win, 'sHoRtId1234'), true);
-    assert.equal(shortsPlayer.querySelector('#supratube-fallback-captions')?.children[0]?.textContent, 'Hola desde el Short en vivo.');
+    assert.equal(shortsPlayer.querySelector('#supratube-fallback-captions')?.children[0]?.textContent, 'Hola desde\nel Short en vivo.');
 
     // Clicking the native Subtítulos item in the Shorts 3-dots menu DOES turn off AI captions cleanly.
     simulateTrustedClick(menuItems['Subtítulos'].children[0]);

@@ -1588,9 +1588,11 @@ test('Shorts subtitles use larger readable font size for both native CSS and fal
     }));
     const fb = elements.get('supratube-fallback-captions');
     assert.ok(fb);
-    assert.equal(fb.style.width, 'max-content');
+    assert.equal(fb.style.width, '92%');
+    assert.equal(fb.style.left, '4%');
+    assert.equal(fb.style.transform, 'none');
     const px = parseInt(fb.children[0].style.fontSize, 10);
-    assert.ok(px >= 19, `expected Shorts fallback font >= 19px, got ${px}`);
+    assert.ok(px >= 16 && px <= 20, `expected Shorts fallback font between 16px and 20px, got ${px}`);
     clearFallbackCaptions(fakeDoc, fakeWin);
 });
 
@@ -2050,17 +2052,20 @@ test('manual [IA] survives in-flight auto fallback, keeps paused readiness banne
     await new Promise(r => setTimeout(r, 30));
     assert.ok(translateRequests.some(u => u.includes('translate.googleapis.com')));
     assert.equal(box?.children[0]?.textContent, 'Soy Iron Man.');
-    assert.equal(box?.style.left, '20%');
+    assert.equal(box?.style.left, '8%');
+    assert.equal(box?.style.width, '84%');
     assert.equal(box?.style.bottom, '9.5%');
     assert.equal(box?.style.transform, 'none');
-    assert.equal(box?.style.textAlign, 'left');
-    assert.equal(box?.children[0]?.style.display, 'inline-flex');
-    assert.equal(box?.children[0]?.style.flexDirection, 'column');
-    assert.equal(box?.children[0]?.style.gap, '0px');
-    assert.equal(box?.children[0]?.children?.[0]?.style.display, 'inline-block');
-    assert.equal(box?.children[0]?.children?.[0]?.style.lineHeight, '1.24');
-    assert.equal(box?.children[0]?.children?.[0]?.style.padding, '0.09em 0.34em');
-    assert.equal(box?.children[0]?.children?.[0]?.style.borderRadius, '0px');
+    assert.equal(box?.style.textAlign, 'center');
+    assert.equal(box?.children[0]?.style.display, 'inline-block');
+    assert.equal(box?.children[0]?.children?.[0]?.style.display, 'block');
+    assert.equal(box?.children[0]?.children?.[0]?.style.background, 'transparent');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.display, 'inline');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.boxDecorationBreak, 'clone');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.WebkitBoxDecorationBreak, 'clone');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.lineHeight, '1.32');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.padding, '0.06em 0.32em');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.borderRadius, '0px');
 
     clearFallbackCaptions(fakeDoc, fakeWin);
 });
@@ -2508,8 +2513,9 @@ test('fallback caption overlay is draggable inside Watch and Shorts players, per
         });
         const box = elements.get('supratube-fallback-captions');
         assert.ok(box, `${playerId} created caption overlay`);
-        assert.equal(box.style.pointerEvents, 'auto');
-        assert.equal(box.style.cursor, 'grab');
+        assert.equal(box.style.pointerEvents, 'none');
+        assert.equal(box.children[0].style.pointerEvents, 'auto');
+        assert.equal(box.children[0].style.cursor, 'grab');
 
         let stoppedClick = false;
         box.emit('click', { stopPropagation: () => { stoppedClick = true; } });
@@ -2553,7 +2559,8 @@ test('fallback caption overlay is draggable inside Watch and Shorts players, per
 
         nextBox.emit('dblclick', { stopPropagation: () => {}, preventDefault: () => {} });
         assert.equal(nextBox.getAttribute('data-supratube-custom-pos'), null);
-        assert.equal(nextBox.style.left, pathname === '/watch' ? '20%' : '50%');
+        assert.equal(nextBox.style.left, pathname === '/watch' ? '8%' : '4%');
+        assert.equal(nextBox.style.width, pathname === '/watch' ? '84%' : '92%');
 
         clearFallbackCaptions(doc, win);
     }
@@ -2881,13 +2888,12 @@ test('AI mode purges stale v1 corner drag position, places corner notice top-lef
     assert.equal(cornerBox?.style.left, '5.5%');
     assert.equal(cornerBox?.style.top, '7.5%');
     assert.equal(cornerBox?.children[0]?.textContent, 'Español (generado automáticamente)\nHaz clic en ⚙ para acceder a la configuración.');
-    assert.equal(box?.style.left, '20%');
+    assert.equal(box?.style.left, '8%');
+    assert.equal(box?.style.width, '84%');
     assert.equal(box?.style.bottom, '9.5%');
     assert.equal(box?.style.transform, 'none');
-    assert.equal(box?.style.textAlign, 'left');
-    assert.equal(box?.children[0]?.style.display, 'inline-flex');
-    assert.equal(box?.children[0]?.style.flexDirection, 'column');
-    assert.equal(box?.children[0]?.style.gap, '0px');
+    assert.equal(box?.style.textAlign, 'center');
+    assert.equal(box?.children[0]?.style.display, 'inline-block');
 
     const long132 = 'Sale de tu móvil junto a un identificador y el de la persona a la que estás escribiendo hacia los servidores. Entonces, saben incluso';
     const longFormattedLines = formatTraditionalTwoLines(long132, 42).split('\n');
@@ -2904,10 +2910,14 @@ test('AI mode purges stale v1 corner drag position, places corner notice top-lef
     }));
     emitCap('pepito dijo', 'pepito dijo');
     assert.equal(box?.children[0]?.textContent, 'Pepito dijo');
-    assert.equal(box?.children[0]?.children?.[0]?.style.display, 'inline-block');
-    assert.equal(box?.children[0]?.children?.[0]?.style.lineHeight, '1.24');
-    assert.equal(box?.children[0]?.children?.[0]?.style.padding, '0.09em 0.34em');
-    assert.equal(box?.children[0]?.children?.[0]?.style.borderRadius, '0px');
+    assert.equal(box?.children[0]?.children?.[0]?.style.display, 'block');
+    assert.equal(box?.children[0]?.children?.[0]?.style.background, 'transparent');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.display, 'inline');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.boxDecorationBreak, 'clone');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.WebkitBoxDecorationBreak, 'clone');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.lineHeight, '1.32');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.padding, '0.06em 0.32em');
+    assert.equal(box?.children[0]?.children?.[0]?.children?.[0]?.style.borderRadius, '0px');
     emitCap('. Lo mas importante', '. Lo mas importante');
     assert.equal(box?.children[0]?.textContent, 'Pepito dijo. Lo mas importante');
     emitCap('que piñas del monje', 'que piñas del monje');
@@ -2934,7 +2944,13 @@ test('renderOverlayCaptionLines creates stacked non-overlapping square-cornered 
         getAttribute(k) { return this.attrs[k] ?? null; },
         removeAttribute(k) { delete this.attrs[k]; },
         querySelector(sel) {
-            if (sel === '.supratube-yt-gear-icon') return this.children.find(c => c?.className === 'supratube-yt-gear-icon') || null;
+            if (sel === '.supratube-yt-gear-icon') {
+                for (const c of this.children) {
+                    if (c?.className === 'supratube-yt-gear-icon') return c;
+                    const nested = c?.querySelector?.(sel);
+                    if (nested) return nested;
+                }
+            }
             return null;
         },
         querySelectorAll() { return []; },
@@ -2957,26 +2973,31 @@ test('renderOverlayCaptionLines creates stacked non-overlapping square-cornered 
     };
 
     const seg1 = createNode('span');
-    renderOverlayCaptionLines(seg1, 'Una línea corta', fakeDoc, { isShorts: false, fontPx: 22, align: 'left' });
-    assert.equal(seg1.style.display, 'inline-flex');
-    assert.equal(seg1.style.flexDirection, 'column');
-    assert.equal(seg1.style.gap, '0px');
+    renderOverlayCaptionLines(seg1, 'Una línea corta', fakeDoc, { isShorts: false, fontPx: 22, align: 'center' });
+    assert.equal(seg1.style.display, 'inline-block');
     assert.equal(seg1.children.length, 1);
-    assert.equal(seg1.children[0].style.borderRadius, '0px');
-    assert.equal(seg1.children[0].style.lineHeight, '1.24');
-    assert.equal(seg1.children[0].style.padding, '0.09em 0.34em');
+    assert.equal(seg1.children[0].className, 'supratube-caption-row');
+    assert.equal(seg1.children[0].style.display, 'block');
+    assert.equal(seg1.children[0].style.background, 'transparent');
+    assert.equal(seg1.children[0].children[0].className, 'supratube-caption-line');
+    assert.equal(seg1.children[0].children[0].style.display, 'inline');
+    assert.equal(seg1.children[0].children[0].style.boxDecorationBreak, 'clone');
+    assert.equal(seg1.children[0].children[0].style.WebkitBoxDecorationBreak, 'clone');
+    assert.equal(seg1.children[0].children[0].style.borderRadius, '0px');
+    assert.equal(seg1.children[0].children[0].style.lineHeight, '1.32');
+    assert.equal(seg1.children[0].children[0].style.padding, '0.06em 0.32em');
 
     const seg2 = createNode('span');
-    renderOverlayCaptionLines(seg2, 'En cuanto te encuentres mejor, les llamaré\nteléfono. Mejor', fakeDoc, { isShorts: false, fontPx: 22, align: 'left' });
+    renderOverlayCaptionLines(seg2, 'En cuanto te encuentres mejor, les llamaré\nteléfono. Mejor', fakeDoc, { isShorts: false, fontPx: 22, align: 'center' });
     assert.equal(seg2.children.length, 2);
-    assert.equal(seg2.children[0].style.borderRadius, '0px');
-    assert.equal(seg2.children[1].style.borderRadius, '0px');
+    assert.equal(seg2.children[0].children[0].style.borderRadius, '0px');
+    assert.equal(seg2.children[1].children[0].style.borderRadius, '0px');
 
     const segShorts = createNode('span');
-    renderOverlayCaptionLines(segShorts, 'Línea corta\nSegunda línea mucho más larga', fakeDoc, { isShorts: true, fontPx: 22, align: 'center' });
-    assert.equal(segShorts.style.alignItems, 'center');
-    assert.equal(segShorts.children[0].style.borderRadius, '0px');
-    assert.equal(segShorts.children[1].style.borderRadius, '0px');
+    renderOverlayCaptionLines(segShorts, 'Línea corta\nSegunda línea mucho más larga', fakeDoc, { isShorts: true, fontPx: 18, align: 'center' });
+    assert.equal(segShorts.children[0].style.textAlign, 'center');
+    assert.equal(segShorts.children[0].children[0].style.borderRadius, '0px');
+    assert.equal(segShorts.children[1].children[0].style.borderRadius, '0px');
 
     const gearBanner = createNode('span');
     renderOverlayCaptionLines(
@@ -3726,7 +3747,7 @@ test('Watch left-aligned upward roll-up carousel, finite loading banner, and lon
     assert.equal(animCalls.length, 0);
     renderOverlayCaptionLines(segNode, d1Start.text, fakeDoc, { isShorts: false, align: 'left', rollKey: d1Start.rollKey });
     assert.equal(animCalls.length, 1);
-    assert.equal(animCalls[0].kf[0].transform, 'translateY(1.24em)');
+    assert.equal(animCalls[0].kf[0].transform, 'translateY(1.32em)');
     renderOverlayCaptionLines(segNode, d1Mid.text, fakeDoc, { isShorts: false, align: 'left', rollKey: d1Mid.rollKey });
     assert.equal(animCalls.length, 1); // no redundant bounce during progressive word reveal!
     renderOverlayCaptionLines(segNode, d2Start.text, fakeDoc, { isShorts: false, align: 'left', rollKey: d2Start.rollKey });
@@ -4838,4 +4859,144 @@ test('page-hook MSE tap captures initSeg under platformLite and never leaks segm
     // SPA navigation to Video B: must NOT leak Video A's segments
     const segsB = win.__supratubeAudioTap.getSegments('spaVidB0002', { buffered: makeBuffered([[0, 10]]) });
     assert.equal(segsB.length, 0);
+});
+
+test('Shorts AI roll-up stays <= 2 compact lines across 3s+ segments and loops inside a fixed centered canvas with tight text-only background', () => {
+    const elements = new Map();
+    const listeners = new Map();
+    const vidListeners = new Map();
+    const createNode = tag => ({
+        nodeType: 1,
+        tagName: String(tag || 'div').toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        attrs: {},
+        style: {},
+        children: [],
+        get firstChild() { return this.children[0] || null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.className = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        removeAttribute(k) { delete this.attrs[k]; },
+        appendChild(c) {
+            if (c && typeof c === 'object') {
+                c.parentElement = this;
+                if (!c.isText) this.children.push(c);
+                if (c.id) elements.set(c.id, c);
+            }
+            return c;
+        },
+        removeChild(c) {
+            const idx = this.children.indexOf(c);
+            if (idx >= 0) this.children.splice(idx, 1);
+            return c;
+        },
+        remove() { if (this.id) elements.delete(this.id); },
+        addEventListener(ev, fn) { if (!vidListeners.has(ev)) vidListeners.set(ev, new Set()); vidListeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { vidListeners.get(ev)?.delete(fn); },
+        querySelector() { return null; },
+        querySelectorAll() { return []; }
+    });
+    const videoEl = createNode('video');
+    videoEl.currentTime = 0;
+    videoEl.paused = false;
+    const player = createNode('div');
+    player.id = 'shorts-player';
+    player.clientWidth = 360;
+    player.clientHeight = 640;
+    player.getVideoData = () => ({ video_id: 'shortRoll01' });
+    player.querySelector = sel => {
+        if (sel === 'video') return videoEl;
+        if (sel === '#supratube-fallback-captions') return elements.get('supratube-fallback-captions') || null;
+        if (sel === '#supratube-ai-corner-box') return elements.get('supratube-ai-corner-box') || null;
+        return null;
+    };
+    const doc = {
+        documentElement: { dataset: { supratubeWhisperBridge: '1' }, setAttribute() {}, removeAttribute() {} },
+        head: createNode('head'),
+        createElement: tag => createNode(tag),
+        createTextNode: txt => ({ isText: true, textContent: txt }),
+        getElementById: id => elements.get(id) || null,
+        querySelector: sel => (sel === 'video' ? videoEl : null),
+        querySelectorAll: () => []
+    };
+    const win = {
+        location: { href: 'https://www.youtube.com/shorts/shortRoll01', pathname: '/shorts/shortRoll01' },
+        __supratubeAudioTap: { installed: true, getSegments: () => [] },
+        CustomEvent: class { constructor(t, i) { this.type = t; this.detail = i?.detail; } },
+        addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        removeEventListener(ev, fn) { listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) { for (const fn of [...(listeners.get(ev?.type) || [])]) fn(ev); },
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval
+    };
+
+    const ok = startManualAiCaptions({
+        player,
+        videoId: 'shortRoll01',
+        userLang: 'es',
+        doc,
+        win,
+        requestFn: async () => ({ status: 200, text: '' })
+    });
+    assert.equal(ok, true);
+
+    win.dispatchEvent(new win.CustomEvent('supratube-whisper-evt', {
+        detail: {
+            kind: 'srt_segment',
+            videoId: 'shortRoll01',
+            segId: 'seg0',
+            startSec: 0,
+            endSec: 10,
+            validStartSec: 0,
+            validEndSec: 10,
+            cues: [
+                { start: 0, end: 5, text: 'importante. Esa información se conoció antes de este último derrame en la cordillera.' },
+                { start: 5, end: 10, text: 'que se encuentra a más de 3,000 m de altura y de manera incompleta uno de los episodios' }
+            ]
+        }
+    }));
+
+    const box = elements.get('supratube-fallback-captions');
+    const segEl = box?.children?.[0];
+    assert.ok(box && segEl);
+
+    const checkAt = timeSec => {
+        videoEl.currentTime = timeSec;
+        for (const fn of (vidListeners.get('timeupdate') || [])) fn();
+        assert.equal(box.style.left, '4%');
+        assert.equal(box.style.width, '92%');
+        assert.equal(box.style.textAlign, 'center');
+        assert.equal(box.style.pointerEvents, 'none');
+        assert.ok(segEl.children.length >= 1 && segEl.children.length <= 2, `t=${timeSec} expected <= 2 rows, got ${segEl.children.length}`);
+        for (const row of segEl.children) {
+            assert.equal(row.className, 'supratube-caption-row');
+            assert.equal(row.style.display, 'block');
+            assert.equal(row.style.background, 'transparent');
+            const line = row.children[0];
+            assert.equal(line.className, 'supratube-caption-line');
+            assert.equal(line.style.display, 'inline');
+            assert.equal(line.style.boxDecorationBreak, 'clone');
+            assert.equal(line.style.WebkitBoxDecorationBreak, 'clone');
+            assert.ok(String(line.textContent || '').length <= 25, `t=${timeSec} line too long (${line.textContent.length}): ${line.textContent}`);
+        }
+    };
+
+    checkAt(1);
+    checkAt(4.2);
+    checkAt(7.5);
+    checkAt(0.5);
+
+    clearFallbackCaptions(doc, win);
+});
+
+test('Shorts live traditional segmenter caps cues at <= 2 lines and <= 24 chars per line', () => {
+    const seg = createLiveTraditionalSegmenter({ maxCueChars: 46, maxLineChars: 24 });
+    const sample = 'importante. Esa información se conoció antes de este último derrame que se encuentra a más de 3,000 m de altura en plena cordillera.';
+    const out = seg.push(sample, { mode: 'final', isShorts: true, nowMs: 4000 });
+    const lines = out.split('\n').filter(Boolean);
+    assert.ok(lines.length >= 1 && lines.length <= 2, `expected <= 2 lines, got ${lines.length}`);
+    assert.ok(lines.every(l => l.length <= 24), `expected all lines <= 24 chars, got: ${JSON.stringify(lines)}`);
 });
