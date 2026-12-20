@@ -24,6 +24,7 @@
     const SETTINGS_KEY = 'supratube_settings';
     const DEFAULT_SETTINGS = {
         adSkip: true,
+        antiAdblock: true,
         sponsorBlock: true,
         greenBar: true,
         auto1080p: true,

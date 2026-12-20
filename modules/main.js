@@ -370,24 +370,43 @@ function setupObservers() {
             attributeFilter: ['class', 'style']
         });
 
-        if (document.body) {
+        const obsRoot = document.documentElement || document.body;
+        if (obsRoot) {
+            const ENFORCE_TAGS = new Set([
+                'YTD-ENFORCEMENT-MESSAGE-VIEW-MODEL',
+                'TP-YT-PAPER-DIALOG',
+                'YT-DIALOG-VIEW-MODEL',
+                'YT-DIALOG-CONTAINER',
+                'TP-YT-IRON-OVERLAY-BACKDROP',
+                'YT-PLAYABILITY-ERROR-SUPPORTED-RENDERERS',
+                'YT-NOTIFICATION-ACTION-RENDERER'
+            ]);
+            const scheduleEnforceKill = () => {
+                if (S._enforceTimer || S._tornDown) return;
+                S._enforceTimer = setTimeout(() => {
+                    S._enforceTimer = null;
+                    if (!S._tornDown && S.settings.antiAdblock !== false) {
+                        dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
+                    }
+                }, 40);
+            };
             S._bodyObserver = new MutationObserver(mutations => {
-                if (!S.settings.adSkip) return;
+                if (S.settings.antiAdblock === false) return;
                 for (const m of mutations) {
                     for (const node of m.addedNodes) {
                         if (node.nodeType !== 1) continue;
                         if (
-                            node.tagName === 'YTD-ENFORCEMENT-MESSAGE-VIEW-MODEL' ||
-                            node.tagName === 'TP-YT-PAPER-DIALOG' ||
-                            node.querySelector?.('ytd-enforcement-message-view-model')
+                            ENFORCE_TAGS.has(node.tagName) ||
+                            node.getAttribute?.('role') === 'dialog' ||
+                            node.querySelector?.('ytd-enforcement-message-view-model, tp-yt-paper-dialog, yt-dialog-view-model')
                         ) {
-                            setTimeout(() => dismissEnforcement(document, window), 80);
+                            scheduleEnforceKill();
                             return;
                         }
                     }
                 }
             });
-            S._bodyObserver.observe(document.body, { childList: true, subtree: false });
+            S._bodyObserver.observe(obsRoot, { childList: true, subtree: true });
         }
     }, 250);
 }
@@ -454,6 +473,9 @@ function onNavigate() {
         }
         setupObservers();
         runAdPass();
+        if (S.settings.antiAdblock !== false) {
+            dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
+        }
         S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: vid });
     }, 350);
 }
@@ -464,6 +486,8 @@ function teardown() {
     S._tornDown = true;
     clearTimeout(S._navTimer);
     S._navTimer = null;
+    clearTimeout(S._enforceTimer);
+    S._enforceTimer = null;
     clearSubTimers();
     clearInterval(S._mainInterval);
     S._mainInterval = null;
@@ -495,6 +519,9 @@ function boot() {
         document.documentElement.dataset.supratubeVersion = CFG.version;
     }
     injectAdStyles(document);
+    if (S.settings.antiAdblock !== false) {
+        dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
+    }
     bindManualCaptionListeners(document, window, null, () => {
         const vid = S.videoId;
         const wasFallback = isFallbackCaptionsActive(window, vid);
@@ -619,6 +646,9 @@ function boot() {
                 S.adState.wasAdShowing = false;
             }
         }
+        if (nextSettings.antiAdblock !== false) {
+            dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: activeVid });
+        }
         refreshProgressBar();
         if (S.videoId) {
             apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p);
@@ -652,7 +682,9 @@ function boot() {
             onNavigate();
         }
         if (S.settings.adSkip) runAdPass();
-        else dismissEnforcement(document, window);
+        if (S.settings.antiAdblock !== false) {
+            dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
+        }
         if (S.settings.sponsorBlock && S.settings.greenBar && S.sbSegments.length && !document.getElementById('supratube-sb-track')) {
             refreshProgressBar();
         }

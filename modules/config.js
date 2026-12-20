@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.37',
+    version: '1.0.38',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -22,6 +22,7 @@ export const ORDEN_MODULOS = Object.freeze([
 
 export const DEFAULT_SETTINGS = Object.freeze({
     adSkip: true,
+    antiAdblock: true,
     sponsorBlock: true,
     greenBar: true,
     auto1080p: true,
@@ -44,8 +45,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Mantiene activo el icono IA al cambiar de modelo',
-    'Muestra un aviso en pantalla al cambiar el modelo IA'
+    'Agrega bloqueo real del aviso anti-adblock de YouTube',
+    'Cierra el cartel de extensiones y reanuda el video solo'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({
@@ -119,9 +120,19 @@ export const SKIP_SELECTORS = Object.freeze([
 
 export const ENFORCEMENT_SELS = Object.freeze([
     'ytd-enforcement-message-view-model',
+    '.ytd-enforcement-message-view-model',
     'yt-playability-error-supported-renderers',
     '[id="enforcement-message"]',
     'yt-player-error-message-renderer'
+]);
+
+export const ENFORCEMENT_OBJ_KEYS = Object.freeze([
+    'enforcementMessageViewModel',
+    'bkaEnforcementMessageViewModel',
+    'adBlockMessageViewModel',
+    'enforcementMessage',
+    'adBlockerOverlay',
+    'adBlockDetected'
 ]);
 
 export const AD_PRUNE_KEYS = Object.freeze([
