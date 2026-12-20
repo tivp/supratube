@@ -580,6 +580,70 @@
         } catch {}
     }
 
+    // Early Shorts Polymer memory leak fix (Open YouTube Optimizer) + ambient/animation flags
+    if (!window.__supratubePolymerMemFix) {
+        try {
+            const shortsBoostOn = localStorage.getItem('supratube_shorts_boost_enabled') !== '0';
+            if (shortsBoostOn) {
+                const proto = window.Element?.prototype;
+                const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'usePatchedLifecycles') : null;
+                if (proto && (!desc || desc.configurable !== false)) {
+                    const wm = new WeakMap();
+                    const resetTags = new Set([
+                        'yt-player-seek-continuation',
+                        'yt-payments-manager',
+                        'yt-visibility-monitor',
+                        'yt-live-chat-replay-continuation',
+                        'yt-reload-continuation',
+                        'yt-timed-continuation'
+                    ]);
+                    Object.defineProperty(proto, 'usePatchedLifecycles', {
+                        configurable: true,
+                        enumerable: false,
+                        get() {
+                            const val = wm.get(this);
+                            if (val === undefined) return true;
+                            if (val === 0) return false;
+                            if (val && !this.isConnected && !this.classList?.contains?.('style-scope')) return false;
+                            return val;
+                        },
+                        set(nv) {
+                            const tag = String(this.nodeName || '').toLowerCase();
+                            let nextVal = nv;
+                            if (resetTags.has(tag)) nextVal = 0;
+                            else if ((tag === 'yt-attributed-string' || tag === 'yt-image') && !(this.classList && this.classList.length > 0)) nextVal = 0;
+                            wm.set(this, nextVal);
+                        }
+                    });
+                    window.__supratubePolymerMemFix = true;
+                }
+                if (String(window.location?.pathname || '').startsWith('/shorts/')) {
+                    const shortsFlags = {
+                        web_animated_actions: false,
+                        web_animated_like: false,
+                        web_animated_like_lazy_load: false,
+                        smartimation_background: false,
+                        kevlar_measure_ambient_mode_idle: false,
+                        kevlar_watch_cinematics: false,
+                        kevlar_watch_cinematics_invisible: false,
+                        web_cinematic_theater_mode: false,
+                        web_cinematic_fullscreen: false,
+                        web_cinematic_masthead: false,
+                        enable_cinematic_blur_desktop_loading: false
+                    };
+                    const applyFlags = () => {
+                        try {
+                            if (window.ytcfg?.data_?.EXPERIMENT_FLAGS) Object.assign(window.ytcfg.data_.EXPERIMENT_FLAGS, shortsFlags);
+                            if (window.yt?.config_?.EXPERIMENT_FLAGS) Object.assign(window.yt.config_.EXPERIMENT_FLAGS, shortsFlags);
+                        } catch {}
+                    };
+                    applyFlags();
+                    document.addEventListener?.('DOMContentLoaded', applyFlags, { once: true });
+                }
+            }
+        } catch {}
+    }
+
     if (window.__supratubeGmPolyfillReady) {
         return;
     }

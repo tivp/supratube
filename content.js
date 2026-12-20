@@ -35,7 +35,8 @@
         aiTranslateLang: 'auto',
         aiSummary: true,
         transcriptDownload: true,
-        thumbnailDownload: true
+        thumbnailDownload: true,
+        shortsBoost: true
     };
 
     const syncSettingsToPage = (raw, dispatchEvent) => {
@@ -51,6 +52,7 @@
         try {
             localStorage.setItem('supratube_anti_adblock_enabled', merged.antiAdblock === false ? '0' : '1');
             localStorage.setItem('supratube_ad_skip_enabled', merged.adSkip === false ? '0' : '1');
+            localStorage.setItem('supratube_shorts_boost_enabled', merged.shortsBoost === false ? '0' : '1');
         } catch {}
         if (dispatchEvent) {
             window.dispatchEvent(new CustomEvent('supratube-settings-updated', { detail: merged }));

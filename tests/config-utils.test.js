@@ -16,7 +16,7 @@ import {
     gmRequest
 } from '../modules/utils.js';
 
-test('ORDEN_MODULOS lists all 10 runtime modules ending with main.js', () => {
+test('ORDEN_MODULOS lists all 11 runtime modules ending with main.js', () => {
     assert.deepEqual(ORDEN_MODULOS, [
         'config.js',
         'utils.js',
@@ -27,9 +27,11 @@ test('ORDEN_MODULOS lists all 10 runtime modules ending with main.js', () => {
         'subtitles.js',
         'ai-summary.js',
         'transcript-download.js',
+        'shorts-boost.js',
         'main.js'
     ]);
     assert.equal(DEFAULT_SETTINGS.adSkip, true);
+    assert.equal(DEFAULT_SETTINGS.shortsBoost, true);
     assert.equal(DEFAULT_SETTINGS.sponsorBlock, true);
     assert.equal(DEFAULT_SETTINGS.greenBar, true);
     assert.equal(DEFAULT_SETTINGS.auto1080p, true);

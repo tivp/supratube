@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.42',
+    version: '1.0.43',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -17,6 +17,7 @@ export const ORDEN_MODULOS = Object.freeze([
     'subtitles.js',
     'ai-summary.js',
     'transcript-download.js',
+    'shorts-boost.js',
     'main.js'
 ]);
 
@@ -33,7 +34,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     aiTranslateLang: 'auto',
     aiSummary: true,
     transcriptDownload: true,
-    thumbnailDownload: true
+    thumbnailDownload: true,
+    shortsBoost: true
 });
 
 /*
@@ -45,8 +47,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Oculta el aviso "¿El video se interrumpe?" en YouTube',
-    'Mejora la actualización en pestañas ya abiertas sin error 152-4'
+    'Agrega modo ligero para reducir el lag en YouTube Shorts',
+    'Evita carga extra de fondo al deslizar entre Shorts'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

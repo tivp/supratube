@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.42';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.43';
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -20,6 +20,7 @@ const ORDEN_MODULOS = [
     'subtitles.js',
     'ai-summary.js',
     'transcript-download.js',
+    'shorts-boost.js',
     'main.js'
 ];
 
@@ -36,7 +37,8 @@ const DEFAULT_SETTINGS_SYNC = {
     aiTranslateLang: 'auto',
     aiSummary: true,
     transcriptDownload: true,
-    thumbnailDownload: true
+    thumbnailDownload: true,
+    shortsBoost: true
 };
 
 const controladoresActivos = new Map();

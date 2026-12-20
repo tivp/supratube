@@ -1,5 +1,5 @@
 import { CFG } from './config.js';
-import { getVideoId, selectActivePlayer, readBridgeSettings, subscribeSettings, gmRequest } from './utils.js';
+import { getVideoId, isShortsUrl, selectActivePlayer, readBridgeSettings, subscribeSettings, gmRequest } from './utils.js';
 import { installLayer0AdPrune, injectAdStyles, trySkipAd, dismissEnforcement, clearAntiAdblockFallback, getAntiAdblockRotator } from './adblock.js';
 import { fetchSponsorSegments, renderGreenProgressBar, tickSponsorBlock } from './sponsorblock.js';
 import { apply1080pQuality } from './quality.js';
@@ -24,6 +24,7 @@ import {
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
+import { createShortsBoostController } from './shorts-boost.js';
 
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -33,6 +34,11 @@ const resolveTdFactory = () =>
     typeof createTranscriptDownloadController === 'function'
         ? createTranscriptDownloadController
         : (typeof __supratubeTdExports !== 'undefined' ? __supratubeTdExports?.createTranscriptDownloadController : null);
+
+const resolveShortsFactory = () =>
+    typeof createShortsBoostController === 'function'
+        ? createShortsBoostController
+        : null;
 
 const S = {
     settings: readBridgeSettings(document),
@@ -67,7 +73,14 @@ const S = {
             : { setEnabled() {}, setOptions() {}, scan() {}, destroy() {} };
     })(),
     _player: null,
+    _observedPlayer: null,
     _video: null,
+    _shortsCtrl: (() => {
+        const fn = resolveShortsFactory();
+        return typeof fn === 'function'
+            ? fn({ doc: document, win: window })
+            : { tick() { return false; }, destroy() {} };
+    })(),
     _videoListened: false,
     _adObserver: null,
     _bodyObserver: null,
@@ -246,7 +259,7 @@ async function runSubtitlesForCurrentVideo() {
         });
         const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
-        if (S.settings.transcriptDownload !== false || S.settings.autoSubtitles) {
+        if (!isShortsUrl(location.pathname) && (S.settings.transcriptDownload !== false || S.settings.autoSubtitles)) {
             prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
             if (isTabVisible()) {
                 startBackgroundAiPretranscribe({
@@ -323,6 +336,15 @@ function bindVideoEvents(video) {
 }
 
 function sbRafLoop(ts) {
+    const canRun = Boolean(
+        S.settings.sponsorBlock &&
+        S.sbSegments.length > 0 &&
+        (location.pathname.startsWith('/watch') || location.pathname.startsWith('/shorts'))
+    );
+    if (!canRun) {
+        S._sbRafId = null;
+        return;
+    }
     if (ts - S._lastSbTick >= 300) {
         S._lastSbTick = ts;
         tickSponsorBlock({
@@ -332,24 +354,30 @@ function sbRafLoop(ts) {
             enabled: S.settings.sponsorBlock
         });
     }
-    if (location.pathname.startsWith('/watch') || location.pathname.startsWith('/shorts')) {
-        S._sbRafId = requestAnimationFrame(sbRafLoop);
-    } else {
-        S._sbRafId = null;
-    }
+    S._sbRafId = requestAnimationFrame(sbRafLoop);
 }
 
 function ensureSBLoop() {
-    if (!S._sbRafId && (location.pathname.startsWith('/watch') || location.pathname.startsWith('/shorts'))) {
+    if (
+        !S._sbRafId &&
+        S.settings.sponsorBlock &&
+        S.sbSegments.length > 0 &&
+        (location.pathname.startsWith('/watch') || location.pathname.startsWith('/shorts'))
+    ) {
         S._sbRafId = requestAnimationFrame(sbRafLoop);
     }
 }
 
 function setupObservers() {
+    const curPlayer = getPlayer();
+    if (S._bodyObserver && S._adObserver && curPlayer && curPlayer.isConnected && S._observedPlayer === curPlayer) {
+        return;
+    }
     clearInterval(S._obsWaitInterval);
     S._obsWaitInterval = null;
     if (S._adObserver) { S._adObserver.disconnect(); S._adObserver = null; }
     if (S._bodyObserver) { S._bodyObserver.disconnect(); S._bodyObserver = null; }
+    S._observedPlayer = null;
 
     let tries = 0;
     S._obsWaitInterval = setInterval(() => {
@@ -399,6 +427,7 @@ function setupObservers() {
             attributes: true,
             attributeFilter: ['class', 'style']
         });
+        S._observedPlayer = player;
 
         const obsRoot = document.documentElement || document.body;
         if (obsRoot) {
@@ -420,10 +449,16 @@ function setupObservers() {
                     }
                     for (const node of m.addedNodes) {
                         if (node.nodeType !== 1) continue;
-                        if (
+                        const directMatch =
                             ENFORCE_TAGS.has(node.tagName) ||
                             node.classList?.contains?.('ytp-error') ||
-                            node.getAttribute?.('role') === 'dialog' ||
+                            node.getAttribute?.('role') === 'dialog';
+                        if (directMatch) {
+                            scheduleEnforceKill();
+                            return;
+                        }
+                        if (
+                            (!isShortsUrl(location.pathname) || node.tagName === 'YTD-POPUP-CONTAINER') &&
                             node.querySelector?.('ytd-enforcement-message-view-model, tp-yt-paper-dialog, yt-dialog-view-model, .ytp-error')
                         ) {
                             scheduleEnforceKill();
@@ -453,6 +488,7 @@ async function loadSponsorForVideo(vid) {
     if (S.videoId === vid) {
         S.sbSegments = segs;
         refreshProgressBar();
+        if (segs.length > 0) ensureSBLoop();
     }
 }
 
@@ -481,7 +517,7 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
-            if (S.settings.autoSubtitles || S.settings.transcriptDownload !== false) {
+            if (!isShortsUrl(location.pathname) && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
                 prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
             }
             [500, 1500, 3000].forEach(delay => {
@@ -500,10 +536,13 @@ function onNavigate() {
         }
         setupObservers();
         runAdPass();
+        S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname, force: true });
         if (S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
-        S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: vid });
+        if (!isShortsUrl(location.pathname)) {
+            S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: vid });
+        }
     }, 350);
 }
 
@@ -526,6 +565,7 @@ function teardown() {
     S._sbRafId = null;
     try { S._adObserver?.disconnect?.(); } catch {}
     S._adObserver = null;
+    S._observedPlayer = null;
     try { S._bodyObserver?.disconnect?.(); } catch {}
     S._bodyObserver = null;
     try { S._navObs?.disconnect?.(); } catch {}
@@ -535,6 +575,7 @@ function teardown() {
     try { S._abortCtrl?.abort?.(); } catch {}
     try { S._aiCtrl?.destroy?.(); } catch {}
     try { S._tdCtrl?.destroy?.(); } catch {}
+    try { S._shortsCtrl?.destroy?.(); } catch {}
     clearFallbackCaptions(document, window);
     clearAntiAdblockFallback(document);
     stopBackgroundAiPretranscribe(window);
@@ -612,7 +653,9 @@ function boot() {
         try {
             localStorage.setItem('supratube_anti_adblock_enabled', nextSettings?.antiAdblock === false ? '0' : '1');
             localStorage.setItem('supratube_ad_skip_enabled', nextSettings?.adSkip === false ? '0' : '1');
+            localStorage.setItem('supratube_shorts_boost_enabled', nextSettings?.shortsBoost === false ? '0' : '1');
         } catch {}
+        S._shortsCtrl.tick({ enabled: nextSettings?.shortsBoost !== false, pathname: location.pathname, force: true });
         syncThreeDotsMenu();
         const activeVid = getVideoId() || S.videoId;
         let restartedAi = false;
@@ -648,7 +691,7 @@ function boot() {
                     win: window,
                     requestFn: gmRequest
                 });
-                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid)) {
+                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid) && !isShortsUrl(location.pathname)) {
                     stopBackgroundAiPretranscribe(window);
                     const activeP = getPlayer();
                     if (activeP && isTabVisible()) {
@@ -696,7 +739,9 @@ function boot() {
                 ensureSBLoop();
             }
         }
-        S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
+        if (!isShortsUrl(location.pathname)) {
+            S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
+        }
         syncIaButton();
     });
 
@@ -717,6 +762,7 @@ function boot() {
             onNavigate();
         }
         if (S.settings.adSkip) runAdPass();
+        S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname });
         if (S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
         }
@@ -737,7 +783,9 @@ function boot() {
                 }
             }
         }
-        S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
+        if (!isShortsUrl(location.pathname)) {
+            S._aiCtrl.tick({ enabled: Boolean(S.settings.aiSummary), url: location.href, videoId: S.videoId });
+        }
         if (S.settings.transcriptDownload !== false || S.settings.thumbnailDownload !== false) S._tdCtrl.scan();
         syncIaButton();
     }, 800);
