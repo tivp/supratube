@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.39';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.40';
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -25,6 +25,7 @@ const ORDEN_MODULOS = [
 
 const DEFAULT_SETTINGS_SYNC = {
     adSkip: true,
+    antiAdblock: true,
     sponsorBlock: true,
     greenBar: true,
     auto1080p: true,
@@ -391,21 +392,28 @@ async function desplegarActualizacionEnPestanas({ codigoCompilado = '', usarLoca
 }
 
 async function actualizarScriptsDesdeGithub({ recargarLegado = false } = {}) {
-    const resCommit = await fetch(`${REPO_API_COMMIT}?t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: { Accept: 'application/vnd.github+json' }
-    });
+    let sha = '';
+    let shaCorto = 'main';
+    let rawCommitMessage = '';
+    let mensajeCommit = 'Actualización desde GitHub';
+    let fechaCommit = '';
 
-    if (!resCommit.ok) {
-        throw new Error(`No se pudo consultar GitHub (HTTP ${resCommit.status})`);
+    try {
+        const resCommit = await fetch(`${REPO_API_COMMIT}?t=${Date.now()}`, {
+            cache: 'no-store',
+            headers: { Accept: 'application/vnd.github+json' }
+        });
+        if (resCommit?.ok) {
+            const commitData = await resCommit.json();
+            sha = String(commitData?.sha || '');
+            if (sha) shaCorto = sha.slice(0, 7);
+            rawCommitMessage = String(commitData?.commit?.message || '').trim();
+            if (rawCommitMessage) mensajeCommit = rawCommitMessage.split('\n')[0].trim();
+            fechaCommit = commitData?.commit?.author?.date || '';
+        }
+    } catch {
+        // Respaldo automático a raw.githubusercontent.com si api.github.com devuelve 403/límite o falla.
     }
-
-    const commitData = await resCommit.json();
-    const sha = String(commitData.sha || '');
-    const shaCorto = sha ? sha.slice(0, 7) : 'main';
-    const rawCommitMessage = String(commitData.commit?.message || 'Actualización').trim();
-    const mensajeCommit = rawCommitMessage.split('\n')[0].trim();
-    const fechaCommit = commitData.commit?.author?.date || '';
 
     const rawBase = sha ? `${REPO_RAW_BASE.replace(/\/main$/, '')}/${encodeURIComponent(sha)}` : REPO_RAW_BASE;
     const nonce = Date.now();
@@ -415,6 +423,10 @@ async function actualizarScriptsDesdeGithub({ recargarLegado = false } = {}) {
     }
     const configTexto = await resConfig.text();
     const remoteVersion = parseVersionDesdeConfig(configTexto);
+    if (!sha && remoteVersion) {
+        shaCorto = `v${remoteVersion}`;
+        mensajeCommit = `Versión v${remoteVersion}`;
+    }
     const listaModulos = parseOrdenModulosDesdeConfig(configTexto);
 
     if (remoteVersion && compararSemver(remoteVersion, EXT_VERSION) < 0) {

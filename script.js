@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.39',
+    version: '1.0.40',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -55,8 +55,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Corrige el error "Hubo un problema" en YouTube',
-    'Usa rotación de parámetros y respaldo embebido anti-adblock'
+    'Corrige el error HTTP 403 al actualizar desde GitHub',
+    'Usa descarga directa si la API de GitHub llega al límite'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({

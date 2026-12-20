@@ -65,7 +65,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.39' }),
+                getManifest: () => ({ version: '1.0.40' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -114,7 +114,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.39',
+            extVersion: '1.0.40',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -124,7 +124,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.39' }),
+                getManifest: () => ({ version: '1.0.40' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -199,7 +199,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.39' }),
+                getManifest: () => ({ version: '1.0.40' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -376,7 +376,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.39'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.40'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -387,6 +387,46 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     assert.equal(dgRes.localVigente, true);
     assert.equal(downgradeRegistered, 0);
     assert.ok(unregisteredDowngrade >= 1);
+
+    // HTTP 403 rate limit from api.github.com must fall back seamlessly to raw.githubusercontent.com/main
+    const rateLimitedUrls = [];
+    const rateLimitedStore = {};
+    const rateLimitedSandbox = {
+        ...sandbox,
+        chrome: {
+            ...sandbox.chrome,
+            storage: {
+                local: {
+                    get: async () => rateLimitedStore,
+                    set: async obj => Object.assign(rateLimitedStore, obj),
+                    remove: async k => { delete rateLimitedStore[k]; }
+                }
+            },
+            userScripts: {
+                register: async () => {},
+                unregister: async () => {},
+                getScripts: async () => [],
+                execute: async () => {}
+            }
+        },
+        fetch: async url => {
+            rateLimitedUrls.push(url);
+            if (url.includes('/commits/main')) {
+                return { ok: false, status: 403, json: async () => ({ message: 'rate limit exceeded' }) };
+            }
+            const name = url.split('/modules/')[1]?.split('?')[0];
+            if (name && modMap[name] !== undefined) {
+                return { ok: true, text: async () => modMap[name] };
+            }
+            return { ok: false, status: 404 };
+        }
+    };
+    vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
+    const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
+    assert.equal(rlRes.ok, true);
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.40');
+    assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
+    assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });
 
 test('SupraTube branding, simple humane copy, and transparent credits stay consistent across manifest, popup, and README', () => {
@@ -588,7 +628,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.39' }),
+                getManifest: () => ({ version: '1.0.40' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -637,7 +677,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.39');
+    assert.equal(statusRes?.swVersion, '1.0.40');
 
     // Silent background pretranscribe from Tab B must NOT preempt manual foreground session on Tab 9:
     const bgRes = await new Promise(resolve => {
@@ -721,7 +761,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.39' }),
+                getManifest: () => ({ version: '1.0.40' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
