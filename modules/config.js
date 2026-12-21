@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.52',
+    version: '1.0.53',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -35,9 +35,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     aiSummary: true,
     transcriptDownload: true,
     thumbnailDownload: true,
-    shortsBoost: true,
-    watchBoost: true,
-    platformLite: true
+    ytOptimizer: true
 });
 
 /*
@@ -49,8 +47,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Agrega el botón "Subtítulos IA" en los tres puntitos de Shorts',
-    'Mantiene el menú de videos normales sin cambios'
+    'Unifica las optimizaciones de videos, Shorts y carga en un solo ajuste',
+    'Quita parches viejos que trababan el reproductor y limpia el núcleo'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

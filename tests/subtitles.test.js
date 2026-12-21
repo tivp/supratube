@@ -4778,7 +4778,7 @@ test('page-hook MSE tap captures initSeg under platformLite and never leaks segm
         top: null,
         self: null,
         location: { href: 'https://www.youtube.com/watch?v=spaVidA0001', pathname: '/watch' },
-        localStorage: { getItem: k => (k === 'supratube_platform_lite_enabled' ? '1' : null), setItem() {} },
+        localStorage: { getItem: k => (k === 'supratube_yt_optimizer_enabled' ? '1' : null), setItem() {} },
         document: { documentElement: { dataset: {} }, addEventListener() {} },
         MediaSource: FakeMediaSource,
         SourceBuffer: FakeSourceBuffer,

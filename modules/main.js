@@ -24,7 +24,7 @@ import {
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
-import { createShortsBoostController, createWatchBoostController, createPlatformLiteController, ensureWatchPlayerReady } from './shorts-boost.js';
+import { createYouTubeOptimizerController, resolveYtOptimizerEnabled, ensureWatchPlayerReady } from './shorts-boost.js';
 
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -35,20 +35,15 @@ const resolveTdFactory = () =>
         ? createTranscriptDownloadController
         : (typeof __supratubeTdExports !== 'undefined' ? __supratubeTdExports?.createTranscriptDownloadController : null);
 
-const resolveShortsFactory = () =>
-    typeof createShortsBoostController === 'function'
-        ? createShortsBoostController
+const resolveOptFactory = () =>
+    typeof createYouTubeOptimizerController === 'function'
+        ? createYouTubeOptimizerController
         : null;
 
-const resolveWatchFactory = () =>
-    typeof createWatchBoostController === 'function'
-        ? createWatchBoostController
-        : null;
-
-const resolvePlatformFactory = () =>
-    typeof createPlatformLiteController === 'function'
-        ? createPlatformLiteController
-        : null;
+const isYtOptEnabled = (settings = S.settings) =>
+    typeof resolveYtOptimizerEnabled === 'function'
+        ? resolveYtOptimizerEnabled(settings)
+        : settings?.ytOptimizer !== false;
 
 const resolveWatchReadyFn = () =>
     typeof ensureWatchPlayerReady === 'function'
@@ -90,20 +85,8 @@ const S = {
     _player: null,
     _observedPlayer: null,
     _video: null,
-    _shortsCtrl: (() => {
-        const fn = resolveShortsFactory();
-        return typeof fn === 'function'
-            ? fn({ doc: document, win: window })
-            : { tick() { return false; }, destroy() {} };
-    })(),
-    _watchCtrl: (() => {
-        const fn = resolveWatchFactory();
-        return typeof fn === 'function'
-            ? fn({ doc: document, win: window })
-            : { tick() { return false; }, destroy() {} };
-    })(),
-    _platformCtrl: (() => {
-        const fn = resolvePlatformFactory();
+    _optCtrl: (() => {
+        const fn = resolveOptFactory();
         return typeof fn === 'function'
             ? fn({ doc: document, win: window })
             : { tick() { return false; }, destroy() {} };
@@ -302,7 +285,7 @@ async function runSubtitlesForCurrentVideo() {
         });
         const refreshedAudio = detectVideoAudioLang({ activeAudioTrack: activePlayer.getAudioTrack?.() });
         if (refreshedAudio) S._lastAudioLang = refreshedAudio;
-        if (!isShortsUrl(location.pathname) && S.settings.platformLite === false && (S.settings.transcriptDownload !== false || S.settings.autoSubtitles)) {
+        if (!isShortsUrl(location.pathname) && !isYtOptEnabled() && (S.settings.transcriptDownload !== false || S.settings.autoSubtitles)) {
             prefetchTorrentAudioIndex({ videoId: vid, player: activePlayer, doc: document, win: window, requestFn: gmRequest });
             if (isTabVisible()) {
                 startBackgroundAiPretranscribe({
@@ -571,7 +554,7 @@ function onNavigate() {
             if (!onShorts) {
                 resolveWatchReadyFn()?.({ doc: document, win: window, videoId: vid });
             }
-            if (!onShorts && S.settings.platformLite === false && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
+            if (!onShorts && !isYtOptEnabled() && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
                 prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
             }
             (onShorts ? [400, 1400] : [500, 1500, 3000]).forEach(delay => {
@@ -590,9 +573,7 @@ function onNavigate() {
         }
         setupObservers();
         runAdPass();
-        S._platformCtrl.tick({ enabled: S.settings.platformLite !== false });
-        S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname, force: true });
-        S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname, force: true });
+        S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
         if (S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
@@ -631,9 +612,7 @@ function teardown() {
     try { S._abortCtrl?.abort?.(); } catch {}
     try { S._aiCtrl?.destroy?.(); } catch {}
     try { S._tdCtrl?.destroy?.(); } catch {}
-    try { S._platformCtrl?.destroy?.(); } catch {}
-    try { S._shortsCtrl?.destroy?.(); } catch {}
-    try { S._watchCtrl?.destroy?.(); } catch {}
+    try { S._optCtrl?.destroy?.(); } catch {}
     clearFallbackCaptions(document, window);
     clearAntiAdblockFallback(document);
     stopBackgroundAiPretranscribe(window);
@@ -713,13 +692,12 @@ function boot() {
         try {
             localStorage.setItem('supratube_anti_adblock_enabled', nextSettings?.antiAdblock === false ? '0' : '1');
             localStorage.setItem('supratube_ad_skip_enabled', nextSettings?.adSkip === false ? '0' : '1');
-            localStorage.setItem('supratube_shorts_boost_enabled', nextSettings?.shortsBoost === false ? '0' : '1');
-            localStorage.setItem('supratube_watch_boost_enabled', nextSettings?.watchBoost === false ? '0' : '1');
-            localStorage.setItem('supratube_platform_lite_enabled', nextSettings?.platformLite === false ? '0' : '1');
+            localStorage.setItem('supratube_yt_optimizer_enabled', isYtOptEnabled(nextSettings) ? '1' : '0');
+            localStorage.removeItem('supratube_shorts_boost_enabled');
+            localStorage.removeItem('supratube_watch_boost_enabled');
+            localStorage.removeItem('supratube_platform_lite_enabled');
         } catch {}
-        S._platformCtrl.tick({ enabled: nextSettings?.platformLite !== false });
-        S._shortsCtrl.tick({ enabled: nextSettings?.shortsBoost !== false, pathname: location.pathname, force: true });
-        S._watchCtrl.tick({ enabled: nextSettings?.watchBoost !== false, pathname: location.pathname, force: true });
+        S._optCtrl.tick({ enabled: isYtOptEnabled(nextSettings), pathname: location.pathname, force: true });
         syncThreeDotsMenu();
         const activeVid = getVideoId() || S.videoId;
         let restartedAi = false;
@@ -755,7 +733,7 @@ function boot() {
                     win: window,
                     requestFn: gmRequest
                 });
-                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid) && !isShortsUrl(location.pathname) && nextSettings?.platformLite === false) {
+                if (!restartedAi && !isFallbackCaptionsActive(window, activeVid) && !isShortsUrl(location.pathname) && !isYtOptEnabled(nextSettings)) {
                     stopBackgroundAiPretranscribe(window);
                     const activeP = getPlayer();
                     if (activeP && isTabVisible()) {
@@ -829,9 +807,7 @@ function boot() {
         if (onShortsTick) S._shortsSlowTick = (S._shortsSlowTick || 0) + 1;
         const runSlowTick = !onShortsTick || (S._shortsSlowTick % 3 === 0);
         if (S.settings.adSkip) runAdPass();
-        S._platformCtrl.tick({ enabled: S.settings.platformLite !== false });
-        S._shortsCtrl.tick({ enabled: S.settings.shortsBoost !== false, pathname: location.pathname });
-        S._watchCtrl.tick({ enabled: S.settings.watchBoost !== false, pathname: location.pathname });
+        S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname });
         if (runSlowTick && S.settings.antiAdblock !== false) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
         }

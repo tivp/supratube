@@ -574,37 +574,28 @@
         } catch {}
     }
 
-    // Early Polymer memory leak fix (OYO), ambient/animation flags, AV1-off, Watch lock release & /sw.js neutralizer
-    if (!window.__supratubePolymerMemFix || !window.__supratubeResourceLockFix || !window.__supratubeShortsCodecFast || !window.__supratubeSwNeutralized) {
+    // Unified early YouTube optimizer core (AV1-off, safe EXPERIMENT_FLAGS, telemetry silencer, blank iframe cleaner)
+    const isYtOptOn = () => {
         try {
-            const shortsBoostOn = localStorage.getItem('supratube_shorts_boost_enabled') !== '0';
-            const watchBoostOn = localStorage.getItem('supratube_watch_boost_enabled') !== '0';
-            const platformLiteOn = localStorage.getItem('supratube_platform_lite_enabled') !== '0';
-            const isShortsPath = String(window.location?.pathname || '').startsWith('/shorts/');
-            if (!window.__supratubeShortsCodecFast && (shortsBoostOn || platformLiteOn)) {
+            if (typeof window.__supratubeYtOptEnabled === 'function') {
+                return Boolean(window.__supratubeYtOptEnabled());
+            }
+            return localStorage.getItem('supratube_yt_optimizer_enabled') !== '0';
+        } catch {
+            return true;
+        }
+    };
+    if (!window.__supratubeFastCodecGuard || !window.__supratubeTelemetrySilencer || !window.__supratubeBlankIframeCleaner) {
+        try {
+            if (!window.__supratubeFastCodecGuard) {
                 const av1Re = /\bav01\b|av01\./i;
-                const dropAv1 = type => {
-                    try {
-                        const platOn = typeof window.__supratubePlatformLiteEnabled === 'function'
-                            ? window.__supratubePlatformLiteEnabled()
-                            : (localStorage.getItem('supratube_platform_lite_enabled') !== '0');
-                        const shortsOn = String(window.location?.pathname || '').startsWith('/shorts/') && (
-                            typeof window.__supratubeShortsBoostEnabled === 'function'
-                                ? window.__supratubeShortsBoostEnabled()
-                                : (localStorage.getItem('supratube_shorts_boost_enabled') !== '0')
-                        );
-                        return (platOn || shortsOn) && av1Re.test(String(type || ''));
-                    } catch {
-                        return false;
-                    }
-                };
                 let codecPatched = false;
                 try {
                     const ms = window.MediaSource;
                     if (ms && typeof ms.isTypeSupported === 'function' && !ms.isTypeSupported.__supratubeAv1Guard) {
                         const origIsType = ms.isTypeSupported.bind(ms);
                         const wrappedIsType = function (type) {
-                            if (dropAv1(type)) return false;
+                            if (isYtOptOn() && av1Re.test(String(type || ''))) return false;
                             return origIsType(type);
                         };
                         wrappedIsType.__supratubeAv1Guard = true;
@@ -617,7 +608,7 @@
                     if (mProto && typeof mProto.canPlayType === 'function' && !mProto.canPlayType.__supratubeAv1Guard) {
                         const origCanPlay = mProto.canPlayType;
                         const wrappedCanPlay = function (type) {
-                            if (dropAv1(type)) return '';
+                            if (isYtOptOn() && av1Re.test(String(type || ''))) return '';
                             return origCanPlay.apply(this, arguments);
                         };
                         wrappedCanPlay.__supratubeAv1Guard = true;
@@ -625,61 +616,9 @@
                         codecPatched = true;
                     }
                 } catch {}
-                if (codecPatched) window.__supratubeShortsCodecFast = true;
+                if (codecPatched) window.__supratubeFastCodecGuard = true;
             }
-            if (!window.__supratubePolymerMemFix && (shortsBoostOn || watchBoostOn)) {
-                const proto = window.Element?.prototype;
-                const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'usePatchedLifecycles') : null;
-                if (proto && (!desc || desc.configurable !== false)) {
-                    const wm = new WeakMap();
-                    const resetTags = new Set([
-                        'yt-player-seek-continuation',
-                        'yt-payments-manager',
-                        'yt-visibility-monitor',
-                        'yt-live-chat-replay-continuation',
-                        'yt-reload-continuation',
-                        'yt-timed-continuation'
-                    ]);
-                    const protectedTags = new Set([
-                        'ytd-app',
-                        'ytd-page-manager',
-                        'ytd-watch-flexy',
-                        'ytd-watch-grid',
-                        'ytd-player',
-                        'ytd-watch-metadata',
-                        'ytd-shorts'
-                    ]);
-                    const detachedLeakTags = new Set([
-                        'ytd-reel-video-renderer',
-                        'ytd-rich-item-renderer',
-                        'ytd-comment-thread-renderer',
-                        'ytd-compact-video-renderer',
-                        'ytd-video-renderer'
-                    ]);
-                    Object.defineProperty(proto, 'usePatchedLifecycles', {
-                        configurable: true,
-                        enumerable: false,
-                        get() {
-                            const val = wm.get(this);
-                            if (val === undefined) return undefined;
-                            if (val === 0) return false;
-                            const tag = String(this.nodeName || '').toLowerCase();
-                            if (protectedTags.has(tag)) return val;
-                            if (val && detachedLeakTags.has(tag) && !this.isConnected && !this.classList?.contains?.('style-scope')) return false;
-                            return val;
-                        },
-                        set(nv) {
-                            const tag = String(this.nodeName || '').toLowerCase();
-                            let nextVal = nv;
-                            if (resetTags.has(tag)) nextVal = 0;
-                            else if ((tag === 'yt-attributed-string' || tag === 'yt-image') && !(this.classList && this.classList.length > 0)) nextVal = 0;
-                            wm.set(this, nextVal);
-                        }
-                    });
-                    window.__supratubePolymerMemFix = true;
-                }
-            }
-            if (platformLiteOn || (isShortsPath && shortsBoostOn) || (!isShortsPath && watchBoostOn)) {
+            if (!window.__supratubeApplyPerfFlags) {
                 const perfFlags = {
                     web_animated_actions: false,
                     web_animated_like: false,
@@ -692,10 +631,13 @@
                     web_cinematic_fullscreen: false,
                     web_cinematic_masthead: false,
                     enable_cinematic_blur_desktop_loading: false,
+                    kevlar_refresh_on_theme_change: false,
+                    web_enable_ab_rsp_cl: false,
                     web_ensure_monotonic_history_timestamps: true,
                     live_chat_web_debounce_context_menu_requests: false
                 };
                 const applyFlags = () => {
+                    if (!isYtOptOn()) return;
                     try {
                         if (window.ytcfg?.data_?.EXPERIMENT_FLAGS) Object.assign(window.ytcfg.data_.EXPERIMENT_FLAGS, perfFlags);
                         if (window.yt?.config_?.EXPERIMENT_FLAGS) Object.assign(window.yt.config_.EXPERIMENT_FLAGS, perfFlags);
@@ -705,16 +647,7 @@
                 applyFlags();
                 document.addEventListener?.('DOMContentLoaded', applyFlags, { once: true });
             }
-            if (platformLiteOn) {
-                const isPlatOn = () => {
-                    try {
-                        return typeof window.__supratubePlatformLiteEnabled === 'function'
-                            ? Boolean(window.__supratubePlatformLiteEnabled())
-                            : (localStorage.getItem('supratube_platform_lite_enabled') !== '0');
-                    } catch {
-                        return false;
-                    }
-                };
+            if (!window.__supratubeTelemetrySilencer) {
                 const isTelUrl = rawUrl => {
                     if (typeof rawUrl !== 'string' || !rawUrl) return false;
                     const u = rawUrl[0] === '/' ? `https://www.youtube.com${rawUrl}` : rawUrl;
@@ -724,209 +657,69 @@
                     if (u.includes('youtube.com/api/stats/qoe') || u.includes('youtube.com/api/stats/ads')) return true;
                     return false;
                 };
-                if (!window.__supratubeTelemetrySilencer) {
-                    let telPatched = false;
-                    try {
-                        const nav = window.navigator;
-                        if (nav && typeof nav.sendBeacon === 'function' && !nav.sendBeacon.__supratubeTelGuard) {
-                            const origBeacon = nav.sendBeacon.bind(nav);
-                            const wrappedBeacon = function (url) {
-                                if (isPlatOn() && isTelUrl(String(url || ''))) return true;
-                                return origBeacon.apply(nav, arguments);
-                            };
-                            wrappedBeacon.__supratubeTelGuard = true;
-                            nav.sendBeacon = wrappedBeacon;
-                            telPatched = true;
-                        }
-                    } catch {}
-                    try {
-                        const xhrProto = window.XMLHttpRequest?.prototype;
-                        if (xhrProto && typeof xhrProto.open === 'function' && !xhrProto.open.__supratubeTelGuard) {
-                            const origOpen = xhrProto.open;
-                            const wrappedOpen = function (method, url) {
-                                this.__stSkipTelemetry = isPlatOn() && isTelUrl(String(url || ''));
-                                return origOpen.apply(this, arguments);
-                            };
-                            wrappedOpen.__supratubeTelGuard = true;
-                            xhrProto.open = wrappedOpen;
-                            telPatched = true;
-                        }
-                    } catch {}
-                    try {
-                        if (typeof window.fetch === 'function' && !window.fetch.__supratubeTelGuard) {
-                            const origFetch = window.fetch.bind(window);
-                            const wrappedFetch = function (input) {
-                                try {
-                                    const url = typeof input === 'string' ? input : (input?.url || '');
-                                    if (isPlatOn() && isTelUrl(String(url || ''))) {
-                                        const emptyResp = typeof window.Response === 'function'
-                                            ? new window.Response('', { status: 204 })
-                                            : { ok: true, status: 204, text: async () => '', json: async () => ({}) };
-                                        return Promise.resolve(emptyResp);
-                                    }
-                                } catch {}
-                                return origFetch.apply(window, arguments);
-                            };
-                            wrappedFetch.__supratubeTelGuard = true;
-                            window.fetch = wrappedFetch;
-                            telPatched = true;
-                        }
-                    } catch {}
-                    if (telPatched) window.__supratubeTelemetrySilencer = true;
-                }
-                if (!window.__supratubeComputedStyleCache && typeof window.getComputedStyle === 'function') {
-                    try {
-                        const origGcs = window.getComputedStyle.bind(window);
-                        const wmGcs = new WeakMap();
-                        const wrappedGcs = function (elem, pseudo) {
-                            const ElCtor = window.Element || (typeof Element !== 'undefined' ? Element : null);
-                            if (!isPlatOn() || !elem || typeof elem !== 'object' || elem.isConnected === false || (ElCtor && !(elem instanceof ElCtor)) || pseudo || arguments.length > 2) {
-                                return origGcs.apply(window, arguments);
-                            }
-                            let cs = wmGcs.get(elem);
-                            if (!cs) {
-                                cs = origGcs(elem);
-                                wmGcs.set(elem, cs);
-                            }
-                            return cs;
-                        };
-                        wrappedGcs.__supratubeGcsCache = true;
-                        window.getComputedStyle = wrappedGcs;
-                        window.__supratubeComputedStyleCache = true;
-                    } catch {}
-                }
-                if (!window.__supratubeIdleDefer && typeof window.requestIdleCallback === 'function') {
-                    try {
-                        const origRic = window.requestIdleCallback.bind(window);
-                        let queuedRic = [];
-                        let armedRic = false;
-                        let safetyRic = null;
-                        const flushRic = () => {
-                            if (safetyRic !== null) {
-                                try { clearTimeout(safetyRic); } catch {}
-                                safetyRic = null;
-                            }
-                            armedRic = false;
-                            const batch = queuedRic;
-                            queuedRic = [];
-                            for (let i = 0; i < batch.length; i++) {
-                                const [cb, opts] = batch[i];
-                                try {
-                                    if (opts !== undefined) origRic(cb, opts);
-                                    else origRic(cb);
-                                } catch {}
-                            }
-                        };
-                        const wrappedRic = function (cb, opts) {
-                            if (typeof cb !== 'function' || !isPlatOn() || document.readyState !== 'loading') {
-                                return origRic.apply(window, arguments);
-                            }
-                            queuedRic.push([cb, opts]);
-                            if (!armedRic) {
-                                armedRic = true;
-                                document.addEventListener?.('DOMContentLoaded', flushRic, { once: true });
-                                safetyRic = setTimeout(flushRic, 2500);
-                            }
-                            return 0;
-                        };
-                        wrappedRic.__supratubeIdleDefer = true;
-                        window.requestIdleCallback = wrappedRic;
-                        window.__supratubeIdleDefer = true;
-                    } catch {}
-                }
-            }
-            if (!window.__supratubeResourceLockFix && watchBoostOn) {
-                let lockPatched = false;
+                let telPatched = false;
                 try {
-                    const locks = window.navigator?.locks;
-                    if (locks && typeof locks.request === 'function') {
-                        locks.query = () => Promise.resolve({ held: [], pending: [] });
-                        locks.request = function (name, optsOrCb, maybeCb) {
-                            const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
-                            const mode = (typeof optsOrCb === 'object' && optsOrCb?.mode) ? optsOrCb.mode : 'exclusive';
-                            if (typeof cb !== 'function') return Promise.resolve();
-                            return Promise.resolve().then(() => cb({ name: String(name || ''), mode }));
+                    const nav = window.navigator;
+                    if (nav && typeof nav.sendBeacon === 'function' && !nav.sendBeacon.__supratubeTelGuard) {
+                        const origBeacon = nav.sendBeacon.bind(nav);
+                        const wrappedBeacon = function (url) {
+                            if (isYtOptOn() && isTelUrl(String(url || ''))) return true;
+                            return origBeacon.apply(nav, arguments);
                         };
-                        lockPatched = true;
+                        wrappedBeacon.__supratubeTelGuard = true;
+                        nav.sendBeacon = wrappedBeacon;
+                        telPatched = true;
                     }
                 } catch {}
                 try {
-                    const idb = window.indexedDB;
-                    if (idb && typeof idb.open === 'function' && !idb.open.__supratubeLockWrapped) {
-                        const origOpen = idb.open;
-                        const refs = [];
-                        let timerId = null;
-                        const toRef = db => (typeof WeakRef === 'function' ? new WeakRef(db) : { deref: () => db });
-                        const scheduleRelease = () => {
-                            if (timerId !== null) try { clearTimeout(timerId); } catch {}
-                            timerId = setTimeout(() => {
-                                timerId = null;
-                                for (let i = refs.length - 1; i >= 0; i--) {
-                                    const db = refs[i]?.deref?.();
-                                    if (db && typeof db.close === 'function') try { db.close(); } catch {}
-                                }
-                                refs.length = 0;
-                            }, 18000);
+                    const xhrProto = window.XMLHttpRequest?.prototype;
+                    if (xhrProto && typeof xhrProto.open === 'function' && !xhrProto.open.__supratubeTelGuard) {
+                        const origOpen = xhrProto.open;
+                        const wrappedOpen = function (method, url) {
+                            this.__stSkipTelemetry = isYtOptOn() && isTelUrl(String(url || ''));
+                            return origOpen.apply(this, arguments);
                         };
-                        const protectedIdbRe = /ytidbmeta|player|watch|polymer|sw-cache/i;
-                        const wrappedOpen = function (name) {
-                            if (protectedIdbRe.test(String(name || ''))) {
-                                return origOpen.apply(this, arguments);
-                            }
-                            const req = origOpen.apply(this, arguments);
+                        wrappedOpen.__supratubeTelGuard = true;
+                        xhrProto.open = wrappedOpen;
+                        telPatched = true;
+                    }
+                } catch {}
+                try {
+                    if (typeof window.fetch === 'function' && !window.fetch.__supratubeTelGuard) {
+                        const origFetch = window.fetch.bind(window);
+                        const wrappedFetch = function (input) {
                             try {
-                                req?.addEventListener?.('success', ev => {
-                                    const db = ev?.target?.result || req?.result;
-                                    if (db && typeof db.close === 'function') {
-                                        refs.push(toRef(db));
-                                        scheduleRelease();
-                                    }
-                                }, { once: true });
-                            } catch {}
-                            return req;
-                        };
-                        try {
-                            window.addEventListener?.('yt-navigate-start', () => {
-                                if (timerId !== null) scheduleRelease();
-                            }, { passive: true });
-                        } catch {}
-                        wrappedOpen.__supratubeLockWrapped = true;
-                        idb.open = wrappedOpen;
-                        lockPatched = true;
-                    }
-                } catch {}
-                if (lockPatched) window.__supratubeResourceLockFix = true;
-            }
-            if (!window.__supratubeSwNeutralized && platformLiteOn) {
-                try {
-                    const sw = window.navigator?.serviceWorker;
-                    const isYtSw = url => String(url || '').endsWith('/sw.js');
-                    if (sw && typeof sw.getRegistrations === 'function') {
-                        const unreg = () => {
-                            try {
-                                sw.getRegistrations().then(regs => {
-                                    for (let i = 0; i < regs.length; i++) {
-                                        const u = regs[i]?.active?.scriptURL || regs[i]?.installing?.scriptURL || regs[i]?.waiting?.scriptURL || '';
-                                        if (isYtSw(u)) regs[i].unregister().catch(() => {});
-                                    }
-                                }).catch(() => {});
-                            } catch {}
-                        };
-                        if (typeof sw.register === 'function' && !sw.register.__supratubeSwGuard) {
-                            const origReg = sw.register.bind(sw);
-                            const wrappedReg = function (url) {
-                                if (isYtSw(url)) {
-                                    return Promise.reject(new TypeError('ServiceWorker disabled by SupraTube platformLite'));
+                                const url = typeof input === 'string' ? input : (input?.url || '');
+                                if (isYtOptOn() && isTelUrl(String(url || ''))) {
+                                    const emptyResp = typeof window.Response === 'function'
+                                        ? new window.Response('', { status: 204 })
+                                        : { ok: true, status: 204, text: async () => '', json: async () => ({}) };
+                                    return Promise.resolve(emptyResp);
                                 }
-                                return origReg.apply(this, arguments);
-                            };
-                            wrappedReg.__supratubeSwGuard = true;
-                            sw.register = wrappedReg;
-                        }
-                        unreg();
-                        window.__supratubeSwNeutralized = true;
+                            } catch {}
+                            return origFetch.apply(window, arguments);
+                        };
+                        wrappedFetch.__supratubeTelGuard = true;
+                        window.fetch = wrappedFetch;
+                        telPatched = true;
                     }
                 } catch {}
+                if (telPatched) window.__supratubeTelemetrySilencer = true;
+            }
+            if (!window.__supratubeBlankIframeCleaner && typeof document.addEventListener === 'function') {
+                const onIframeEvent = ev => {
+                    if (!isYtOptOn()) return;
+                    const target = ev?.target;
+                    if (!target || target.nodeName !== 'IFRAME') return;
+                    if (target.getAttribute?.('sandbox') !== 'allow-same-origin') return;
+                    const src = String(target.getAttribute?.('src') || '');
+                    if (src.includes('about:blank') && !src.includes('://')) {
+                        try { target.remove?.(); } catch {}
+                    }
+                };
+                document.addEventListener('load', onIframeEvent, { capture: true, passive: true });
+                document.addEventListener('error', onIframeEvent, { capture: true, passive: true });
+                window.__supratubeBlankIframeCleaner = true;
             }
         } catch {}
     }
@@ -1381,19 +1174,7 @@
         SourceBuffer.prototype.appendBuffer = function (data) {
             const entry = sbMap.get(this);
             if (!window.__supratubeManualAiActive) {
-                let skipTap = false;
-                try {
-                    const platOn = typeof window.__supratubePlatformLiteEnabled === 'function'
-                        ? window.__supratubePlatformLiteEnabled()
-                        : (localStorage.getItem('supratube_platform_lite_enabled') !== '0');
-                    if (platOn) {
-                        skipTap = true;
-                    } else if (String(window.location?.pathname || '').startsWith('/shorts/')) {
-                        skipTap = typeof window.__supratubeShortsBoostEnabled === 'function'
-                            ? window.__supratubeShortsBoostEnabled()
-                            : (localStorage.getItem('supratube_shorts_boost_enabled') !== '0');
-                    }
-                } catch {}
+                const skipTap = isYtOptOn();
                 if (skipTap) {
                     if (entry && !entry.initSeg && data && (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) && data.byteLength >= 16) {
                         try {

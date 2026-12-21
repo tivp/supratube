@@ -36,9 +36,7 @@
         aiSummary: true,
         transcriptDownload: true,
         thumbnailDownload: true,
-        shortsBoost: true,
-        watchBoost: true,
-        platformLite: true
+        ytOptimizer: true
     };
 
     const syncSettingsToPage = (raw, dispatchEvent) => {
@@ -46,6 +44,10 @@
             ...DEFAULT_SETTINGS,
             ...(raw && typeof raw === 'object' ? raw : {})
         };
+        const ytOptEnabled = raw && typeof raw === 'object' && 'ytOptimizer' in raw
+            ? raw.ytOptimizer !== false
+            : !(raw && raw.platformLite === false && raw.shortsBoost === false && raw.watchBoost === false);
+        merged.ytOptimizer = ytOptEnabled;
         if (document.documentElement) {
             document.documentElement.dataset.supratubeBridge = '1';
             document.documentElement.dataset.supratubeWhisperBridge = '1';
@@ -54,9 +56,10 @@
         try {
             localStorage.setItem('supratube_anti_adblock_enabled', merged.antiAdblock === false ? '0' : '1');
             localStorage.setItem('supratube_ad_skip_enabled', merged.adSkip === false ? '0' : '1');
-            localStorage.setItem('supratube_shorts_boost_enabled', merged.shortsBoost === false ? '0' : '1');
-            localStorage.setItem('supratube_watch_boost_enabled', merged.watchBoost === false ? '0' : '1');
-            localStorage.setItem('supratube_platform_lite_enabled', merged.platformLite === false ? '0' : '1');
+            localStorage.setItem('supratube_yt_optimizer_enabled', ytOptEnabled ? '1' : '0');
+            localStorage.removeItem('supratube_shorts_boost_enabled');
+            localStorage.removeItem('supratube_watch_boost_enabled');
+            localStorage.removeItem('supratube_platform_lite_enabled');
         } catch {}
         if (dispatchEvent) {
             window.dispatchEvent(new CustomEvent('supratube-settings-updated', { detail: merged }));
