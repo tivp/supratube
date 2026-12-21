@@ -8,17 +8,18 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.56';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.57';
 const ICON_PATHS_ON = Object.freeze({
-    16: 'icons/icon-16.png',
-    48: 'icons/icon-48.png',
-    128: 'icons/icon-128.png'
+    16: '/icons/icon-16.png',
+    48: '/icons/icon-48.png',
+    128: '/icons/icon-128.png'
 });
 const ICON_PATHS_OFF = Object.freeze({
-    16: 'icons/icon-16-off.png',
-    48: 'icons/icon-48-off.png',
-    128: 'icons/icon-128-off.png'
+    16: '/icons/icon-16-off.png',
+    48: '/icons/icon-48-off.png',
+    128: '/icons/icon-128-off.png'
 });
+const iconImageDataCache = new Map();
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -577,13 +578,77 @@ async function leerSupraTubeHabilitado() {
     return true;
 }
 
+async function construirImageDataIcono(isOn) {
+    if (
+        typeof OffscreenCanvas !== 'function' ||
+        typeof createImageBitmap !== 'function' ||
+        typeof chrome.runtime?.getURL !== 'function' ||
+        typeof fetch !== 'function'
+    ) {
+        return null;
+    }
+    const key = isOn ? 'on' : 'off';
+    if (iconImageDataCache.has(key)) return iconImageDataCache.get(key);
+
+    let bitmap = null;
+    let desaturar = false;
+    try {
+        const res = await fetch(chrome.runtime.getURL(isOn ? 'icons/icon-128.png' : 'icons/icon-128-off.png'));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        bitmap = await createImageBitmap(await res.blob());
+    } catch {
+        if (isOn) return null;
+        try {
+            const res = await fetch(chrome.runtime.getURL('icons/icon-128.png'));
+            if (!res.ok) return null;
+            bitmap = await createImageBitmap(await res.blob());
+            desaturar = true;
+        } catch {
+            return null;
+        }
+    }
+
+    try {
+        const imageData = {};
+        for (const size of [16, 32, 48]) {
+            const canvas = new OffscreenCanvas(size, size);
+            const ctx = canvas.getContext('2d', { willReadFrequently: desaturar });
+            if (!ctx) return null;
+            ctx.drawImage(bitmap, 0, 0, size, size);
+            const frame = ctx.getImageData(0, 0, size, size);
+            if (desaturar) {
+                const d = frame.data;
+                for (let i = 0; i < d.length; i += 4) {
+                    const l = Math.min(255, Math.round((0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) * 1.18));
+                    d[i] = l;
+                    d[i + 1] = l;
+                    d[i + 2] = l;
+                }
+            }
+            imageData[size] = frame;
+        }
+        iconImageDataCache.set(key, imageData);
+        return imageData;
+    } finally {
+        try { bitmap?.close?.(); } catch {}
+    }
+}
+
 async function actualizarIconoExtension(enabled) {
     const isOn = enabled !== false;
     try {
-        await chrome.action?.setIcon?.({ path: isOn ? ICON_PATHS_ON : ICON_PATHS_OFF });
+        await chrome.action?.setTitle?.({ title: isOn ? 'SupraTube' : 'SupraTube (Apagado)' });
+    } catch {}
+    if (!chrome.action?.setIcon) return;
+    try {
+        const imageData = await construirImageDataIcono(isOn);
+        if (imageData) {
+            await chrome.action.setIcon({ imageData });
+            return;
+        }
     } catch {}
     try {
-        await chrome.action?.setTitle?.({ title: isOn ? 'SupraTube' : 'SupraTube (Apagado)' });
+        await chrome.action.setIcon({ path: isOn ? ICON_PATHS_ON : ICON_PATHS_OFF });
     } catch {}
 }
 

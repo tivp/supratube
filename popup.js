@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.56';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.57';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
@@ -53,8 +53,80 @@ const iconoLuna = btnTema?.querySelector('.icono-luna');
 const btnPower = document.getElementById('btn-power-supratube');
 const powerStatusEl = document.getElementById('power-status-label');
 let supraTubeEnabled = true;
+const popupIconCache = new Map();
 
-function aplicarEstadoPowerUI(enabled) {
+function cargarImagenIcono(src) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = src;
+    });
+}
+
+async function construirImageDataPopup(isOn) {
+    const key = isOn ? 'on' : 'off';
+    if (popupIconCache.has(key)) return popupIconCache.get(key);
+    const primaryUrl = chrome.runtime.getURL(isOn ? 'icons/icon-128.png' : 'icons/icon-128-off.png');
+    let img = null;
+    let desaturar = false;
+    try {
+        img = await cargarImagenIcono(primaryUrl);
+    } catch {
+        if (!isOn) {
+            img = await cargarImagenIcono(chrome.runtime.getURL('icons/icon-128.png'));
+            desaturar = true;
+        } else {
+            return null;
+        }
+    }
+    const imageData = {};
+    for (const size of [16, 32, 48]) {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: desaturar });
+        if (!ctx) return null;
+        ctx.drawImage(img, 0, 0, size, size);
+        const frame = ctx.getImageData(0, 0, size, size);
+        if (desaturar) {
+            const d = frame.data;
+            for (let i = 0; i < d.length; i += 4) {
+                const l = Math.min(255, Math.round((0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) * 1.18));
+                d[i] = l;
+                d[i + 1] = l;
+                d[i + 2] = l;
+            }
+        }
+        imageData[size] = frame;
+    }
+    popupIconCache.set(key, imageData);
+    return imageData;
+}
+
+async function aplicarIconoToolbarPopup(enabled) {
+    const isOn = enabled !== false;
+    try {
+        chrome.action?.setTitle?.({ title: isOn ? 'SupraTube' : 'SupraTube (Apagado)' });
+    } catch {}
+    if (!chrome.action?.setIcon) return;
+    try {
+        const imageData = await construirImageDataPopup(isOn);
+        if (imageData) {
+            await chrome.action.setIcon({ imageData });
+            return;
+        }
+    } catch {}
+    try {
+        await chrome.action.setIcon({
+            path: isOn
+                ? { 16: '/icons/icon-16.png', 48: '/icons/icon-48.png', 128: '/icons/icon-128.png' }
+                : { 16: '/icons/icon-16-off.png', 48: '/icons/icon-48-off.png', 128: '/icons/icon-128-off.png' }
+        });
+    } catch {}
+}
+
+function aplicarEstadoPowerUI(enabled, { syncIcon = true } = {}) {
     supraTubeEnabled = enabled !== false;
     document.body.classList.toggle('supratube-off', !supraTubeEnabled);
     if (btnPower) {
@@ -69,6 +141,9 @@ function aplicarEstadoPowerUI(enabled) {
     }
     if (!supraTubeEnabled) {
         closeAllLangPickers();
+    }
+    if (syncIcon) {
+        aplicarIconoToolbarPopup(supraTubeEnabled).catch(() => {});
     }
 }
 
@@ -435,7 +510,7 @@ function aplicarTogglesDOM(settings) {
 
 initEnginePicker();
 initLangPickers();
-aplicarEstadoPowerUI(true);
+aplicarEstadoPowerUI(true, { syncIcon: false });
 actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);
 syncTranslateControls(Boolean(DEFAULT_SETTINGS.aiTranslate));
 
