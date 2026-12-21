@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.53',
+    version: '1.0.54',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -23,7 +23,6 @@ export const ORDEN_MODULOS = Object.freeze([
 
 export const DEFAULT_SETTINGS = Object.freeze({
     adSkip: true,
-    antiAdblock: true,
     sponsorBlock: true,
     greenBar: true,
     auto1080p: true,
@@ -47,8 +46,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Unifica las optimizaciones de videos, Shorts y carga en un solo ajuste',
-    'Quita parches viejos que trababan el reproductor y limpia el núcleo'
+    'Unifica quitar anuncios y anti-adblock en un solo ajuste',
+    'Elimina código viejo del bloqueador y permite apagar su CSS al instante'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

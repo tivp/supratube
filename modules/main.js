@@ -1,6 +1,6 @@
 import { CFG } from './config.js';
 import { getVideoId, isShortsUrl, selectActivePlayer, readBridgeSettings, subscribeSettings, gmRequest } from './utils.js';
-import { installLayer0AdPrune, injectAdStyles, trySkipAd, dismissEnforcement, clearAntiAdblockFallback, getAntiAdblockRotator } from './adblock.js';
+import { installLayer0AdPrune, injectAdStyles, syncAdStylesState, trySkipAd, dismissEnforcement, getAntiAdblockRotator, resolveAdBlockEnabled } from './adblock.js';
 import { fetchSponsorSegments, renderGreenProgressBar, tickSponsorBlock } from './sponsorblock.js';
 import { apply1080pQuality } from './quality.js';
 import { resolveUserNativeLang, parseGeoCookie } from './geo-lang.js';
@@ -39,6 +39,11 @@ const resolveOptFactory = () =>
     typeof createYouTubeOptimizerController === 'function'
         ? createYouTubeOptimizerController
         : null;
+
+const isAdBlockOn = (settings = S.settings) =>
+    typeof resolveAdBlockEnabled === 'function'
+        ? resolveAdBlockEnabled(settings)
+        : settings?.adSkip !== false;
 
 const isYtOptEnabled = (settings = S.settings) =>
     typeof resolveYtOptimizerEnabled === 'function'
@@ -155,7 +160,7 @@ function clearVideoCache() {
 }
 
 function runAdPass() {
-    if (!S.settings.adSkip) return;
+    if (!isAdBlockOn()) return;
     const wasAdActive = Boolean(S.adState.adSpeedActive || S.adState.wasAdShowing);
     const p = getPlayer();
     const isAdShowingNow = Boolean(p?.classList?.contains?.('ad-showing') || p?.classList?.contains?.('ad-interrupting'));
@@ -175,7 +180,7 @@ function runAdPass() {
 }
 
 function scheduleAdSkip() {
-    if (!S.settings.adSkip || S._skipRaf) return;
+    if (!isAdBlockOn() || S._skipRaf) return;
     S._skipRaf = true;
     requestAnimationFrame(() => {
         S._skipRaf = false;
@@ -323,7 +328,7 @@ function bindVideoEvents(video) {
 
     video.addEventListener('ratechange', () => {
         const p = getPlayer();
-        if (S.settings.adSkip && S.adState.adSpeedActive && p?.classList?.contains('ad-showing')) {
+        if (isAdBlockOn() && S.adState.adSpeedActive && p?.classList?.contains('ad-showing')) {
             if (video.playbackRate < 16) video.playbackRate = 16;
         }
     }, evtOpts);
@@ -422,26 +427,24 @@ function setupObservers() {
             if (S._enforceTimer || S._tornDown) return;
             S._enforceTimer = setTimeout(() => {
                 S._enforceTimer = null;
-                if (!S._tornDown && S.settings.antiAdblock !== false) {
+                if (!S._tornDown && isAdBlockOn()) {
                     dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
                 }
             }, 40);
         };
 
         S._adObserver = new MutationObserver(mutations => {
-            if (!S.settings.adSkip && S.settings.antiAdblock === false) return;
+            if (!isAdBlockOn()) return;
             for (const m of mutations) {
                 if (m.type === 'attributes' || m.addedNodes.length) {
-                    if (S.settings.adSkip) scheduleAdSkip();
-                    if (S.settings.antiAdblock !== false) {
-                        const target = m.target;
-                        if (
-                            target?.classList?.contains?.('ytp-error') ||
-                            m.attributeName === 'player-unavailable' ||
-                            Array.from(m.addedNodes || []).some(n => n?.nodeType === 1 && (n.classList?.contains?.('ytp-error') || n.tagName === 'YT-PLAYABILITY-ERROR-SUPPORTED-RENDERERS'))
-                        ) {
-                            scheduleEnforceKill();
-                        }
+                    scheduleAdSkip();
+                    const target = m.target;
+                    if (
+                        target?.classList?.contains?.('ytp-error') ||
+                        m.attributeName === 'player-unavailable' ||
+                        Array.from(m.addedNodes || []).some(n => n?.nodeType === 1 && (n.classList?.contains?.('ytp-error') || n.tagName === 'YT-PLAYABILITY-ERROR-SUPPORTED-RENDERERS'))
+                    ) {
+                        scheduleEnforceKill();
                     }
                     return;
                 }
@@ -467,7 +470,7 @@ function setupObservers() {
                 'YT-NOTIFICATION-ACTION-RENDERER'
             ]);
             S._bodyObserver = new MutationObserver(mutations => {
-                if (S.settings.antiAdblock === false) return;
+                if (!isAdBlockOn()) return;
                 for (const m of mutations) {
                     if (m.type === 'attributes' && m.attributeName === 'player-unavailable') {
                         scheduleEnforceKill();
@@ -543,7 +546,6 @@ function onNavigate() {
             stopBackgroundAiPretranscribe(window);
             clearVideoCache();
             clearFallbackCaptions(document, window);
-            clearAntiAdblockFallback(document);
         }
         S.videoId = vid;
 
@@ -574,7 +576,7 @@ function onNavigate() {
         setupObservers();
         runAdPass();
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
-        if (S.settings.antiAdblock !== false) {
+        if (isAdBlockOn()) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
         if (!onShorts) {
@@ -614,7 +616,6 @@ function teardown() {
     try { S._tdCtrl?.destroy?.(); } catch {}
     try { S._optCtrl?.destroy?.(); } catch {}
     clearFallbackCaptions(document, window);
-    clearAntiAdblockFallback(document);
     stopBackgroundAiPretranscribe(window);
     removeAiSubtitleButtons(document);
     try { window.__supratubeManualAiActive = false; } catch {}
@@ -625,8 +626,8 @@ function boot() {
     if (document?.documentElement?.dataset && CFG?.version) {
         document.documentElement.dataset.supratubeVersion = CFG.version;
     }
-    injectAdStyles(document);
-    if (S.settings.antiAdblock !== false) {
+    injectAdStyles(document, isAdBlockOn());
+    if (isAdBlockOn()) {
         dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
     }
     bindManualCaptionListeners(document, window, null, () => {
@@ -690,8 +691,8 @@ function boot() {
         const prevTranslateLang = S.settings?.aiTranslateLang || 'auto';
         S.settings = nextSettings;
         try {
-            localStorage.setItem('supratube_anti_adblock_enabled', nextSettings?.antiAdblock === false ? '0' : '1');
-            localStorage.setItem('supratube_ad_skip_enabled', nextSettings?.adSkip === false ? '0' : '1');
+            localStorage.setItem('supratube_ad_skip_enabled', isAdBlockOn(nextSettings) ? '1' : '0');
+            localStorage.removeItem('supratube_anti_adblock_enabled');
             localStorage.setItem('supratube_yt_optimizer_enabled', isYtOptEnabled(nextSettings) ? '1' : '0');
             localStorage.removeItem('supratube_shorts_boost_enabled');
             localStorage.removeItem('supratube_watch_boost_enabled');
@@ -753,7 +754,8 @@ function boot() {
                 }
             }
         }
-        if (!S.settings.adSkip) {
+        syncAdStylesState(document, isAdBlockOn(nextSettings));
+        if (!isAdBlockOn(nextSettings)) {
             const v = getVideo();
             if (v && S.adState.adSpeedActive) {
                 v.playbackRate = 1;
@@ -762,12 +764,9 @@ function boot() {
                 S.adState.adSpeedActive = false;
                 S.adState.wasAdShowing = false;
             }
-        }
-        if (nextSettings.antiAdblock !== false) {
-            dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: activeVid });
-        } else {
             getAntiAdblockRotator(window).disable?.();
-            clearAntiAdblockFallback(document);
+        } else {
+            dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: activeVid });
         }
         refreshProgressBar();
         if (S.videoId) {
@@ -806,9 +805,9 @@ function boot() {
         const onShortsTick = isShortsUrl(location.pathname);
         if (onShortsTick) S._shortsSlowTick = (S._shortsSlowTick || 0) + 1;
         const runSlowTick = !onShortsTick || (S._shortsSlowTick % 3 === 0);
-        if (S.settings.adSkip) runAdPass();
+        if (isAdBlockOn()) runAdPass();
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname });
-        if (runSlowTick && S.settings.antiAdblock !== false) {
+        if (runSlowTick && isAdBlockOn()) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
         }
         if (S.settings.sponsorBlock && S.settings.greenBar && S.sbSegments.length && !document.getElementById('supratube-sb-track')) {
@@ -854,7 +853,6 @@ function boot() {
         try { window.__supratubeManualAiActive = false; } catch {}
         stopBackgroundAiPretranscribe(window);
         clearFallbackCaptions(document, window);
-        clearAntiAdblockFallback(document);
         clearVideoCache();
         S._aiCtrl.resetForVideo('', false);
     }, passiveOpts);

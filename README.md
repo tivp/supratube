@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.53-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.54-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -19,7 +19,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 
 | # | Función | Qué hace |
 | :-: | :--- | :--- |
-| 1 | Bloqueo de anuncios | Quita avisos antes y durante el video. Si alguno no se puede saltar, lo adelanta en silencio. |
+| 1 | Quitar anuncios y anti-adblock | Bloquea o adelanta anuncios, cierra avisos anti-adblock y reanuda el video automáticamente. |
 | 2 | Patrocinios | Salta menciones pagadas con SponsorBlock y marca esos tramos en verde sobre la barra del video. |
 | 3 | Calidad en 1080p | Fija la imagen en 1080p (o 1080p Premium si tu cuenta lo incluye) sin abrir ventanas de pago. |
 | 4 | Audio en tu idioma | Elige tu pista de audio en videos con varios doblajes y respeta si luego cambias de idioma. |
@@ -29,8 +29,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para que cu
 | 8 | Descarga en `.txt` | Permite bajar en `.txt` la transcripción oficial o la generada por IA desde el menú de tres puntos. |
 | 9 | Actualización rápida | Prende o apaga cada función en la extensión y descarga nuevas versiones desde GitHub en un clic. |
 | 10 | Miniatura en máxima HD | Agrega "Ver miniatura HD" en el menú de tres puntos para abrir la imagen original en otra pestaña. |
-| 11 | Anti-adblock de YouTube | Cierra avisos de bloqueo de anuncios, limpia respuestas y reanuda el video automáticamente. |
-| 12 | Optimizar YouTube | Quita AV1 lento, blur, vistas previas y telemetría, y libera memoria en videos y Shorts. |
+| 11 | Optimizar YouTube | Quita AV1 lento, blur, vistas previas y telemetría, y libera memoria en videos y Shorts. |
 
 ---
 

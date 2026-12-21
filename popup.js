@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.53';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.54';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
@@ -380,6 +380,9 @@ function leerTogglesDOM() {
 
 function aplicarTogglesDOM(settings) {
     const merged = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+    if (settings && !('adSkip' in settings) && settings.antiAdblock === false) {
+        merged.adSkip = false;
+    }
     if (
         settings &&
         !('ytOptimizer' in settings) &&

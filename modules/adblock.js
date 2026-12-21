@@ -10,12 +10,7 @@ const EXCLUDED_PLAYABILITY_STATUSES = new Set([
     'AGE_VERIFICATION_REQUIRED'
 ]);
 const ROT_STATES = Object.freeze(['param_first', 'oaeb', 'param_second', 'pyv', 'client_screen', 'ad_type', 'none']);
-const ROT_STATE_ALIASES = Object.freeze({
-    eafg: 'param_first',
-    channel: 'client_screen'
-});
 const ROT_PARAMS = new Set(['eAFgAQ', 'oAEBogYBLg', '8AUB']);
-const EMBED_FALLBACK_ID = 'supratube-embed-fallback';
 const FINAL_RELOAD_COOLDOWN_MS = 2600;
 
 let _origVisibilityDesc = null;
@@ -52,9 +47,12 @@ function restoreVisibility(win) {
     } catch {}
 }
 
-function normalizeRotState(state) {
-    const clean = String(state || '').trim();
-    return ROT_STATE_ALIASES[clean] || clean;
+export function resolveAdBlockEnabled(settings) {
+    if (settings && typeof settings === 'object') {
+        if ('adSkip' in settings) return settings.adSkip !== false;
+        if ('antiAdblock' in settings) return settings.antiAdblock !== false;
+    }
+    return true;
 }
 
 export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? window : null) {
@@ -102,8 +100,7 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
                 rot.state = rot.stickyState || 'param_first';
             },
             advanceState(now = Date.now()) {
-                const cur = normalizeRotState(rot.state);
-                rot.state = cur || 'param_first';
+                if (!rot.state || !ROT_STATES.includes(rot.state)) rot.state = 'param_first';
                 if (rot.state === 'none') return rot.state;
                 if (now - rot.lastAdvanceAt < 1400) return rot.state;
                 rot.lastAdvanceAt = now;
@@ -116,9 +113,8 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
             markPlayable(vid = '') {
                 if (vid && rot.lastVideoId && vid !== rot.lastVideoId) return;
                 rot.stallDetected = false;
-                const cur = normalizeRotState(rot.state);
-                if (cur && cur !== 'idle' && cur !== 'none') {
-                    rot.stickyState = cur;
+                if (rot.state && rot.state !== 'none') {
+                    rot.stickyState = rot.state;
                 }
             },
             restoreVisibility() {
@@ -139,10 +135,8 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
         if (typeof rot.stallDetected !== 'boolean') rot.stallDetected = false;
         if (typeof rot.confirmKey !== 'string') rot.confirmKey = '';
         if (typeof rot.confirmCount !== 'number') rot.confirmCount = 0;
-        if (!rot.state || rot.state === 'idle' || rot.state === 'embed_fallback') {
+        if (!rot.state || !ROT_STATES.includes(rot.state)) {
             rot.state = rot.stickyState || 'param_first';
-        } else {
-            rot.state = normalizeRotState(rot.state);
         }
         if (typeof rot.restoreVisibility !== 'function') {
             rot.restoreVisibility = () => restoreVisibility(win);
@@ -166,11 +160,10 @@ function appendReloadXhr(cpc) {
     cpc.lactMilliseconds = String(Date.now());
 }
 
-export function transformPlayerPayload(msg, rawState, { inPlaylist = false } = {}) {
+export function transformPlayerPayload(msg, state, { inPlaylist = false } = {}) {
     if (!msg || typeof msg !== 'object' || !msg.context?.client) return false;
     if (msg.createCommentParams) return false;
-    const state = normalizeRotState(rawState);
-    if (!state || state === 'idle' || state === 'none') return false;
+    if (!state || state === 'none') return false;
     const nested = Boolean(msg.playerRequest && typeof msg.playerRequest === 'object');
     const pc = nested ? msg.playerRequest.playbackContext : msg.playbackContext;
     if (!pc || typeof pc !== 'object') return false;
@@ -255,33 +248,15 @@ export function isRecoverablePlayabilityBlock(playabilityStatus, errText = '') {
     return SOFT_BLOCK_ERROR_RE.test(raw) || ANTI_ADBLOCK_TEXT_RE.test(raw);
 }
 
-function isAdSkipActive(win) {
+function isAdBlockActive(win) {
     try {
         const raw = win?.document?.documentElement?.dataset?.supratubeSettings;
         if (raw) {
-            const parsed = JSON.parse(raw);
-            return parsed?.adSkip !== false;
+            return resolveAdBlockEnabled(JSON.parse(raw));
         }
     } catch {}
     try {
         return win?.localStorage?.getItem?.('supratube_ad_skip_enabled') !== '0';
-    } catch {
-        return true;
-    }
-}
-
-function isAntiAdblockActive(win) {
-    try {
-        const raw = win?.document?.documentElement?.dataset?.supratubeSettings;
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object' && 'antiAdblock' in parsed) {
-                return parsed.antiAdblock !== false;
-            }
-        }
-    } catch {}
-    try {
-        return win?.localStorage?.getItem?.('supratube_anti_adblock_enabled') !== '0';
     } catch {
         return true;
     }
@@ -300,13 +275,6 @@ function isRotationExcludedPath(win) {
     const path = String(win?.location?.pathname || '');
     const href = String(win?.location?.href || '');
     return path.startsWith('/shorts/') || path.startsWith('/tv') || href.includes('youtube.com/tv');
-}
-
-export function clearAntiAdblockFallback(doc = typeof document !== 'undefined' ? document : null) {
-    try {
-        const el = doc?.getElementById?.(EMBED_FALLBACK_ID);
-        el?.remove?.();
-    } catch {}
 }
 const UNSAFE_ENFORCE_BTN_RE = /permitir|allow|actualizar|refresh|continuar|continue/i;
 const SAFE_CLOSE_LABEL_RE = /cerrar|close/i;
@@ -461,20 +429,6 @@ export function pruneAdObject(obj, depth = 0) {
     }
 }
 
-export function injectNoAdContextBody(body) {
-    try {
-        if (typeof body !== 'string') return null;
-        if (body.indexOf('"contentPlaybackContext"') === -1) return null;
-        if (body.indexOf('isInlinePlaybackNoAd') !== -1) return null;
-        return body.replace(
-            /"contentPlaybackContext"\s*:\s*\{/,
-            '"contentPlaybackContext":{"isInlinePlaybackNoAd":true,'
-        );
-    } catch {
-        return null;
-    }
-}
-
 let _layer0Installed = false;
 
 export function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : null) {
@@ -486,17 +440,16 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
     const nativeParse = (typeof win.JSON?.parse === 'function' ? win.JSON.parse : JSON.parse).bind(win.JSON || JSON);
     const nativeStringify = (typeof win.JSON?.stringify === 'function' ? win.JSON.stringify : JSON.stringify).bind(win.JSON || JSON);
     const pruneByMode = obj => {
-        if (!obj || typeof obj !== 'object') return;
-        if (isAdSkipActive(win)) pruneAdObject(obj, 0);
-        else stripEnforcementPayload(obj, 0);
+        if (!obj || typeof obj !== 'object' || !isAdBlockActive(win)) return;
+        pruneAdObject(obj, 0);
     };
     const rewriteOutboundBody = bodyStr => {
         try {
             if (typeof bodyStr !== 'string') return null;
             if (!bodyStr.includes('"contentPlaybackContext"') && !bodyStr.includes('"adSignalsInfo"')) return null;
-            if (!isAntiAdblockActive(win) || isRotationExcludedPath(win)) return null;
-            const state = normalizeRotState(rot.state);
-            if (!state || state === 'idle' || state === 'none') {
+            if (!isAdBlockActive(win) || isRotationExcludedPath(win)) return null;
+            const state = rot.state;
+            if (!state || state === 'none') {
                 if (state === 'none') restoreVisibility(win);
                 return null;
             }
@@ -619,7 +572,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                     if (result && typeof result === 'object') {
                         const pr = result.playerResponse || result;
                         const ps = pr.playabilityStatus;
-                        if (isAntiAdblockActive(win) && !isRotationExcludedPath(win) && (pr.responseContext || ps)) {
+                        if (isAdBlockActive(win) && !isRotationExcludedPath(win) && (pr.responseContext || ps)) {
                             const vid = pr.videoDetails?.videoId || '';
                             if (vid) rot.trackVideo(vid);
                             if (ps?.status === 'OK') {
@@ -627,7 +580,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                             } else if (ps && isRecoverablePlayabilityBlock(ps, origJsonStringifySafe(ps.errorScreen, nativeStringify))) {
                                 rot.advanceState();
                             }
-                            const curState = normalizeRotState(rot.state);
+                            const curState = rot.state;
                             if (curState === 'param_first') {
                                 const href = String(win?.location?.href || '');
                                 if (pr.playerConfig?.audioConfig?.muteOnStart && (href.includes('/watch') || (pr.cards && !ps?.miniplayer))) {
@@ -641,7 +594,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                                 pr.playerConfig.granularVariableSpeedConfig.maximumPlaybackRate = 200;
                             }
                         }
-                        if (typeof text === 'string' && text.length > 150 && ENFORCE_JSON_FAST_RE.test(text)) {
+                        if (isAdBlockActive(win) && typeof text === 'string' && text.length > 150 && ENFORCE_JSON_FAST_RE.test(text)) {
                             stripEnforcementPayload(result, 0);
                         }
                     }
@@ -657,14 +610,14 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             const origJsonStringify = jsonObj.stringify;
             const wrappedStringify = function (value) {
                 try {
-                    const state = normalizeRotState(rot.state);
+                    const state = rot.state;
                     if (
                         value &&
                         typeof value === 'object' &&
                         value.context?.client &&
-                        isAntiAdblockActive(win) &&
+                        isAdBlockActive(win) &&
                         !isRotationExcludedPath(win) &&
-                        state !== 'idle' &&
+                        state &&
                         state !== 'none' &&
                         (value.playbackContext || value.playerRequest?.playbackContext)
                     ) {
@@ -721,7 +674,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             const wrappedTimeout = function (cb, delay) {
                 if (delay === 17000 && typeof cb === 'function') {
                     try {
-                        if (Function.prototype.toString.call(cb).includes('[native code]') && isAntiAdblockActive(win)) {
+                        if (Function.prototype.toString.call(cb).includes('[native code]') && isAdBlockActive(win)) {
                             const nextArgs = Array.prototype.slice.call(arguments);
                             nextArgs[1] = 17;
                             return origSetTimeout.apply(this, nextArgs);
@@ -757,7 +710,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
 
     try {
         const flags = win.ytcfg?.data_?.EXPERIMENT_FLAGS;
-        if (flags && typeof flags === 'object' && isAntiAdblockActive(win)) {
+        if (flags && typeof flags === 'object' && isAdBlockActive(win)) {
             flags.web_streaming_watch = false;
         }
     } catch {}
@@ -867,37 +820,47 @@ function origJsonStringifySafe(obj, stringifyFn = JSON.stringify) {
     try { return stringifyFn(obj || {}); } catch { return ''; }
 }
 
+export function syncAdStylesState(doc = typeof document !== 'undefined' ? document : null, enabled = true) {
+    try {
+        if (!doc?.documentElement?.dataset) return;
+        if (enabled !== false) doc.documentElement.dataset.supratubeAdblock = '1';
+        else delete doc.documentElement.dataset.supratubeAdblock;
+    } catch {}
+}
+
 let _adCssInjected = false;
 
-export function injectAdStyles(doc = typeof document !== 'undefined' ? document : null) {
+export function injectAdStyles(doc = typeof document !== 'undefined' ? document : null, enabled = true) {
+    syncAdStylesState(doc, enabled);
     if (_adCssInjected || !doc || doc.getElementById?.('supratube-ad-css') || doc.documentElement?.dataset?.supratubeAdCss === '1') return;
+    const p = 'html[data-supratube-adblock="1"] ';
     const css = `
-        ytd-action-companion-ad-renderer, ytd-display-ad-renderer,
-        ytd-video-masthead-ad-v3-renderer, ytd-overlay-ad-renderer,
-        ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer,
-        ytd-search-pyv-renderer, ytd-ad-slot-renderer, yt-about-this-ad-renderer,
-        .ytd-banner-promo-renderer, #masthead-ad, ytd-mealbar-promo-renderer,
-        tp-yt-paper-dialog:has(ytd-mealbar-promo-renderer),
-        ytd-in-feed-ad-layout-renderer, ytd-statement-banner-renderer,
-        ytd-brand-video-singleton-renderer, #player-ads, .ytd-ad-slot-renderer,
-        ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
-        ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
-        .ytp-ce-element, .ytp-cards-teaser, .ytp-ad-overlay-container,
-        .ytp-ad-overlay-slot
+        ${p}ytd-action-companion-ad-renderer, ${p}ytd-display-ad-renderer,
+        ${p}ytd-video-masthead-ad-v3-renderer, ${p}ytd-overlay-ad-renderer,
+        ${p}ytd-promoted-sparkles-web-renderer, ${p}ytd-promoted-video-renderer,
+        ${p}ytd-search-pyv-renderer, ${p}ytd-ad-slot-renderer, ${p}yt-about-this-ad-renderer,
+        ${p}.ytd-banner-promo-renderer, ${p}#masthead-ad, ${p}ytd-mealbar-promo-renderer,
+        ${p}tp-yt-paper-dialog:has(ytd-mealbar-promo-renderer),
+        ${p}ytd-in-feed-ad-layout-renderer, ${p}ytd-statement-banner-renderer,
+        ${p}ytd-brand-video-singleton-renderer, ${p}#player-ads, ${p}.ytd-ad-slot-renderer,
+        ${p}ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+        ${p}ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
+        ${p}.ytp-ce-element, ${p}.ytp-cards-teaser, ${p}.ytp-ad-overlay-container,
+        ${p}.ytp-ad-overlay-slot
         { display: none !important; }
 
-        .ytp-ad-text-overlay, .ytp-ad-timed-pie-countdown-container,
-        .ytp-ad-image-overlay
+        ${p}.ytp-ad-text-overlay, ${p}.ytp-ad-timed-pie-countdown-container,
+        ${p}.ytp-ad-image-overlay
         { visibility: hidden !important; opacity: 0 !important; }
 
-        ytd-enforcement-message-view-model, .ytd-enforcement-message-view-model,
-        tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
-        tp-yt-paper-dialog:has(#feedback.ytd-enforcement-message-view-model),
-        yt-dialog-view-model:has(ytd-enforcement-message-view-model),
-        yt-notification-action-renderer:has(a[href*="help.youtube.com/answer/14746816"]),
-        yt-notification-action-renderer:has(a[href*="support.google.com/youtube/answer/3037019"]),
-        tp-yt-paper-toast:has(a[href*="support.google.com/youtube/answer/3037019"]),
-        tp-yt-paper-toast:has(a[href*="help.youtube.com/answer/14746816"])
+        ${p}ytd-enforcement-message-view-model, ${p}.ytd-enforcement-message-view-model,
+        ${p}tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
+        ${p}tp-yt-paper-dialog:has(#feedback.ytd-enforcement-message-view-model),
+        ${p}yt-dialog-view-model:has(ytd-enforcement-message-view-model),
+        ${p}yt-notification-action-renderer:has(a[href*="help.youtube.com/answer/14746816"]),
+        ${p}yt-notification-action-renderer:has(a[href*="support.google.com/youtube/answer/3037019"]),
+        ${p}tp-yt-paper-toast:has(a[href*="support.google.com/youtube/answer/3037019"]),
+        ${p}tp-yt-paper-toast:has(a[href*="help.youtube.com/answer/14746816"])
         { display: none !important; }
     `;
     try {
@@ -1112,8 +1075,7 @@ export function dismissEnforcement(
         }
     }
 
-    // Step D: 2026 native player recovery (AdGuard + uBlock rotation, no iframe fallback)
-    clearAntiAdblockFallback(doc);
+    // Step D: 2026 native player recovery (AdGuard + uBlock rotation)
     let needsPlayerRecovery = killedPlayerBlock;
     let errScreenEl = null;
     let watchUnavailableEl = null;

@@ -5,13 +5,14 @@ import {
     pruneAdObject,
     stripEnforcementPayload,
     isAntiAdblockText,
+    resolveAdBlockEnabled,
     getAntiAdblockRotator,
     transformPlayerPayload,
     isRecoverablePlayabilityBlock,
-    clearAntiAdblockFallback,
+    injectAdStyles,
+    syncAdStylesState,
     installLayer0AdPrune,
     dismissEnforcement,
-    injectNoAdContextBody,
     trySkipAd
 } from '../modules/adblock.js';
 
@@ -53,13 +54,31 @@ test('pruneAdObject removes adPlacements, playerAds, enforcement modals, and fee
     assert.deepEqual(payload.entries.map(e => e.command.reelWatchEndpoint.videoId), ['shortOk']);
 });
 
-test('injectNoAdContextBody adds isInlinePlaybackNoAd when contentPlaybackContext is present', () => {
-    const raw = JSON.stringify({ context: {}, playbackContext: { contentPlaybackContext: { autoCaptionsDefaultOn: false } } });
-    const patched = injectNoAdContextBody(raw);
-    assert.ok(patched);
-    const parsed = JSON.parse(patched);
-    assert.equal(parsed.playbackContext.contentPlaybackContext.isInlinePlaybackNoAd, true);
-    assert.equal(injectNoAdContextBody(patched), null);
+test('resolveAdBlockEnabled defaults true, respects adSkip, and migrates legacy antiAdblock:false', () => {
+    assert.equal(resolveAdBlockEnabled(undefined), true);
+    assert.equal(resolveAdBlockEnabled({}), true);
+    assert.equal(resolveAdBlockEnabled({ adSkip: true }), true);
+    assert.equal(resolveAdBlockEnabled({ adSkip: false }), false);
+    assert.equal(resolveAdBlockEnabled({ adSkip: true, antiAdblock: false }), true);
+    assert.equal(resolveAdBlockEnabled({ antiAdblock: false }), false);
+});
+
+test('injectAdStyles scopes rules under html[data-supratube-adblock="1"] and toggles live via syncAdStylesState', () => {
+    const appended = [];
+    const doc = {
+        documentElement: { dataset: {} },
+        head: { appendChild: el => appended.push(el) },
+        getElementById: () => null,
+        createElement: () => ({ id: '', textContent: '' })
+    };
+    injectAdStyles(doc, true);
+    assert.equal(doc.documentElement.dataset.supratubeAdblock, '1');
+    assert.equal(appended.length, 1);
+    assert.match(appended[0].textContent, /html\[data-supratube-adblock="1"\] ytd-ad-slot-renderer/);
+    syncAdStylesState(doc, false);
+    assert.equal(doc.documentElement.dataset.supratubeAdblock, undefined);
+    syncAdStylesState(doc, true);
+    assert.equal(doc.documentElement.dataset.supratubeAdblock, '1');
 });
 
 test('trySkipAd speeds up unskippable ad at 16x muted and restores volume/rate after ad ends', () => {
@@ -298,9 +317,6 @@ test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corru
     assert.equal('appInstallData' in nextReq.context.client.configInfo, false);
     assert.equal(nextReq.playerRequest.playbackContext.contentPlaybackContext.referer.endsWith('#reloadxhr'), true);
 
-    assert.equal(transformPlayerPayload(nextReq, 'eafg', { inPlaylist: true }), true);
-    assert.equal(nextReq.playerRequest.params, 'eAFgAQ');
-
     assert.equal(transformPlayerPayload(nextReq, 'oaeb', { inPlaylist: true }), true);
     assert.equal(nextReq.playerRequest.params, 'oAEBogYBLg');
 
@@ -314,8 +330,6 @@ test('transformPlayerPayload rotates all 6 bypass profiles cleanly without corru
         playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } }
     };
     assert.equal(transformPlayerPayload(watchReq, 'client_screen', { inPlaylist: false }), true);
-    assert.equal(watchReq.context.client.clientScreen, 'CHANNEL');
-    assert.equal(transformPlayerPayload(watchReq, 'channel', { inPlaylist: false }), true);
     assert.equal(watchReq.context.client.clientScreen, 'CHANNEL');
     assert.equal(transformPlayerPayload(watchReq, 'pyv', { inPlaylist: false }), true);
     assert.equal(watchReq.playbackContext.adPlaybackContext.pyv, true);
@@ -356,12 +370,13 @@ test('isRecoverablePlayabilityBlock targets 3037019/UNPLAYABLE while preserving 
     assert.equal(isRecoverablePlayabilityBlock({ status: 'UNPLAYABLE' }, 'https://support.google.com/youtube/answer/2802245'), false);
 });
 
-test('installLayer0AdPrune shields google_ad_status, shortens 17s delay, skips toxic isInlinePlaybackNoAd, and respects adSkip:false', async () => {
+test('installLayer0AdPrune shields google_ad_status, shortens 17s delay, skips toxic isInlinePlaybackNoAd, and disables cleanly when adSkip:false', async () => {
     const sentBodies = [];
     const timerDelays = [];
+    const dataset = { supratubeSettings: JSON.stringify({ adSkip: false }) };
     const fakeWin = {
         location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs', search: '?v=UZKQAIE1-Zs' },
-        document: { documentElement: { dataset: { supratubeSettings: JSON.stringify({ adSkip: false, antiAdblock: true }) } } },
+        document: { documentElement: { dataset } },
         JSON: { parse: JSON.parse, stringify: JSON.stringify },
         Promise,
         setTimeout: (_cb, ms) => { timerDelays.push(ms); return 1; },
@@ -375,7 +390,7 @@ test('installLayer0AdPrune shields google_ad_status, shortens 17s delay, skips t
                 clone() {
                     return {
                         text: async () => JSON.stringify({
-                            adPlacements: [{ keepWhenAdSkipFalse: true }],
+                            adPlacements: [{ keepWhenOff: true }],
                             auxiliaryUi: { messageRenderers: { bkaEnforcementMessageViewModel: { isVisible: true } } }
                         })
                     };
@@ -387,19 +402,32 @@ test('installLayer0AdPrune shields google_ad_status, shortens 17s delay, skips t
     installLayer0AdPrune(fakeWin);
     assert.equal(fakeWin.google_ad_status, 1);
 
+    // OFF: skips 17s shortening, outbound rotation, ad pruning, and enforcement stripping
     const nativeFn = Object.getOwnPropertyDescriptor(Math, 'abs').value;
     fakeWin.setTimeout(nativeFn, 17000);
-    assert.equal(timerDelays[0], 17);
+    assert.equal(timerDelays[0], 17000);
 
     const reqBody = JSON.stringify({ context: { client: { clientName: 'WEB' } }, playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } } });
-    const resp = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/player', { method: 'POST', body: reqBody });
-    const parsed = JSON.parse(await resp.text());
+    const offResp = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/player', { method: 'POST', body: reqBody });
+    const offParsed = JSON.parse(await offResp.text());
     assert.equal(sentBodies[0].includes('isInlinePlaybackNoAd'), false);
-    assert.equal(Array.isArray(parsed.adPlacements), true);
-    assert.equal('bkaEnforcementMessageViewModel' in parsed.auxiliaryUi.messageRenderers, false);
+    assert.equal(sentBodies[0].includes('eAFgAQ'), false);
+    assert.equal(Array.isArray(offParsed.adPlacements), true);
+    assert.equal('bkaEnforcementMessageViewModel' in offParsed.auxiliaryUi.messageRenderers, true);
+
+    // ON: shortens 17s delay and strips both ads and enforcement payloads
+    dataset.supratubeSettings = JSON.stringify({ adSkip: true });
+    fakeWin.setTimeout(nativeFn, 17000);
+    assert.equal(timerDelays[1], 17);
+    const onResp = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/player', { method: 'POST', body: reqBody });
+    const onParsed = JSON.parse(await onResp.text());
+    assert.equal(sentBodies[1].includes('isInlinePlaybackNoAd'), false);
+    assert.equal(sentBodies[1].includes('eAFgAQ'), true);
+    assert.equal('adPlacements' in onParsed, false);
+    assert.equal('bkaEnforcementMessageViewModel' in onParsed.auxiliaryUi.messageRenderers, false);
 });
 
-test('dismissEnforcement rotates out of 3037019 error screen natively without mounting any iframe, caps at one final reload, and clears legacy fallback', () => {
+test('dismissEnforcement rotates out of 3037019 error screen natively and caps at one final reload', () => {
     const loads = [];
     const mounted = new Map();
     const mk = tag => ({
@@ -419,9 +447,6 @@ test('dismissEnforcement rotates out of 3037019 error screen natively without mo
         },
         remove() { if (this.id) mounted.delete(this.id); }
     });
-    const legacyFb = mk('div');
-    legacyFb.id = 'supratube-embed-fallback';
-    mounted.set('supratube-embed-fallback', legacyFb);
 
     const errScreen = {
         tagName: 'YT-PLAYABILITY-ERROR-SUPPORTED-RENDERERS',
@@ -455,7 +480,6 @@ test('dismissEnforcement rotates out of 3037019 error screen natively without mo
     const rot = getAntiAdblockRotator(win);
     assert.equal(rot.state, 'param_first');
     assert.equal(dismissEnforcement(doc, win, { player, video }), true);
-    assert.equal(mounted.get('supratube-embed-fallback'), undefined);
     assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
     assert.equal(rot.state, 'param_first');
     assert.equal(errScreen.style.display, 'none');
@@ -468,24 +492,18 @@ test('dismissEnforcement rotates out of 3037019 error screen natively without mo
     assert.equal(rot.state, 'oaeb');
     assert.equal(loads.length, 2);
 
-    // Exhaust all native states -> lands on 'none', does NOT mount iframe, reloads at most ONCE more:
+    // Exhaust all native states -> lands on 'none', reloads at most ONCE more:
     rot.state = 'ad_type';
     rot.lastReloadAt = Date.now() - 5000;
     rot.lastAdvanceAt = Date.now() - 5000;
     assert.equal(dismissEnforcement(doc, win, { player, video }), true);
     assert.equal(rot.state, 'none');
-    assert.equal(mounted.get('supratube-embed-fallback'), undefined);
     assert.equal(loads.length, 3);
 
     // Subsequent ticks in 'none' do NOT reload again (no infinite spam):
     rot.lastReloadAt = Date.now() - 5000;
     assert.equal(dismissEnforcement(doc, win, { player, video }), false);
     assert.equal(loads.length, 3);
-
-    // Legacy clearAntiAdblockFallback helper still cleans any lingering element:
-    mounted.set('supratube-embed-fallback', legacyFb);
-    clearAntiAdblockFallback(doc);
-    assert.equal(mounted.get('supratube-embed-fallback'), undefined);
 });
 
 test('isAntiAdblockText and dismissEnforcement remove "¿El video se interrumpe?" paper toast', () => {
@@ -535,7 +553,7 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
     }
     const fakeWin = {
         location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs', search: '?v=UZKQAIE1-Zs' },
-        document: { documentElement: { dataset: { supratubeSettings: JSON.stringify({ adSkip: false, antiAdblock: true }) } } },
+        document: { documentElement: { dataset: { supratubeSettings: JSON.stringify({ adSkip: true }) } } },
         TextEncoder: FakeTE,
         Request: FakeRequest,
         XMLHttpRequest: FakeXHR,

@@ -25,18 +25,19 @@
             catch { return null; }
         })();
 
-        const isAntiAdblockEnabled = () => {
+        const isAdBlockEnabled = () => {
             try {
                 const raw = document?.documentElement?.dataset?.supratubeSettings;
                 if (raw && origJsonParse) {
                     const parsed = origJsonParse(raw);
-                    if (parsed && typeof parsed === 'object' && 'antiAdblock' in parsed) {
-                        return parsed.antiAdblock !== false;
+                    if (parsed && typeof parsed === 'object') {
+                        if ('adSkip' in parsed) return parsed.adSkip !== false;
+                        if ('antiAdblock' in parsed) return parsed.antiAdblock !== false;
                     }
                 }
             } catch {}
             try {
-                return localStorage.getItem('supratube_anti_adblock_enabled') !== '0';
+                return localStorage.getItem('supratube_ad_skip_enabled') !== '0';
             } catch {
                 return true;
             }
@@ -237,7 +238,7 @@
             try {
                 if (!origJsonParse || !origJsonStringify || typeof str !== 'string') return str;
                 if (!str.includes('"contentPlaybackContext"') && !str.includes('"adSignalsInfo"')) return str;
-                if (!isAntiAdblockEnabled() || isExcludedPath() || rot.state === 'none' || rot.state === 'idle') return str;
+                if (!isAdBlockEnabled() || isExcludedPath() || rot.state === 'none' || rot.state === 'idle') return str;
                 const parsed = origJsonParse(str);
                 if (!parsed?.context?.client) return str;
                 let changed = false;
@@ -285,7 +286,7 @@
             if (teProto && typeof teProto.encode === 'function' && !teProto.encode.__supratubeTextEncoderTrapped) {
                 const origEncode = teProto.encode;
                 const wrappedEncode = function (input) {
-                    if (typeof input === 'string' && input.length >= 40 && isAntiAdblockEnabled() && !isExcludedPath()) {
+                    if (typeof input === 'string' && input.length >= 40 && isAdBlockEnabled() && !isExcludedPath()) {
                         try {
                             const out = transformPayloadString(input);
                             if (out !== input) return origEncode.call(this, out);
@@ -312,7 +313,7 @@
                                 url.includes('youtubei') &&
                                 init &&
                                 typeof init.body === 'string' &&
-                                isAntiAdblockEnabled() &&
+                                isAdBlockEnabled() &&
                                 !isExcludedPath()
                             ) {
                                 const out = transformPayloadString(init.body);
@@ -339,7 +340,7 @@
                         typeof value === 'object' &&
                         value.context &&
                         value.context.client &&
-                        isAntiAdblockEnabled() &&
+                        isAdBlockEnabled() &&
                         !isExcludedPath() &&
                         rot.state !== 'none' &&
                         rot.state !== 'idle'
@@ -392,7 +393,7 @@
                         });
                         return;
                     }
-                    if (body && isAntiAdblockEnabled() && !isExcludedPath()) {
+                    if (body && isAdBlockEnabled() && !isExcludedPath()) {
                         try {
                             const isArr = Array.isArray(body);
                             const raw = isArr ? body[0] : body;
@@ -421,7 +422,7 @@
                 const origParseFn = window.JSON.parse;
                 const wrappedParse = function (text) {
                     const result = origParseFn.apply(this, arguments);
-                    if (typeof text === 'string' && text.length >= 40 && result && typeof result === 'object' && isAntiAdblockEnabled() && !isExcludedPath()) {
+                    if (typeof text === 'string' && text.length >= 40 && result && typeof result === 'object' && isAdBlockEnabled() && !isExcludedPath()) {
                         try {
                             const pr = result.playerResponse || result;
                             const ps = pr.playabilityStatus;
@@ -492,7 +493,7 @@
                 const wrappedTimeout = function (cb, delay) {
                     if (delay === 17000 && typeof cb === 'function') {
                         try {
-                            if (Function.prototype.toString.call(cb).includes('[native code]') && isAntiAdblockEnabled()) {
+                            if (Function.prototype.toString.call(cb).includes('[native code]') && isAdBlockEnabled()) {
                                 const nextArgs = Array.prototype.slice.call(arguments);
                                 nextArgs[1] = 17;
                                 return origSetTimeout.apply(this, nextArgs);
@@ -539,7 +540,7 @@
                         const wrappedSet = function () {
                             const out = origSet.apply(this, arguments);
                             try {
-                                if (isAntiAdblockEnabled()) {
+                                if (isAdBlockEnabled()) {
                                     const nextFlags = this?.data_?.EXPERIMENT_FLAGS || cfg?.data_?.EXPERIMENT_FLAGS;
                                     if (nextFlags && typeof nextFlags === 'object' && nextFlags.web_streaming_watch !== false) {
                                         nextFlags.web_streaming_watch = false;
@@ -564,12 +565,12 @@
                     get() { return _ytcfg; },
                     set(v) {
                         _ytcfg = v;
-                        if (isAntiAdblockEnabled()) disableStreamingWatch(v);
+                        if (isAdBlockEnabled()) disableStreamingWatch(v);
                     }
                 });
             }
             document.addEventListener?.('DOMContentLoaded', () => {
-                if (isAntiAdblockEnabled()) disableStreamingWatch(window.ytcfg);
+                if (isAdBlockEnabled()) disableStreamingWatch(window.ytcfg);
             }, { once: true });
         } catch {}
     }
