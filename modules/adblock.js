@@ -51,6 +51,7 @@ function restoreVisibility(win) {
 
 export function resolveAdBlockEnabled(settings) {
     if (settings && typeof settings === 'object') {
+        if (settings.enabled === false) return false;
         if ('adSkip' in settings) return settings.adSkip !== false;
         if ('antiAdblock' in settings) return settings.antiAdblock !== false;
     }

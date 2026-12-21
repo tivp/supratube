@@ -23,6 +23,7 @@
 
     const SETTINGS_KEY = 'supratube_settings';
     const DEFAULT_SETTINGS = {
+        enabled: true,
         adSkip: true,
         sponsorBlock: true,
         greenBar: true,
@@ -43,6 +44,10 @@
             ...DEFAULT_SETTINGS,
             ...(raw && typeof raw === 'object' ? raw : {})
         };
+        const masterEnabled = raw && typeof raw === 'object' && 'enabled' in raw
+            ? raw.enabled !== false
+            : true;
+        merged.enabled = masterEnabled;
         const adBlockEnabled = raw && typeof raw === 'object' && 'adSkip' in raw
             ? raw.adSkip !== false
             : raw?.antiAdblock !== false;
@@ -57,6 +62,7 @@
             document.documentElement.dataset.supratubeSettings = JSON.stringify(merged);
         }
         try {
+            localStorage.setItem('supratube_enabled', masterEnabled ? '1' : '0');
             localStorage.setItem('supratube_ad_skip_enabled', adBlockEnabled ? '1' : '0');
             localStorage.removeItem('supratube_anti_adblock_enabled');
             localStorage.setItem('supratube_yt_optimizer_enabled', ytOptEnabled ? '1' : '0');
@@ -64,6 +70,9 @@
             localStorage.removeItem('supratube_watch_boost_enabled');
             localStorage.removeItem('supratube_platform_lite_enabled');
         } catch {}
+        if (!masterEnabled) {
+            try { stopWhisperCapture(); } catch {}
+        }
         if (dispatchEvent) {
             window.dispatchEvent(new CustomEvent('supratube-settings-updated', { detail: merged }));
         }

@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.55';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.56';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
@@ -50,6 +50,27 @@ const btnPermiso = document.getElementById('btn-permiso-userscripts');
 const btnTema = document.getElementById('btn-tema-popup');
 const iconoSol = btnTema?.querySelector('.icono-sol');
 const iconoLuna = btnTema?.querySelector('.icono-luna');
+const btnPower = document.getElementById('btn-power-supratube');
+const powerStatusEl = document.getElementById('power-status-label');
+let supraTubeEnabled = true;
+
+function aplicarEstadoPowerUI(enabled) {
+    supraTubeEnabled = enabled !== false;
+    document.body.classList.toggle('supratube-off', !supraTubeEnabled);
+    if (btnPower) {
+        btnPower.setAttribute('aria-pressed', String(supraTubeEnabled));
+        btnPower.title = supraTubeEnabled
+            ? 'SupraTube activo · Clic para apagar'
+            : 'SupraTube apagado · Clic para encender';
+        btnPower.setAttribute('aria-label', supraTubeEnabled ? 'Apagar SupraTube' : 'Encender SupraTube');
+    }
+    if (powerStatusEl) {
+        powerStatusEl.textContent = supraTubeEnabled ? 'SupraTube activo' : 'SupraTube apagado';
+    }
+    if (!supraTubeEnabled) {
+        closeAllLangPickers();
+    }
+}
 
 const filaTraduccionEl = document.getElementById('fila-idioma-traduccion');
 const aiTranslateCb = checkboxes.find(cb => cb.dataset.setting === 'aiTranslate');
@@ -366,7 +387,7 @@ function actualizarTarjetaPruebas(engine) {
 }
 
 function leerTogglesDOM() {
-    const out = { ...DEFAULT_SETTINGS };
+    const out = { ...DEFAULT_SETTINGS, enabled: supraTubeEnabled };
     for (const cb of checkboxes) {
         const key = cb.dataset.setting;
         if (key) out[key] = Boolean(cb.checked);
@@ -380,6 +401,7 @@ function leerTogglesDOM() {
 
 function aplicarTogglesDOM(settings) {
     const merged = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+    aplicarEstadoPowerUI(merged.enabled !== false);
     if (settings && !('adSkip' in settings) && settings.antiAdblock === false) {
         merged.adSkip = false;
     }
@@ -413,8 +435,21 @@ function aplicarTogglesDOM(settings) {
 
 initEnginePicker();
 initLangPickers();
+aplicarEstadoPowerUI(true);
 actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);
 syncTranslateControls(Boolean(DEFAULT_SETTINGS.aiTranslate));
+
+if (btnPower) {
+    btnPower.addEventListener('click', () => {
+        const nextEnabled = !supraTubeEnabled;
+        aplicarEstadoPowerUI(nextEnabled);
+        const next = { ...leerTogglesDOM(), enabled: nextEnabled };
+        chrome.storage.local.set({ [SETTINGS_KEY]: next });
+        chrome.runtime.sendMessage({ action: 'SUPRATUBE_SET_ENABLED', enabled: nextEnabled }, () => {
+            void chrome.runtime.lastError;
+        });
+    });
+}
 
 chrome.storage.local.get([SETTINGS_KEY, NATIVE_LANG_KEY], datos => {
     if (!chrome.runtime.lastError) {

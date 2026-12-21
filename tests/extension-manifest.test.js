@@ -28,6 +28,9 @@ test('manifest.json is valid MV3 with crystal icons, userScripts, and required h
         'icons/icon-16.png',
         'icons/icon-48.png',
         'icons/icon-128.png',
+        'icons/icon-16-off.png',
+        'icons/icon-48-off.png',
+        'icons/icon-128-off.png',
         'background.js',
         'content.js',
         'page-hook.js',
@@ -63,6 +66,8 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     assert.match(pageHook, /__supratubeFastCodecGuard/);
     assert.match(pageHook, /supratube_av1_hw/);
     assert.match(pageHook, /decodingInfo/);
+    assert.match(pageHook, /supratube_enabled/);
+    assert.match(pageHook, /isMasterEnabled/);
     assert.match(pageHook, /__supratubeTelemetrySilencer/);
     assert.match(pageHook, /__supratubeBlankIframeCleaner/);
     assert.match(pageHook, /supratube_yt_optimizer_enabled/);
@@ -88,7 +93,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.55' }),
+                getManifest: () => ({ version: '1.0.56' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -137,7 +142,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.55',
+            extVersion: '1.0.56',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -147,7 +152,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.55' }),
+                getManifest: () => ({ version: '1.0.56' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -222,7 +227,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.55' }),
+                getManifest: () => ({ version: '1.0.56' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -399,7 +404,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.55'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.56'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -447,7 +452,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
     const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
     assert.equal(rlRes.ok, true);
-    assert.equal(rlRes.cache?.shaCorto, 'v1.0.55');
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.56');
     assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
     assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });
@@ -516,6 +521,11 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /body\s*\{[^}]*padding:\s*10px;/s);
     assert.match(popupHtml, /\.popup-shell\s*\{[^}]*border:\s*1px solid #181a1c;[^}]*border-radius:\s*10px;/s);
     assert.match(popupHtml, /id="btn-tema-popup"/);
+    assert.match(popupHtml, /id="btn-power-supratube"/);
+    assert.match(popupHtml, /\.btn-power\s*\{[^}]*background:\s*#3d2c2f;[^}]*border:\s*2px solid #7d4a50;/s);
+    assert.match(popupHtml, /body\.supratube-off\s+\.btn-power\s*\{[^}]*background:\s*#2b2d30;[^}]*border-color:\s*#484c52;/s);
+    assert.match(popupJs, /SUPRATUBE_SET_ENABLED/);
+    assert.match(popupJs, /supratube-off/);
     assert.match(popupHtml, /class="icono-sol"/);
     assert.match(popupHtml, /class="icono-luna"/);
     assert.match(popupHtml, /\.btn-tema\s+\.icono-luna\s*\{[^}]*display:\s*none;/s);
@@ -656,7 +666,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.55' }),
+                getManifest: () => ({ version: '1.0.56' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -705,7 +715,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.55');
+    assert.equal(statusRes?.swVersion, '1.0.56');
 
     // Silent background pretranscribe from Tab B must NOT preempt manual foreground session on Tab 9:
     const bgRes = await new Promise(resolve => {
@@ -789,7 +799,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.55' }),
+                getManifest: () => ({ version: '1.0.56' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -842,4 +852,112 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
     });
     assert.equal(segRes?.ok, true);
     assert.ok(offscreenMsgs.some(m => m.target === 'offscreen' && m.type === 'TRANSCRIBE_SEGMENT' && m.segId === '1:0.00'));
+});
+
+test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon swap, and SUPRATUBE_INIT_TAB gating', async () => {
+    const bg = fs.readFileSync(path.resolve('background.js'), 'utf8');
+    let msgListener = null;
+    const iconCalls = [];
+    const titleCalls = [];
+    const unregCalls = [];
+    const regCalls = [];
+    const offscreenMsgs = [];
+    const executedInTabs = [];
+    const storeData = {
+        supratube_settings: { enabled: true, adSkip: true },
+        supratube_github_cache: {
+            extVersion: '1.0.56',
+            sha: 'abc',
+            modulos: Object.fromEntries(ORDEN_MODULOS.map(m => [m, m === 'config.js' ? "export const CFG = { version: '1.0.56' };" : '/*ok*/'])),
+            codigoCompilado: '(() => { window.__supratubeEjecutado = true; })();'
+        }
+    };
+    const tabStates = { 55: { executed: false } };
+
+    const sandbox = {
+        chrome: {
+            runtime: {
+                id: 'ext_power',
+                getManifest: () => ({ version: '1.0.56' }),
+                onInstalled: { addListener() {} },
+                onStartup: { addListener() {} },
+                onMessage: { addListener: fn => { msgListener = fn; } },
+                sendMessage: async payload => { offscreenMsgs.push(payload); return { ok: true }; }
+            },
+            action: {
+                setIcon: async arg => iconCalls.push(arg),
+                setTitle: async arg => titleCalls.push(arg)
+            },
+            storage: {
+                local: {
+                    get: async keys => {
+                        const out = {};
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) out[k] = storeData[k];
+                        return out;
+                    },
+                    set: async obj => Object.assign(storeData, obj),
+                    remove: async k => { delete storeData[k]; }
+                },
+                onChanged: { addListener() {} }
+            },
+            tabs: {
+                onRemoved: { addListener() {} },
+                query: async () => [{ id: 55, url: 'https://www.youtube.com/watch?v=test1234567' }],
+                sendMessage: async () => ({ ok: true })
+            },
+            scripting: {
+                executeScript: async opts => {
+                    if (typeof opts?.func === 'function') return [{ result: { executed: tabStates[55].executed, hasTeardown: true } }];
+                    return [{ result: true }];
+                }
+            },
+            userScripts: {
+                register: async list => regCalls.push(list),
+                unregister: async arg => unregCalls.push(arg),
+                getScripts: async () => [],
+                execute: async opts => { executedInTabs.push(opts.target.tabId); tabStates[opts.target.tabId].executed = true; }
+            }
+        },
+        fetch: async () => ({ ok: false, status: 500 }),
+        Map,
+        Promise,
+        Date,
+        AbortController,
+        setTimeout,
+        clearTimeout
+    };
+    vm.runInNewContext(bg, sandbox, { filename: 'background.js' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Power OFF: swaps to grayscale off icons, unregisters userScript, and blocks SUPRATUBE_INIT_TAB
+    const offRes = await new Promise(resolve => {
+        msgListener({ action: 'SUPRATUBE_SET_ENABLED', enabled: false }, {}, resolve);
+    });
+    assert.equal(offRes?.ok, true);
+    assert.equal(offRes?.enabled, false);
+    assert.equal(storeData.supratube_settings.enabled, false);
+    assert.equal(iconCalls[iconCalls.length - 1].path[128], 'icons/icon-128-off.png');
+    assert.equal(titleCalls[titleCalls.length - 1].title, 'SupraTube (Apagado)');
+    assert.ok(unregCalls.length >= 1);
+
+    const initWhileOff = await new Promise(resolve => {
+        msgListener({ action: 'SUPRATUBE_INIT_TAB' }, { tab: { id: 55 } }, resolve);
+    });
+    assert.equal(initWhileOff.desactivado, true);
+    assert.equal(initWhileOff.inyectadoRemoto, false);
+    assert.equal(initWhileOff.inyectadoLocalMain, false);
+
+    // Power ON: restores color icon, re-registers userScript from cache, and injects into open unexecuted tab
+    const onRes = await new Promise(resolve => {
+        msgListener({ action: 'SUPRATUBE_SET_ENABLED', enabled: true }, {}, resolve);
+    });
+    assert.equal(onRes?.ok, true);
+    assert.equal(onRes?.enabled, true);
+    assert.equal(storeData.supratube_settings.enabled, true);
+    assert.equal(iconCalls[iconCalls.length - 1].path[128], 'icons/icon-128.png');
+    assert.equal(titleCalls[titleCalls.length - 1].title, 'SupraTube');
+    assert.ok(regCalls.length >= 1);
+    assert.ok(executedInTabs.includes(55));
 });

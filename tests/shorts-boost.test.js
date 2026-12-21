@@ -28,6 +28,7 @@ test('resolveYtOptimizerEnabled defaults true, respects explicit toggle, and mig
     assert.equal(resolveYtOptimizerEnabled({ ytOptimizer: false }), false);
     assert.equal(resolveYtOptimizerEnabled({ platformLite: false, shortsBoost: false, watchBoost: false }), false);
     assert.equal(resolveYtOptimizerEnabled({ platformLite: false, shortsBoost: true, watchBoost: false }), true);
+    assert.equal(resolveYtOptimizerEnabled({ enabled: false, ytOptimizer: true }), false);
 });
 
 test('applyOptimizerFlags disables ambient, cinematics, and animated action flags on ytcfg and yt.config_', () => {

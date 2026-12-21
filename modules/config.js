@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.55',
+    version: '1.0.56',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -22,6 +22,7 @@ export const ORDEN_MODULOS = Object.freeze([
 ]);
 
 export const DEFAULT_SETTINGS = Object.freeze({
+    enabled: true,
     adSkip: true,
     sponsorBlock: true,
     greenBar: true,
@@ -46,8 +47,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Corrige el lag y la imagen fija al hacer scroll en Shorts',
-    'Usa AV1 por hardware en GPUs modernas y precarga el siguiente Short'
+    'Agrega botón grande para apagar o encender SupraTube',
+    'El icono de la extensión se pone gris cuando está apagado'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

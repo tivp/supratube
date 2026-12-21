@@ -8,7 +8,17 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.55';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.56';
+const ICON_PATHS_ON = Object.freeze({
+    16: 'icons/icon-16.png',
+    48: 'icons/icon-48.png',
+    128: 'icons/icon-128.png'
+});
+const ICON_PATHS_OFF = Object.freeze({
+    16: 'icons/icon-16-off.png',
+    48: 'icons/icon-48-off.png',
+    128: 'icons/icon-128-off.png'
+});
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -25,6 +35,7 @@ const ORDEN_MODULOS = [
 ];
 
 const DEFAULT_SETTINGS_SYNC = {
+    enabled: true,
     adSkip: true,
     sponsorBlock: true,
     greenBar: true,
@@ -555,24 +566,109 @@ async function verificarActualizacionAutomaticaEnFondo({ forzar = false } = {}) 
     return autoSyncEnCurso;
 }
 
-asegurarUserScriptDesdeCache().catch(() => {});
+async function leerSupraTubeHabilitado() {
+    try {
+        const datos = await chrome.storage.local.get(SETTINGS_KEY);
+        const s = datos?.[SETTINGS_KEY];
+        if (s && typeof s === 'object' && 'enabled' in s) {
+            return s.enabled !== false;
+        }
+    } catch {}
+    return true;
+}
+
+async function actualizarIconoExtension(enabled) {
+    const isOn = enabled !== false;
+    try {
+        await chrome.action?.setIcon?.({ path: isOn ? ICON_PATHS_ON : ICON_PATHS_OFF });
+    } catch {}
+    try {
+        await chrome.action?.setTitle?.({ title: isOn ? 'SupraTube' : 'SupraTube (Apagado)' });
+    } catch {}
+}
+
+async function aplicarEstadoMaestroExtension(enabled) {
+    const isOn = enabled !== false;
+    await actualizarIconoExtension(isOn);
+    if (!isOn) {
+        if (activeWhisperTabId !== null || activeWhisperVideoId) {
+            const vid = activeWhisperVideoId;
+            activeWhisperTabId = null;
+            activeWhisperVideoId = '';
+            activeWhisperManualForce = false;
+            clearActiveWhisperSession();
+            try { chrome.runtime.sendMessage({ target: 'offscreen', type: 'STOP', videoId: vid }).catch(() => {}); } catch {}
+        }
+        try {
+            if (tieneSoporteUserScripts()) {
+                await chrome.userScripts.unregister({ ids: [USER_SCRIPT_ID] });
+            }
+        } catch {}
+        return { ok: true, enabled: false };
+    }
+
+    const info = await asegurarUserScriptDesdeCache();
+    try {
+        const pestanas = await chrome.tabs?.query?.({ url: MATCHES_YOUTUBE }) || [];
+        for (const tab of pestanas) {
+            if (!tab.id) continue;
+            const estado = await probeEstadoBundleEnPestana(tab.id);
+            if (!estado.executed) {
+                await asegurarPuenteEnPestana(tab.id);
+                if (info.activo && info.cache?.codigoCompilado) {
+                    await ejecutarCodigoEnPestana(tab.id, info.cache.codigoCompilado);
+                } else {
+                    await inyectarScriptLocalEnMain(tab.id);
+                }
+            }
+        }
+    } catch {}
+    return { ok: true, enabled: true };
+}
+
+leerSupraTubeHabilitado()
+    .then(async isOn => {
+        await actualizarIconoExtension(isOn);
+        if (isOn) return asegurarUserScriptDesdeCache();
+        try {
+            if (tieneSoporteUserScripts()) await chrome.userScripts.unregister({ ids: [USER_SCRIPT_ID] });
+        } catch {}
+    })
+    .catch(() => {});
+
+chrome.storage?.onChanged?.addListener?.((cambios, area) => {
+    if (area === 'local' && cambios?.[SETTINGS_KEY]) {
+        const nextVal = cambios[SETTINGS_KEY].newValue;
+        actualizarIconoExtension(nextVal?.enabled !== false).catch(() => {});
+    }
+});
 
 chrome.runtime.onStartup?.addListener(() => {
-    asegurarUserScriptDesdeCache().catch(() => {});
-    verificarActualizacionAutomaticaEnFondo({ forzar: true }).catch(() => {});
+    leerSupraTubeHabilitado()
+        .then(async isOn => {
+            await actualizarIconoExtension(isOn);
+            if (isOn) {
+                await asegurarUserScriptDesdeCache();
+                verificarActualizacionAutomaticaEnFondo({ forzar: true }).catch(() => {});
+            }
+        })
+        .catch(() => {});
 });
 
 chrome.runtime.onInstalled.addListener(async details => {
+    let masterOn = true;
     try {
         const prev = await chrome.storage.local.get(SETTINGS_KEY);
         const mergedSettings = {
             ...DEFAULT_SETTINGS_SYNC,
             ...(prev?.[SETTINGS_KEY] && typeof prev[SETTINGS_KEY] === 'object' ? prev[SETTINGS_KEY] : {})
         };
+        masterOn = mergedSettings.enabled !== false;
         await chrome.storage.local.set({ [SETTINGS_KEY]: mergedSettings });
     } catch {
         // Ignorar si storage aún no está listo.
     }
+    await actualizarIconoExtension(masterOn);
 
     if (details?.reason === 'update' || details?.reason === 'install') {
         try {
@@ -587,11 +683,15 @@ chrome.runtime.onInstalled.addListener(async details => {
         } catch {
             // Ignorar si no había caché previa.
         }
-        actualizarScriptsDesdeGithub().catch(() => {});
+        if (masterOn) {
+            actualizarScriptsDesdeGithub().catch(() => {});
+        }
         return;
     }
 
-    asegurarUserScriptDesdeCache().catch(() => {});
+    if (masterOn) {
+        asegurarUserScriptDesdeCache().catch(() => {});
+    }
 });
 
 const WHISPER_SESSION_KEY = 'supratube_whisper_session';
@@ -908,13 +1008,31 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
         return true;
     }
 
+    if (mensaje.action === 'SUPRATUBE_SET_ENABLED') {
+        const nextEnabled = Boolean(mensaje.enabled);
+        chrome.storage.local
+            .get(SETTINGS_KEY)
+            .then(async datos => {
+                const prev = datos?.[SETTINGS_KEY] && typeof datos[SETTINGS_KEY] === 'object' ? datos[SETTINGS_KEY] : {};
+                await chrome.storage.local.set({ [SETTINGS_KEY]: { ...DEFAULT_SETTINGS_SYNC, ...prev, enabled: nextEnabled } });
+                const res = await aplicarEstadoMaestroExtension(nextEnabled);
+                enviarRespuesta(res);
+            })
+            .catch(err => {
+                enviarRespuesta({ ok: false, error: err?.message || 'Error cambiando estado' });
+            });
+        return true;
+    }
+
     if (mensaje.action === 'SUPRATUBE_GET_STATUS') {
         chrome.storage.local
-            .get(CACHE_KEY)
+            .get([CACHE_KEY, SETTINGS_KEY])
             .then(datos => {
                 const c = datos[CACHE_KEY];
+                const isEnabled = datos?.[SETTINGS_KEY]?.enabled !== false;
                 enviarRespuesta({
                     ok: true,
+                    enabled: isEnabled,
                     swVersion: EXT_VERSION,
                     cache: c
                         ? {
@@ -949,8 +1067,14 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
     }
 
     if (mensaje.action === 'SUPRATUBE_INIT_TAB') {
-        asegurarUserScriptDesdeCache()
-            .then(async info => {
+        leerSupraTubeHabilitado()
+            .then(async isOn => {
+                await actualizarIconoExtension(isOn);
+                if (!isOn) {
+                    enviarRespuesta({ inyectadoRemoto: false, inyectadoLocalMain: false, desactivado: true });
+                    return;
+                }
+                const info = await asegurarUserScriptDesdeCache();
                 if (info.activo) {
                     if (info.registradoAhora && sender.tab?.id && info.cache?.codigoCompilado) {
                         await ejecutarCodigoEnPestana(sender.tab.id, info.cache.codigoCompilado);

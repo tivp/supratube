@@ -61,6 +61,7 @@ test('resolveAdBlockEnabled defaults true, respects adSkip, and migrates legacy 
     assert.equal(resolveAdBlockEnabled({ adSkip: false }), false);
     assert.equal(resolveAdBlockEnabled({ adSkip: true, antiAdblock: false }), true);
     assert.equal(resolveAdBlockEnabled({ antiAdblock: false }), false);
+    assert.equal(resolveAdBlockEnabled({ enabled: false, adSkip: true }), false);
 });
 
 test('injectAdStyles scopes rules under html[data-supratube-adblock="1"] and toggles live via syncAdStylesState', () => {

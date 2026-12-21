@@ -173,6 +173,7 @@ export function detectAv1HardwareSupport(win = typeof window !== 'undefined' ? w
 
 export function resolveYtOptimizerEnabled(settings) {
     if (settings && typeof settings === 'object') {
+        if (settings.enabled === false) return false;
         if ('ytOptimizer' in settings) return settings.ytOptimizer !== false;
         if (settings.platformLite === false && settings.shortsBoost === false && settings.watchBoost === false) {
             return false;

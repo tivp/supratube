@@ -25,7 +25,25 @@
             catch { return null; }
         })();
 
+        const isMasterEnabled = () => {
+            try {
+                const raw = document?.documentElement?.dataset?.supratubeSettings;
+                if (raw && origJsonParse) {
+                    const parsed = origJsonParse(raw);
+                    if (parsed && typeof parsed === 'object' && 'enabled' in parsed) {
+                        return parsed.enabled !== false;
+                    }
+                }
+            } catch {}
+            try {
+                return localStorage.getItem('supratube_enabled') !== '0';
+            } catch {
+                return true;
+            }
+        };
+
         const isAdBlockEnabled = () => {
+            if (!isMasterEnabled()) return false;
             try {
                 const raw = document?.documentElement?.dataset?.supratubeSettings;
                 if (raw && origJsonParse) {
@@ -577,6 +595,15 @@
 
     // Unified early YouTube optimizer core (AV1-off, safe EXPERIMENT_FLAGS, telemetry silencer, blank iframe cleaner)
     const isYtOptOn = () => {
+        try {
+            const raw = document?.documentElement?.dataset?.supratubeSettings;
+            if (raw && typeof JSON?.parse === 'function') {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && parsed.enabled === false) return false;
+            } else if (localStorage.getItem('supratube_enabled') === '0') {
+                return false;
+            }
+        } catch {}
         try {
             if (typeof window.__supratubeYtOptEnabled === 'function') {
                 return Boolean(window.__supratubeYtOptEnabled());
@@ -1209,6 +1236,17 @@
         }
 
         SourceBuffer.prototype.appendBuffer = function (data) {
+            try {
+                const raw = document?.documentElement?.dataset?.supratubeSettings;
+                if (raw && typeof JSON?.parse === 'function') {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object' && parsed.enabled === false) {
+                        return origAppendBuffer.apply(this, arguments);
+                    }
+                } else if (localStorage.getItem('supratube_enabled') === '0') {
+                    return origAppendBuffer.apply(this, arguments);
+                }
+            } catch {}
             const entry = sbMap.get(this);
             if (!window.__supratubeManualAiActive) {
                 const skipTap = isYtOptOn();
