@@ -24,7 +24,7 @@ import {
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
-import { createYouTubeOptimizerController, resolveYtOptimizerEnabled, ensureWatchPlayerReady } from './shorts-boost.js';
+import { createYouTubeOptimizerController, resolveYtOptimizerEnabled, ensureWatchPlayerReady, ensureShortsVideoPlaying } from './shorts-boost.js';
 
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -53,6 +53,11 @@ const isYtOptEnabled = (settings = S.settings) =>
 const resolveWatchReadyFn = () =>
     typeof ensureWatchPlayerReady === 'function'
         ? ensureWatchPlayerReady
+        : null;
+
+const resolveShortsReadyFn = () =>
+    typeof ensureShortsVideoPlaying === 'function'
+        ? ensureShortsVideoPlaying
         : null;
 
 const S = {
@@ -174,7 +179,7 @@ function runAdPass() {
         win: window
     });
     if (wasAdActive && !S.adState.adSpeedActive && !p?.classList?.contains?.('ad-showing') && !p?.classList?.contains?.('ad-interrupting')) {
-        apply1080pQuality(p, S.qualityState, S.settings.auto1080p);
+        apply1080pQuality(p, S.qualityState, S.settings.auto1080p, { isShorts: isShortsUrl(location.pathname) });
         runSubtitlesForCurrentVideo();
     }
 }
@@ -335,12 +340,23 @@ function bindVideoEvents(video) {
 
     video.addEventListener('canplay', () => {
         const p = getPlayer();
-        apply1080pQuality(p, S.qualityState, S.settings.auto1080p);
+        apply1080pQuality(p, S.qualityState, S.settings.auto1080p, { isShorts: isShortsUrl(location.pathname) });
         refreshProgressBar();
         runSubtitlesForCurrentVideo();
     }, evtOpts);
 
+    video.addEventListener('pause', () => {
+        try {
+            if ((Number(video.currentTime) || 0) > 0.25 && video.dataset) {
+                video.dataset.stUserPaused = '1';
+            }
+        } catch {}
+    }, evtOpts);
+
     video.addEventListener('play', () => {
+        try {
+            if (video.dataset?.stUserPaused) delete video.dataset.stUserPaused;
+        } catch {}
         if (
             S.videoId &&
             S.settings.autoSubtitles &&
@@ -470,7 +486,7 @@ function setupObservers() {
                 'YT-NOTIFICATION-ACTION-RENDERER'
             ]);
             S._bodyObserver = new MutationObserver(mutations => {
-                if (!isAdBlockOn()) return;
+                if (!isAdBlockOn() || isShortsUrl(location.pathname)) return;
                 for (const m of mutations) {
                     if (m.type === 'attributes' && m.attributeName === 'player-unavailable') {
                         scheduleEnforceKill();
@@ -553,16 +569,18 @@ function onNavigate() {
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
-            if (!onShorts) {
+            if (onShorts) {
+                resolveShortsReadyFn()?.({ doc: document, win: window, videoId: vid });
+            } else {
                 resolveWatchReadyFn()?.({ doc: document, win: window, videoId: vid });
             }
             if (!onShorts && !isYtOptEnabled() && (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)) {
                 prefetchTorrentAudioIndex({ videoId: vid, player: getPlayer(), doc: document, win: window, requestFn: gmRequest });
             }
-            (onShorts ? [400, 1400] : [500, 1500, 3000]).forEach(delay => {
+            (onShorts ? [1200] : [500, 1500, 3000]).forEach(delay => {
                 const tid = setTimeout(() => {
                     if (S._tornDown || S.videoId !== vid) return;
-                    apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p);
+                    apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p, { isShorts: onShorts });
                     syncIaButton();
                     runSubtitlesForCurrentVideo();
                 }, delay);
@@ -576,7 +594,7 @@ function onNavigate() {
         setupObservers();
         runAdPass();
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
-        if (isAdBlockOn()) {
+        if (!onShorts && isAdBlockOn()) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
         if (!onShorts) {
@@ -770,7 +788,7 @@ function boot() {
         }
         refreshProgressBar();
         if (S.videoId) {
-            apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p);
+            apply1080pQuality(getPlayer(), S.qualityState, S.settings.auto1080p, { isShorts: isShortsUrl(location.pathname) });
             if (S.settings.autoSubtitles && !restartedAi && !isFallbackCaptionsActive(window, activeVid)) {
                 S.subsAppliedForVideo = null;
                 runSubtitlesForCurrentVideo();

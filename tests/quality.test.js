@@ -66,3 +66,38 @@ test('apply1080pQuality calls setPlaybackQualityRange with formatId and skips if
     state.lastFormatId = null;
     assert.equal(apply1080pQuality(player, state, true), false);
 });
+
+test('apply1080pQuality avoids flushing prebuffered Shorts before playback and skips redundant setPlaybackQuality', () => {
+    const calls = [];
+    let readyState = 1;
+    let currentTime = 0;
+    let currentQuality = 'hd720';
+    const player = {
+        querySelector: sel => (sel === 'video' ? { readyState, currentTime } : null),
+        getPlaybackQuality: () => currentQuality,
+        getAvailableQualityData: () => [
+            { quality: 'hd1080', qualityLabel: '1080p60', formatId: '299', isPlayable: true }
+        ],
+        setPlaybackQualityRange: (min, max, fmt) => calls.push([min, max, fmt]),
+        setPlaybackQuality: q => calls.push(['set', q])
+    };
+    const state = { manualOverride: false, lastFormatId: null };
+
+    // Before first buffered frames -> skip to avoid stalling static thumbnail
+    assert.equal(apply1080pQuality(player, state, true, { isShorts: true }), false);
+    assert.equal(calls.length, 0);
+
+    // Already playing at target quality -> record format key without flushing buffer
+    readyState = 4;
+    currentTime = 0.5;
+    currentQuality = 'hd1080';
+    assert.equal(apply1080pQuality(player, state, true, { isShorts: true }), false);
+    assert.equal(calls.length, 0);
+    assert.equal(state.lastFormatId, 'hd1080:299');
+
+    // Playing below target -> switches smoothly once
+    state.lastFormatId = null;
+    currentQuality = 'hd720';
+    assert.equal(apply1080pQuality(player, state, true, { isShorts: true }), true);
+    assert.deepEqual(calls, [['hd1080', 'hd1080', '299'], ['set', 'hd1080']]);
+});

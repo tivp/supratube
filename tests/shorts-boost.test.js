@@ -11,7 +11,10 @@ import {
     installHiddenTabTimerThrottle,
     installBlankIframeCleaner,
     injectFastPreconnect,
+    detectAv1HardwareSupport,
     reclaimOffscreenShorts,
+    warmAdjacentShorts,
+    ensureShortsVideoPlaying,
     restoreReclaimedShorts,
     reclaimYouTubeMedia,
     ensureWatchPlayerReady,
@@ -40,34 +43,73 @@ test('applyOptimizerFlags disables ambient, cinematics, and animated action flag
     }
 });
 
-test('installFastCodecGuard drops av01 on Watch and Shorts when enabled, allows avc1/vp9, and restores when disabled', () => {
+test('installFastCodecGuard probes hardware AV1 via decodingInfo, allows AV1 on HW GPUs, and blocks AV1 when unsupported', async () => {
     class FakeMedia {
         canPlayType(type) {
             return type ? 'probably' : '';
         }
     }
-    const win = {
-        location: { pathname: '/watch' },
+    const storeHw = new Map();
+    const winHw = {
+        location: { pathname: '/shorts/fast123' },
+        localStorage: { getItem: k => storeHw.get(k) ?? null, setItem: (k, v) => storeHw.set(k, v) },
+        navigator: {
+            mediaCapabilities: {
+                decodingInfo: async () => ({ supported: true, powerEfficient: true })
+            }
+        },
         MediaSource: { isTypeSupported: () => true },
+        ManagedMediaSource: { isTypeSupported: () => true },
         HTMLMediaElement: FakeMedia
     };
-    let enabled = true;
-    assert.equal(installFastCodecGuard({ win, isEnabled: () => enabled }), true);
-    assert.equal(installFastCodecGuard({ win, isEnabled: () => enabled }), false); // idempotent
+    let enabledHw = true;
+    assert.equal(installFastCodecGuard({ win: winHw, isEnabled: () => enabledHw }), true);
+    assert.equal(installFastCodecGuard({ win: winHw, isEnabled: () => enabledHw }), false); // idempotent
+    await Promise.resolve();
+    await Promise.resolve();
 
-    const m = new FakeMedia();
-    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
-    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"'), true);
-    assert.equal(win.MediaSource.isTypeSupported('video/webm; codecs="vp9"'), true);
-    assert.equal(m.canPlayType('video/mp4; codecs="av01.0.05M.08"'), '');
-    assert.equal(m.canPlayType('video/mp4; codecs="avc1.640028"'), 'probably');
+    const mHw = new FakeMedia();
+    assert.equal(winHw.__supratubeAv1Hw, true);
+    assert.equal(storeHw.get('supratube_av1_hw'), '1');
+    assert.equal(winHw.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+    assert.equal(winHw.ManagedMediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+    assert.equal(mHw.canPlayType('video/mp4; codecs="av01.0.05M.08"'), 'probably');
 
-    win.location.pathname = '/shorts/fast123';
-    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
+    // Software-only GPU (powerEfficient: false) -> blocks AV1, allows avc1/vp9, restores when disabled
+    const storeSw = new Map();
+    const winSw = {
+        location: { pathname: '/watch' },
+        localStorage: { getItem: k => storeSw.get(k) ?? null, setItem: (k, v) => storeSw.set(k, v) },
+        navigator: {
+            mediaCapabilities: {
+                decodingInfo: async () => ({ supported: true, powerEfficient: false })
+            }
+        },
+        MediaSource: { isTypeSupported: () => true },
+        ManagedMediaSource: { isTypeSupported: () => true },
+        HTMLMediaElement: class { canPlayType(type) { return type ? 'probably' : ''; } }
+    };
+    let enabledSw = true;
+    assert.equal(installFastCodecGuard({ win: winSw, isEnabled: () => enabledSw }), true);
+    await Promise.resolve();
+    await Promise.resolve();
+    const mSw = new winSw.HTMLMediaElement();
+    assert.equal(winSw.__supratubeAv1Hw, false);
+    assert.equal(storeSw.get('supratube_av1_hw'), '0');
+    assert.equal(winSw.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
+    assert.equal(winSw.ManagedMediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
+    assert.equal(winSw.MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"'), true);
+    assert.equal(winSw.MediaSource.isTypeSupported('video/webm; codecs="vp9"'), true);
+    assert.equal(mSw.canPlayType('video/mp4; codecs="av01.0.05M.08"'), '');
+    assert.equal(mSw.canPlayType('video/mp4; codecs="avc1.640028"'), 'probably');
 
-    enabled = false;
-    assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
-    assert.equal(m.canPlayType('video/mp4; codecs="av01.0.05M.08"'), 'probably');
+    enabledSw = false;
+    assert.equal(winSw.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), true);
+    assert.equal(mSw.canPlayType('video/mp4; codecs="av01.0.05M.08"'), 'probably');
+
+    // Without MediaCapabilities API and no cached '1' -> falls back to blocking AV1
+    const winNoCap = { location: { pathname: '/watch' } };
+    assert.equal(detectAv1HardwareSupport(winNoCap), false);
 });
 
 test('isYouTubeTelemetryUrl and installTelemetrySilencer block telemetry across sendBeacon, fetch, and XHR while preserving core endpoints', async () => {
@@ -209,7 +251,7 @@ test('installBlankIframeCleaner removes leaked sandboxed about:blank iframes and
     assert.equal(dummyRemoved, 1);
 });
 
-test('reclaimOffscreenShorts hides distant reels, pauses/evicts distant stray videos, and restores cleanly', () => {
+test('reclaimOffscreenShorts keeps adjacent reels hot (maxDistance=2, evict>4) and restores cleanly', () => {
     const mkVid = (inShortsPlayer, src) => ({
         paused: false,
         src,
@@ -223,7 +265,7 @@ test('reclaimOffscreenShorts hides distant reels, pauses/evicts distant stray vi
         load() { this.loadCalls++; }
     });
     const img = { decoding: '', loading: '' };
-    const reels = Array.from({ length: 6 }, (_, i) => {
+    const reels = Array.from({ length: 7 }, (_, i) => {
         const isActive = i === 0;
         const vid = mkVid(isActive, `blob:https://www.youtube.com/${i}`);
         return {
@@ -246,18 +288,118 @@ test('reclaimOffscreenShorts hides distant reels, pauses/evicts distant stray vi
 
     const stats = reclaimOffscreenShorts(doc);
     assert.equal(stats.hidden, 4);
-    assert.equal(stats.evicted, 3);
+    assert.equal(stats.evicted, 2);
     assert.equal(reels[0].vid.removedSrc, false);
     assert.equal(reels[1].el.style.visibility, '');
-    assert.equal(reels[2].el.style.visibility, 'hidden');
-    assert.equal(reels[3].vid.removedSrc, true);
-    assert.equal(reels[3].vid.loadCalls, 1);
+    assert.equal(reels[2].el.style.visibility, '');
+    assert.equal(reels[3].el.style.visibility, 'hidden');
+    assert.equal(reels[4].vid.removedSrc, false);
+    assert.equal(reels[5].vid.removedSrc, true);
+    assert.equal(reels[5].vid.loadCalls, 1);
     assert.equal(img.decoding, 'async');
     assert.equal(img.loading, 'lazy');
 
     assert.equal(restoreReclaimedShorts(doc), 4);
-    assert.equal(reels[2].el.style.visibility, '');
-    assert.equal(reels[2].el.dataset.stReclaimed, undefined);
+    assert.equal(reels[3].el.style.visibility, '');
+    assert.equal(reels[3].el.dataset.stReclaimed, undefined);
+});
+
+test('warmAdjacentShorts un-hides next 2 reels, boosts next image priority, and sets preload=auto without calling load()', () => {
+    const mkReel = (active, reclaimed, img, vid) => ({
+        style: { visibility: reclaimed ? 'hidden' : '' },
+        dataset: reclaimed ? { stReclaimed: '1' } : {},
+        hasAttribute: attr => active && attr === 'is-active',
+        querySelectorAll: sel => (sel === 'img' ? (img ? [img] : []) : (sel === 'video' ? (vid ? [vid] : []) : []))
+    });
+    const nextAttrs = {};
+    const nextImg = { decoding: '', loading: '', setAttribute: (k, v) => { nextAttrs[k] = v; } };
+    const nextVid = { src: 'blob:next', preload: 'metadata', readyState: 1, loadCalls: 0, getAttribute: k => (k === 'src' ? 'blob:next' : ''), load() { this.loadCalls++; } };
+    const r0 = mkReel(true, false, null, null);
+    const r1 = mkReel(false, true, nextImg, nextVid);
+    const r2 = mkReel(false, true, null, null);
+    const r3 = mkReel(false, true, null, null);
+    const doc = {
+        querySelectorAll: sel => (sel.includes('ytd-reel-video-renderer') ? [r0, r1, r2, r3] : [])
+    };
+
+    const res = warmAdjacentShorts(doc);
+    assert.deepEqual(res, { warmedReels: 2, warmedImages: 1, warmedVideos: 1 });
+    assert.equal(r1.style.visibility, '');
+    assert.equal(r1.dataset.stReclaimed, undefined);
+    assert.equal(r2.style.visibility, '');
+    assert.equal(r3.style.visibility, 'hidden');
+    assert.equal(nextImg.loading, 'eager');
+    assert.equal(nextImg.decoding, 'async');
+    assert.equal(nextAttrs.fetchpriority, 'high');
+    assert.equal(nextVid.preload, 'auto');
+    assert.equal(nextVid.loadCalls, 0);
+});
+
+test('ensureShortsVideoPlaying nudges stalled Short at t=0 and skips when playing or user-paused', () => {
+    const mkWin = () => {
+        const timers = [];
+        return {
+            timers,
+            win: {
+                location: { pathname: '/shorts/abc12345678' },
+                setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+                clearTimeout() {}
+            }
+        };
+    };
+
+    // Case 1: stalled at t=0, readyState=0 -> nudges player.playVideo and video.play
+    const s1 = mkWin();
+    let playerPlay = 0;
+    let videoPlay = 0;
+    const stalledVid = { currentTime: 0, readyState: 0, paused: true, dataset: {}, play: () => { videoPlay++; return Promise.resolve(); } };
+    const stalledPlayer = {
+        isConnected: true,
+        getVideoData: () => ({ video_id: 'abc12345678' }),
+        getPlayerState: () => -1,
+        querySelector: sel => (sel === 'video' ? stalledVid : null),
+        playVideo: () => { playerPlay++; }
+    };
+    const doc1 = { hidden: false, querySelector: () => stalledPlayer, getElementById: () => stalledPlayer };
+    ensureShortsVideoPlaying({ doc: doc1, win: s1.win, videoId: 'abc12345678' });
+    assert.equal(s1.timers.length, 2);
+    s1.timers[0].fn();
+    assert.equal(playerPlay, 1);
+    assert.equal(videoPlay, 1);
+
+    // Case 2: already playing -> cancels cleanly without nudging
+    const s2 = mkWin();
+    let play2 = 0;
+    const okVid = { currentTime: 1.2, readyState: 4, paused: false, dataset: {}, play: () => { play2++; } };
+    const okPlayer = {
+        isConnected: true,
+        getVideoData: () => ({ video_id: 'abc12345678' }),
+        getPlayerState: () => 1,
+        querySelector: () => okVid,
+        playVideo: () => { play2++; }
+    };
+    const doc2 = { hidden: false, querySelector: () => okPlayer, getElementById: () => okPlayer };
+    ensureShortsVideoPlaying({ doc: doc2, win: s2.win, videoId: 'abc12345678' });
+    s2.timers[0].fn();
+    assert.equal(play2, 0);
+    assert.equal(s2.win.__supratubeShortsPlayGuard.activeVid, '');
+
+    // Case 3: user paused -> cancels cleanly without nudging
+    const s3 = mkWin();
+    let play3 = 0;
+    const pausedVid = { currentTime: 0.9, readyState: 4, paused: true, dataset: { stUserPaused: '1' }, play: () => { play3++; } };
+    const pausedPlayer = {
+        isConnected: true,
+        getVideoData: () => ({ video_id: 'abc12345678' }),
+        getPlayerState: () => 2,
+        querySelector: () => pausedVid,
+        playVideo: () => { play3++; }
+    };
+    const doc3 = { hidden: false, querySelector: () => pausedPlayer, getElementById: () => pausedPlayer };
+    ensureShortsVideoPlaying({ doc: doc3, win: s3.win, videoId: 'abc12345678' });
+    s3.timers[0].fn();
+    assert.equal(play3, 0);
+    assert.equal(s3.win.__supratubeShortsPlayGuard.activeVid, '');
 });
 
 test('reclaimYouTubeMedia prioritizes LCP thumbnail, pauses stray previews, and tags non-player images lazy+async', () => {
@@ -318,6 +460,9 @@ test('createYouTubeOptimizerController unifies CSS, flags, codec guard, telemetr
     assert.match(css, /will-change:\s*auto/);
     assert.match(css, /content-visibility:\s*auto/);
     assert.match(css, /ytd-moving-thumbnail-renderer/);
+    assert.equal(/ytd-reel-video-renderer:not\(\[is-active\]\)/.test(css), false);
+    assert.equal(/scroll-behavior:\s*auto/.test(css), false);
+    assert.match(css, /overscroll-behavior-y:\s*contain/);
     assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_refresh_on_theme_change, false);
     assert.equal(win.__supratubeFastCodecGuard, true);
     assert.equal(win.__supratubeTelemetrySilencer, true);

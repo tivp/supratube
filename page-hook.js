@@ -590,26 +590,62 @@
         try {
             if (!window.__supratubeFastCodecGuard) {
                 const av1Re = /\bav01\b|av01\./i;
-                let codecPatched = false;
+                const AV1_HW_KEY = 'supratube_av1_hw';
                 try {
-                    const ms = window.MediaSource;
-                    if (ms && typeof ms.isTypeSupported === 'function' && !ms.isTypeSupported.__supratubeAv1Guard) {
-                        const origIsType = ms.isTypeSupported.bind(ms);
-                        const wrappedIsType = function (type) {
-                            if (isYtOptOn() && av1Re.test(String(type || ''))) return false;
-                            return origIsType(type);
-                        };
-                        wrappedIsType.__supratubeAv1Guard = true;
-                        ms.isTypeSupported = wrappedIsType;
-                        codecPatched = true;
+                    const cachedAv1Hw = localStorage.getItem(AV1_HW_KEY);
+                    if (cachedAv1Hw === '1') window.__supratubeAv1Hw = true;
+                    else if (cachedAv1Hw === '0') window.__supratubeAv1Hw = false;
+                    else if (typeof window.__supratubeAv1Hw !== 'boolean') window.__supratubeAv1Hw = null;
+                } catch {
+                    if (typeof window.__supratubeAv1Hw !== 'boolean') window.__supratubeAv1Hw = null;
+                }
+                const decodingInfo = window.navigator?.mediaCapabilities?.decodingInfo;
+                if (typeof decodingInfo === 'function') {
+                    if (!window.__supratubeAv1HwProbed) {
+                        window.__supratubeAv1HwProbed = true;
+                        try {
+                            decodingInfo.call(window.navigator.mediaCapabilities, {
+                                type: 'media-source',
+                                video: {
+                                    contentType: 'video/mp4; codecs="av01.0.08M.08"',
+                                    width: 1920,
+                                    height: 1080,
+                                    bitrate: 4000000,
+                                    framerate: 30
+                                }
+                            }).then(info => {
+                                const hw = Boolean(info && info.supported && info.powerEfficient);
+                                window.__supratubeAv1Hw = hw;
+                                try { localStorage.setItem(AV1_HW_KEY, hw ? '1' : '0'); } catch {}
+                            }).catch(() => {});
+                        } catch {}
                     }
-                } catch {}
+                } else if (window.__supratubeAv1Hw !== true) {
+                    window.__supratubeAv1Hw = false;
+                }
+                const shouldDropAv1 = t => isYtOptOn() && window.__supratubeAv1Hw === false && av1Re.test(String(t || ''));
+                let codecPatched = false;
+                for (const msName of ['MediaSource', 'ManagedMediaSource']) {
+                    try {
+                        const ms = window[msName];
+                        if (ms && typeof ms.isTypeSupported === 'function' && !ms.isTypeSupported.__supratubeAv1Guard) {
+                            const origIsType = ms.isTypeSupported.bind(ms);
+                            const wrappedIsType = function (type) {
+                                if (shouldDropAv1(type)) return false;
+                                return origIsType(type);
+                            };
+                            wrappedIsType.__supratubeAv1Guard = true;
+                            ms.isTypeSupported = wrappedIsType;
+                            codecPatched = true;
+                        }
+                    } catch {}
+                }
                 try {
                     const mProto = window.HTMLMediaElement?.prototype;
                     if (mProto && typeof mProto.canPlayType === 'function' && !mProto.canPlayType.__supratubeAv1Guard) {
                         const origCanPlay = mProto.canPlayType;
                         const wrappedCanPlay = function (type) {
-                            if (isYtOptOn() && av1Re.test(String(type || ''))) return '';
+                            if (shouldDropAv1(type)) return '';
                             return origCanPlay.apply(this, arguments);
                         };
                         wrappedCanPlay.__supratubeAv1Guard = true;

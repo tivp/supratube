@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.54',
+    version: '1.0.55',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -46,8 +46,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Unifica quitar anuncios y anti-adblock en un solo ajuste',
-    'Elimina código viejo del bloqueador y permite apagar su CSS al instante'
+    'Corrige el lag y la imagen fija al hacer scroll en Shorts',
+    'Usa AV1 por hardware en GPUs modernas y precarga el siguiente Short'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

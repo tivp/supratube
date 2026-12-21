@@ -47,15 +47,29 @@ export function selectFallbackQualityLevel(levels) {
     return valid || null;
 }
 
-export function apply1080pQuality(player, state, enabled = true) {
+export function apply1080pQuality(player, state, enabled = true, { isShorts = false } = {}) {
     if (!enabled || !player || state?.manualOverride) return false;
     try {
+        if (isShorts) {
+            const video = player.querySelector?.('video') || null;
+            if (video && (Number(video.readyState) || 0) < 3 && (Number(video.currentTime) || 0) < 0.05) {
+                return false;
+            }
+        }
+        const curQ = isShorts && typeof player.getPlaybackQuality === 'function'
+            ? String(player.getPlaybackQuality() || '')
+            : '';
+
         if (typeof player.getAvailableQualityData === 'function') {
             const data = player.getAvailableQualityData();
             const best = selectBest1080pFormat(data);
             if (best) {
                 const key = `${best.quality}:${best.formatId || ''}`;
                 if (state.lastFormatId === key) return false;
+                if (isShorts && curQ && curQ === best.quality) {
+                    state.lastFormatId = key;
+                    return false;
+                }
                 if (best.formatId && typeof player.setPlaybackQualityRange === 'function') {
                     player.setPlaybackQualityRange(best.quality, best.quality, best.formatId);
                 } else if (typeof player.setPlaybackQualityRange === 'function') {
@@ -72,6 +86,10 @@ export function apply1080pQuality(player, state, enabled = true) {
         if (typeof player.getAvailableQualityLevels === 'function') {
             const level = selectFallbackQualityLevel(player.getAvailableQualityLevels());
             if (!level || state.lastFormatId === level) return false;
+            if (isShorts && curQ && curQ === level) {
+                state.lastFormatId = level;
+                return false;
+            }
             if (typeof player.setPlaybackQualityRange === 'function') {
                 player.setPlaybackQualityRange(level, level);
             }

@@ -656,6 +656,40 @@ test('installLayer0AdPrune preserves resp.url on pruned get_watch JSON and skips
     assert.equal(outMp, mpResp);
 });
 
+test('installLayer0AdPrune fast-skips clean reel_item_watch JSON without re-serializing and still prunes ad entries', async () => {
+    const cleanResp = new Response(JSON.stringify({ videoDetails: { videoId: 'okShort1' }, ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=UTF-8' }
+    });
+    const adResp = new Response(JSON.stringify({
+        entries: [
+            { command: { reelWatchEndpoint: { videoId: 'keepMe' } } },
+            { command: { reelWatchEndpoint: { videoId: 'dropAd', adClientParams: { isAd: true } } } }
+        ]
+    }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=UTF-8' }
+    });
+    const fakeWin = {
+        location: { href: 'https://www.youtube.com/shorts/okShort1', pathname: '/shorts/okShort1', search: '' },
+        JSON: { parse: JSON.parse, stringify: JSON.stringify },
+        fetch: async url => (String(url).includes('reel_item_watch') ? cleanResp : adResp),
+        document: {
+            documentElement: { dataset: {} },
+            addEventListener() {}
+        }
+    };
+    installLayer0AdPrune(fakeWin);
+
+    const outClean = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/reel/reel_item_watch?prettyPrint=false');
+    assert.equal(outClean, cleanResp);
+
+    const outAd = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence?prettyPrint=false');
+    assert.notEqual(outAd, adResp);
+    const parsed = await outAd.json();
+    assert.deepEqual(parsed.entries.map(e => e.command.reelWatchEndpoint.videoId), ['keepMe']);
+});
+
 test('page-hook.js ytcfg.set wrapper keeps web_streaming_watch disabled after late ytcfg.set calls', async () => {
     const fs = await import('node:fs');
     const vm = await import('node:vm');
