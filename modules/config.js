@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.57',
+    version: '1.0.58',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -47,8 +47,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Corrige el cambio del icono a gris al apagar SupraTube',
-    'Actualiza el icono al instante desde el popup y el fondo'
+    'Ubica el botón de apagado a la izquierda y los ajustes a la derecha',
+    'Quita el texto debajo del botón para un popup más limpio'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

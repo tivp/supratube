@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.57';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.58';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
@@ -51,7 +51,6 @@ const btnTema = document.getElementById('btn-tema-popup');
 const iconoSol = btnTema?.querySelector('.icono-sol');
 const iconoLuna = btnTema?.querySelector('.icono-luna');
 const btnPower = document.getElementById('btn-power-supratube');
-const powerStatusEl = document.getElementById('power-status-label');
 let supraTubeEnabled = true;
 const popupIconCache = new Map();
 
@@ -135,9 +134,6 @@ function aplicarEstadoPowerUI(enabled, { syncIcon = true } = {}) {
             ? 'SupraTube activo · Clic para apagar'
             : 'SupraTube apagado · Clic para encender';
         btnPower.setAttribute('aria-label', supraTubeEnabled ? 'Apagar SupraTube' : 'Encender SupraTube');
-    }
-    if (powerStatusEl) {
-        powerStatusEl.textContent = supraTubeEnabled ? 'SupraTube activo' : 'SupraTube apagado';
     }
     if (!supraTubeEnabled) {
         closeAllLangPickers();

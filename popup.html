@@ -10,7 +10,7 @@
         body {
             margin: 0;
             padding: 10px;
-            width: 368px;
+            width: 480px;
             background: #324156;
             color: #d6dbe0;
             font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
@@ -88,17 +88,23 @@
         body.tema-dia .btn-tema .icono-luna {
             display: block;
         }
+        .popup-main {
+            display: flex;
+            align-items: stretch;
+            gap: 14px;
+        }
         .power-bar {
             display: flex;
             flex-direction: column;
             align-items: center;
-            justify-content: center;
-            gap: 6px;
-            padding: 8px 0 12px;
-            margin-bottom: 4px;
-            border-bottom: 1px solid #35383d;
+            justify-content: flex-start;
+            flex-shrink: 0;
+            padding: 12px 14px 12px 2px;
+            border-right: 1px solid #35383d;
         }
         .btn-power {
+            position: sticky;
+            top: 14px;
             width: 64px;
             height: 64px;
             padding: 0;
@@ -134,13 +140,6 @@
             display: block;
             pointer-events: none;
         }
-        .power-status {
-            font-size: 11px;
-            font-weight: 600;
-            color: #d6989e;
-            letter-spacing: 0.01em;
-            transition: color 0.16s;
-        }
         body.supratube-off .btn-power {
             background: #2b2d30;
             border-color: #484c52;
@@ -152,15 +151,14 @@
             border-color: #646972;
             color: #b6bcc6;
         }
-        body.supratube-off .power-status {
-            color: #7c828d;
-        }
         body.supratube-off .controles {
             opacity: 0.42;
             pointer-events: none;
             filter: grayscale(0.45);
         }
         .controles {
+            flex: 1;
+            min-width: 0;
             display: flex;
             flex-direction: column;
             gap: 0;
@@ -537,9 +535,6 @@
             border-color: #b8535e;
             color: #b91c1c;
         }
-        body.tema-dia .power-status {
-            color: #9c4a53;
-        }
         body.tema-dia.supratube-off .btn-power {
             background: #e5e7eb;
             border-color: #cbd5e1;
@@ -550,9 +545,6 @@
             background: #dbe0e6;
             border-color: #94a3b8;
             color: #475569;
-        }
-        body.tema-dia.supratube-off .power-status {
-            color: #64748b;
         }
         body.tema-dia .titulo,
         body.tema-dia .pruebas-modelo-header,
@@ -674,7 +666,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.57 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.58 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -686,16 +678,16 @@
                 </svg>
             </button>
         </div>
-        <div class="power-bar">
-            <button id="btn-power-supratube" class="btn-power" type="button" aria-pressed="true" title="SupraTube activo · Clic para apagar" aria-label="Apagar SupraTube">
-                <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 2.75v8.5"></path>
-                    <path d="M6.35 5.85a8.25 8.25 0 1 0 11.3 0"></path>
-                </svg>
-            </button>
-            <div id="power-status-label" class="power-status">SupraTube activo</div>
-        </div>
-        <div class="controles">
+        <div class="popup-main">
+            <div class="power-bar">
+                <button id="btn-power-supratube" class="btn-power" type="button" aria-pressed="true" title="SupraTube activo · Clic para apagar" aria-label="Apagar SupraTube">
+                    <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 2.75v8.5"></path>
+                        <path d="M6.35 5.85a8.25 8.25 0 1 0 11.3 0"></path>
+                    </svg>
+                </button>
+            </div>
+            <div class="controles">
             <label class="toggle-row">
                 <span>Quitar anuncios y bloqueo anti-adblock</span>
                 <input type="checkbox" data-setting="adSkip" checked>
@@ -796,6 +788,7 @@
                 <span>Ver miniatura HD (menú 3 puntos)</span>
                 <input type="checkbox" data-setting="thumbnailDownload" checked>
             </label>
+            </div>
         </div>
         <div class="actualizacion-box">
             <button id="btn-actualizar-scripts" class="btn-actualizar" type="button">
