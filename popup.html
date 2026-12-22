@@ -99,57 +99,93 @@
             align-items: center;
             justify-content: flex-start;
             flex-shrink: 0;
-            padding: 12px 14px 12px 2px;
+            padding: 16px 14px 12px 4px;
             border-right: 1px solid #35383d;
         }
         .btn-power {
-            position: sticky;
-            top: 14px;
-            width: 64px;
-            height: 64px;
+            position: relative;
+            width: 66px;
+            height: 66px;
             padding: 0;
             border-radius: 50%;
-            background: #3d2c2f;
-            border: 2px solid #7d4a50;
-            color: #d67a82;
+            background: radial-gradient(circle at 34% 26%, #5c3a40 0%, #3f292d 56%, #2c1c1f 100%);
+            border: 1.5px solid #8e4e56;
+            color: #f08690;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
-            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-            transition: background-color 0.16s, border-color 0.16s, color 0.16s, transform 0.1s, box-shadow 0.16s;
+            box-shadow:
+                0 0 0 5px #1a1c1e,
+                0 0 0 6px #3a3f46,
+                0 8px 16px rgba(0, 0, 0, 0.45),
+                inset 0 1px 1px rgba(255, 198, 204, 0.24),
+                inset 0 -3px 6px rgba(0, 0, 0, 0.45);
+            transition: background 0.16s, border-color 0.16s, color 0.16s, transform 0.1s, box-shadow 0.16s;
+        }
+        .btn-power::before {
+            content: "";
+            position: absolute;
+            inset: 4px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 196, 202, 0.16);
+            pointer-events: none;
         }
         .btn-power:hover {
-            background: #4f2f34;
-            border-color: #a8545d;
-            color: #f08992;
+            background: radial-gradient(circle at 34% 26%, #6f4148 0%, #4c2c32 56%, #341d21 100%);
+            border-color: #ba5c66;
+            color: #ff9da6;
+        }
+        .btn-power:hover svg {
+            filter: drop-shadow(0 0 8px rgba(255, 130, 145, 0.72));
         }
         .btn-power:active {
-            transform: scale(0.95);
+            transform: translateY(1px) scale(0.96);
+            box-shadow:
+                0 0 0 5px #1a1c1e,
+                0 0 0 6px #3a3f46,
+                0 3px 8px rgba(0, 0, 0, 0.45),
+                inset 0 3px 7px rgba(0, 0, 0, 0.6);
         }
         .btn-power:focus {
             outline: none;
         }
         .btn-power:focus-visible {
             outline: 2px solid #4da3ff;
-            outline-offset: 2px;
+            outline-offset: 6px;
         }
         .btn-power svg {
             width: 34px;
             height: 34px;
             display: block;
             pointer-events: none;
+            filter: drop-shadow(0 0 5px rgba(240, 134, 144, 0.5));
+            transition: filter 0.16s;
         }
         body.supratube-off .btn-power {
-            background: #2b2d30;
+            background: radial-gradient(circle at 34% 26%, #36393f 0%, #282a2e 58%, #1f2124 100%);
             border-color: #484c52;
-            color: #747982;
-            box-shadow: none;
+            color: #6b7079;
+            box-shadow:
+                0 0 0 5px #1a1c1e,
+                0 0 0 6px #33373d,
+                0 4px 10px rgba(0, 0, 0, 0.35),
+                inset 0 1px 1px rgba(255, 255, 255, 0.08),
+                inset 0 -2px 5px rgba(0, 0, 0, 0.45);
+        }
+        body.supratube-off .btn-power::before {
+            border-color: rgba(255, 255, 255, 0.06);
+        }
+        body.supratube-off .btn-power svg {
+            filter: none;
         }
         body.supratube-off .btn-power:hover {
-            background: #33363b;
+            background: radial-gradient(circle at 34% 26%, #41454c 0%, #313439 58%, #25282c 100%);
             border-color: #646972;
-            color: #b6bcc6;
+            color: #b8bec8;
+        }
+        body.supratube-off .btn-power:hover svg {
+            filter: none;
         }
         body.supratube-off .controles {
             opacity: 0.42;
@@ -525,26 +561,54 @@
             border-color: #e2e8f0;
         }
         body.tema-dia .btn-power {
-            background: #efe3e4;
-            border-color: #b57b82;
-            color: #9c4a53;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+            background: radial-gradient(circle at 34% 24%, #faf0f1 0%, #ead4d7 58%, #dabcc1 100%);
+            border-color: #b8767f;
+            color: #9e3d47;
+            box-shadow:
+                0 0 0 5px #e6ebf1,
+                0 0 0 6px #cbd5e1,
+                0 6px 14px rgba(15, 23, 42, 0.14),
+                inset 0 1px 1px rgba(255, 255, 255, 0.85),
+                inset 0 -2px 5px rgba(135, 58, 68, 0.18);
+        }
+        body.tema-dia .btn-power::before {
+            border-color: rgba(255, 255, 255, 0.65);
+        }
+        body.tema-dia .btn-power svg {
+            filter: drop-shadow(0 0 4px rgba(185, 65, 78, 0.3));
         }
         body.tema-dia .btn-power:hover {
-            background: #e9d2d5;
+            background: radial-gradient(circle at 34% 24%, #fff3f4 0%, #edd1d5 58%, #d7b2b8 100%);
             border-color: #b8535e;
             color: #b91c1c;
         }
+        body.tema-dia .btn-power:hover svg {
+            filter: drop-shadow(0 0 6px rgba(185, 28, 28, 0.38));
+        }
         body.tema-dia.supratube-off .btn-power {
-            background: #e5e7eb;
+            background: radial-gradient(circle at 34% 24%, #f3f6f9 0%, #e2e8f0 60%, #d3dbe5 100%);
             border-color: #cbd5e1;
             color: #94a3b8;
-            box-shadow: none;
+            box-shadow:
+                0 0 0 5px #e6ebf1,
+                0 0 0 6px #cbd5e1,
+                0 3px 8px rgba(15, 23, 42, 0.08),
+                inset 0 1px 1px rgba(255, 255, 255, 0.8),
+                inset 0 -2px 4px rgba(15, 23, 42, 0.08);
+        }
+        body.tema-dia.supratube-off .btn-power::before {
+            border-color: rgba(255, 255, 255, 0.55);
+        }
+        body.tema-dia.supratube-off .btn-power svg {
+            filter: none;
         }
         body.tema-dia.supratube-off .btn-power:hover {
-            background: #dbe0e6;
+            background: radial-gradient(circle at 34% 24%, #f8fafc 0%, #dbe3ec 60%, #cbd5e1 100%);
             border-color: #94a3b8;
             color: #475569;
+        }
+        body.tema-dia.supratube-off .btn-power:hover svg {
+            filter: none;
         }
         body.tema-dia .titulo,
         body.tema-dia .pruebas-modelo-header,
@@ -666,7 +730,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.58 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.59 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -681,7 +745,8 @@
         <div class="popup-main">
             <div class="power-bar">
                 <button id="btn-power-supratube" class="btn-power" type="button" aria-pressed="true" title="SupraTube activo · Clic para apagar" aria-label="Apagar SupraTube">
-                    <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10.2" stroke="currentColor" stroke-width="0.6" opacity="0.22"></circle>
                         <path d="M12 2.75v8.5"></path>
                         <path d="M6.35 5.85a8.25 8.25 0 1 0 11.3 0"></path>
                     </svg>

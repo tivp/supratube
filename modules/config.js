@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.58',
+    version: '1.0.59',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -47,8 +47,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Ubica el botón de apagado a la izquierda y los ajustes a la derecha',
-    'Quita el texto debajo del botón para un popup más limpio'
+    'Fija el botón de apagado arriba para que no baje al hacer scroll',
+    'Mejora el acabado del botón de apagado con relieve y bisel'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({
