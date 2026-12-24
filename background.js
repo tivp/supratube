@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.60';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.61';
 const ICON_PATHS_ON = Object.freeze({
     16: '/icons/icon-16.png',
     48: '/icons/icon-48.png',
@@ -20,6 +20,16 @@ const ICON_PATHS_OFF = Object.freeze({
     128: '/icons/icon-128-off.png'
 });
 const iconImageDataCache = new Map();
+const SHINE_ALARM_NAME = 'supratube_ruby_shine';
+const SHINE_FRAME_COUNT = 10;
+const SHINE_FRAME_MS = 55;
+const SHINE_PAUSE_MS = 5500;
+const SHINE_ANGLE_RAD = (-28 * Math.PI) / 180;
+let shineFramesCache = null;
+let shineStepTimer = null;
+let shinePauseTimer = null;
+let shineActive = false;
+let masterEnabledCache = true;
 
 const ORDEN_MODULOS = [
     'config.js',
@@ -632,8 +642,160 @@ async function construirImageDataIcono(isOn) {
     }
 }
 
+function dibujarFrameBrilloRubi(bitmap, size, progress) {
+    const canvas = new OffscreenCanvas(size, size);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, size, size);
+    ctx.drawImage(bitmap, 0, 0, size, size);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    const cx = (-0.45 + progress * 1.9) * size;
+    ctx.translate(cx, size / 2);
+    ctx.rotate(SHINE_ANGLE_RAD);
+
+    const bandW = Math.max(4, size * 0.28);
+    const grad = ctx.createLinearGradient(-bandW / 2, 0, bandW / 2, 0);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    grad.addColorStop(0.3, 'rgba(255, 255, 255, 0.35)');
+    grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.92)');
+    grad.addColorStop(0.7, 'rgba(255, 255, 255, 0.35)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(-bandW / 2, -size, bandW, size * 2);
+
+    const trailW = Math.max(1.5, size * 0.08);
+    const trailOffset = -bandW * 0.85;
+    const trailGrad = ctx.createLinearGradient(trailOffset - trailW / 2, 0, trailOffset + trailW / 2, 0);
+    trailGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    trailGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.45)');
+    trailGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = trailGrad;
+    ctx.fillRect(trailOffset - trailW / 2, -size, trailW, size * 2);
+
+    ctx.restore();
+    return ctx.getImageData(0, 0, size, size);
+}
+
+async function construirFramesBrilloRubi() {
+    if (shineFramesCache) return shineFramesCache;
+    if (
+        typeof OffscreenCanvas !== 'function' ||
+        typeof createImageBitmap !== 'function' ||
+        typeof chrome.runtime?.getURL !== 'function' ||
+        typeof fetch !== 'function'
+    ) {
+        return null;
+    }
+
+    let bitmap = null;
+    try {
+        const res = await fetch(chrome.runtime.getURL('icons/icon-128.png'));
+        if (!res.ok) return null;
+        bitmap = await createImageBitmap(await res.blob());
+        const frames = [];
+        for (let i = 0; i < SHINE_FRAME_COUNT; i++) {
+            const progress = SHINE_FRAME_COUNT > 1 ? i / (SHINE_FRAME_COUNT - 1) : 0.5;
+            const imageData = {};
+            for (const size of [16, 32, 48]) {
+                const frame = dibujarFrameBrilloRubi(bitmap, size, progress);
+                if (!frame) return null;
+                imageData[size] = frame;
+            }
+            frames.push(imageData);
+        }
+        shineFramesCache = frames;
+        return frames;
+    } catch {
+        return null;
+    } finally {
+        try { bitmap?.close?.(); } catch {}
+    }
+}
+
+function detenerBrilloRubi({ limpiarAlarma = false } = {}) {
+    if (shineStepTimer) {
+        clearTimeout(shineStepTimer);
+        shineStepTimer = null;
+    }
+    if (shinePauseTimer) {
+        clearTimeout(shinePauseTimer);
+        shinePauseTimer = null;
+    }
+    shineActive = false;
+    if (limpiarAlarma) {
+        try { chrome.alarms?.clear?.(SHINE_ALARM_NAME)?.catch?.(() => {}); } catch {}
+    }
+}
+
+async function ejecutarPasadaBrilloRubi({ repetir = true } = {}) {
+    if (!masterEnabledCache || !chrome.action?.setIcon) {
+        detenerBrilloRubi();
+        return false;
+    }
+    const frames = await construirFramesBrilloRubi();
+    if (!frames?.length || !masterEnabledCache) {
+        detenerBrilloRubi();
+        return false;
+    }
+    detenerBrilloRubi();
+    shineActive = true;
+    let idx = 0;
+
+    const step = () => {
+        if (!masterEnabledCache) {
+            detenerBrilloRubi();
+            return;
+        }
+        if (idx < frames.length) {
+            try {
+                const res = chrome.action.setIcon({ imageData: frames[idx] });
+                if (res && typeof res.catch === 'function') res.catch(() => {});
+            } catch {}
+            idx++;
+            shineStepTimer = setTimeout(step, SHINE_FRAME_MS);
+            return;
+        }
+        shineStepTimer = null;
+        shineActive = false;
+        construirImageDataIcono(true)
+            .then(base => {
+                if (!masterEnabledCache || !base) return;
+                const res = chrome.action.setIcon({ imageData: base });
+                if (res && typeof res.catch === 'function') res.catch(() => {});
+            })
+            .catch(() => {});
+        if (repetir && masterEnabledCache) {
+            shinePauseTimer = setTimeout(() => {
+                shinePauseTimer = null;
+                ejecutarPasadaBrilloRubi({ repetir: true }).catch(() => {});
+            }, SHINE_PAUSE_MS);
+        }
+    };
+
+    step();
+    return true;
+}
+
+function sincronizarBrilloRubi(enabled, { inmediato = false } = {}) {
+    masterEnabledCache = enabled !== false;
+    if (!masterEnabledCache) {
+        detenerBrilloRubi({ limpiarAlarma: true });
+        return;
+    }
+    try { chrome.alarms?.create?.(SHINE_ALARM_NAME, { periodInMinutes: 0.5 }); } catch {}
+    if (inmediato || (!shineActive && !shinePauseTimer)) {
+        ejecutarPasadaBrilloRubi({ repetir: true }).catch(() => {});
+    }
+}
+
 async function actualizarIconoExtension(enabled) {
     const isOn = enabled !== false;
+    masterEnabledCache = isOn;
+    if (!isOn) {
+        detenerBrilloRubi({ limpiarAlarma: true });
+    }
     try {
         await chrome.action?.setTitle?.({ title: isOn ? 'SupraTube' : 'SupraTube (Apagado)' });
     } catch {}
@@ -670,6 +832,7 @@ async function aplicarEstadoMaestroExtension(enabled) {
         return { ok: true, enabled: false };
     }
 
+    sincronizarBrilloRubi(true, { inmediato: true });
     const info = await asegurarUserScriptDesdeCache();
     try {
         const pestanas = await chrome.tabs?.query?.({ url: MATCHES_YOUTUBE }) || [];
@@ -692,7 +855,10 @@ async function aplicarEstadoMaestroExtension(enabled) {
 leerSupraTubeHabilitado()
     .then(async isOn => {
         await actualizarIconoExtension(isOn);
-        if (isOn) return asegurarUserScriptDesdeCache();
+        if (isOn) {
+            sincronizarBrilloRubi(true, { inmediato: true });
+            return asegurarUserScriptDesdeCache();
+        }
         try {
             if (tieneSoporteUserScripts()) await chrome.userScripts.unregister({ ids: [USER_SCRIPT_ID] });
         } catch {}
@@ -702,7 +868,28 @@ leerSupraTubeHabilitado()
 chrome.storage?.onChanged?.addListener?.((cambios, area) => {
     if (area === 'local' && cambios?.[SETTINGS_KEY]) {
         const nextVal = cambios[SETTINGS_KEY].newValue;
-        actualizarIconoExtension(nextVal?.enabled !== false).catch(() => {});
+        const isOn = nextVal?.enabled !== false;
+        actualizarIconoExtension(isOn)
+            .then(() => {
+                if (isOn) sincronizarBrilloRubi(true, { inmediato: false });
+            })
+            .catch(() => {});
+    }
+});
+
+chrome.alarms?.onAlarm?.addListener?.(alarm => {
+    if (alarm?.name !== SHINE_ALARM_NAME) return;
+    leerSupraTubeHabilitado()
+        .then(isOn => {
+            if (isOn) sincronizarBrilloRubi(true, { inmediato: true });
+            else detenerBrilloRubi({ limpiarAlarma: true });
+        })
+        .catch(() => {});
+});
+
+chrome.tabs?.onActivated?.addListener?.(() => {
+    if (masterEnabledCache && !shineActive && !shinePauseTimer) {
+        sincronizarBrilloRubi(true, { inmediato: false });
     }
 });
 
@@ -711,6 +898,7 @@ chrome.runtime.onStartup?.addListener(() => {
         .then(async isOn => {
             await actualizarIconoExtension(isOn);
             if (isOn) {
+                sincronizarBrilloRubi(true, { inmediato: true });
                 await asegurarUserScriptDesdeCache();
                 verificarActualizacionAutomaticaEnFondo({ forzar: true }).catch(() => {});
             }
@@ -732,6 +920,9 @@ chrome.runtime.onInstalled.addListener(async details => {
         // Ignorar si storage aún no está listo.
     }
     await actualizarIconoExtension(masterOn);
+    if (masterOn) {
+        sincronizarBrilloRubi(true, { inmediato: true });
+    }
 
     if (details?.reason === 'update' || details?.reason === 'install') {
         try {
@@ -1137,6 +1328,7 @@ chrome.runtime.onMessage.addListener((mensaje, sender, enviarRespuesta) => {
                     enviarRespuesta({ inyectadoRemoto: false, inyectadoLocalMain: false, desactivado: true });
                     return;
                 }
+                sincronizarBrilloRubi(true, { inmediato: true });
                 const info = await asegurarUserScriptDesdeCache();
                 if (info.activo) {
                     if (info.registradoAhora && sender.tab?.id && info.cache?.codigoCompilado) {

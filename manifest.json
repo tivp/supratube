@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "SupraTube",
-    "version": "1.0.60",
+    "version": "1.0.61",
     "description": "Equilibra YouTube conservando lo vanilla: SponsorBlock, calidad 1080p, subtítulos automáticos e IA local.",
     "author": "tivp",
     "icons": {
@@ -19,7 +19,8 @@
         "scripting",
         "tabs",
         "userScripts",
-        "offscreen"
+        "offscreen",
+        "alarms"
     ],
     "host_permissions": [
         "https://www.youtube.com/*",

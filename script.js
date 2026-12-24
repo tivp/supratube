@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.60',
+    version: '1.0.61',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
@@ -55,8 +55,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Agrega el switch estilo Maximus en el popup',
-    'Quita el bloqueador y optimizador para evitar avisos en YouTube'
+    'Agrega un brillo diagonal animado en el ícono rubí',
+    'El brillo se detiene al pausar SupraTube en modo gris'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({

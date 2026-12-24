@@ -15,6 +15,7 @@ test('manifest.json is valid MV3 with crystal icons, userScripts, and required h
     assert.ok(manifest.permissions.includes('storage'));
     assert.ok(manifest.permissions.includes('scripting'));
     assert.ok(manifest.permissions.includes('offscreen'));
+    assert.ok(manifest.permissions.includes('alarms'));
     assert.ok(manifest.host_permissions.includes('https://sponsor.ajay.app/*'));
     assert.ok(manifest.host_permissions.includes('https://raw.githubusercontent.com/*'));
     assert.ok(manifest.host_permissions.includes('https://ipapi.co/*'));
@@ -91,7 +92,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.60' }),
+                getManifest: () => ({ version: '1.0.61' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -140,7 +141,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.60',
+            extVersion: '1.0.61',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -150,7 +151,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.60' }),
+                getManifest: () => ({ version: '1.0.61' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -225,7 +226,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.60' }),
+                getManifest: () => ({ version: '1.0.61' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -402,7 +403,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.60'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.61'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -450,7 +451,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
     const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
     assert.equal(rlRes.ok, true);
-    assert.equal(rlRes.cache?.shaCorto, 'v1.0.60');
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.61');
     assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
     assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });
@@ -675,7 +676,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.60' }),
+                getManifest: () => ({ version: '1.0.61' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -724,7 +725,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.60');
+    assert.equal(statusRes?.swVersion, '1.0.61');
 
     // Silent background pretranscribe from Tab B must NOT preempt manual foreground session on Tab 9:
     const bgRes = await new Promise(resolve => {
@@ -808,7 +809,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.60' }),
+                getManifest: () => ({ version: '1.0.61' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -875,9 +876,9 @@ test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon s
     const storeData = {
         supratube_settings: { enabled: true, adSkip: true },
         supratube_github_cache: {
-            extVersion: '1.0.60',
+            extVersion: '1.0.61',
             sha: 'abc',
-            modulos: Object.fromEntries(ORDEN_MODULOS.map(m => [m, m === 'config.js' ? "export const CFG = { version: '1.0.60' };" : '/*ok*/'])),
+            modulos: Object.fromEntries(ORDEN_MODULOS.map(m => [m, m === 'config.js' ? "export const CFG = { version: '1.0.61' };" : '/*ok*/'])),
             codigoCompilado: '(() => { window.__supratubeEjecutado = true; })();'
         }
     };
@@ -887,7 +888,7 @@ test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon s
         chrome: {
             runtime: {
                 id: 'ext_power',
-                getManifest: () => ({ version: '1.0.60' }),
+                getManifest: () => ({ version: '1.0.61' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -969,4 +970,163 @@ test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon s
     assert.equal(titleCalls[titleCalls.length - 1].title, 'SupraTube');
     assert.ok(regCalls.length >= 1);
     assert.ok(executedInTabs.includes(55));
+});
+
+test('background.js builds 10 diagonal ruby shine frames, restores base icon, and stops cleanly when disabled', async () => {
+    const bg = fs.readFileSync(path.resolve('background.js'), 'utf8');
+    let msgListener = null;
+    const iconCalls = [];
+    const alarmCreates = [];
+    const alarmClears = [];
+    const drawOps = [];
+    const timers = [];
+    let nextTimerId = 1;
+    const storeData = { supratube_settings: { enabled: true } };
+
+    class FakeOffscreenCanvas {
+        constructor(w, h) {
+            this.width = w;
+            this.height = h;
+        }
+        getContext() {
+            const self = this;
+            return {
+                globalCompositeOperation: 'source-over',
+                fillStyle: '',
+                clearRect() {},
+                drawImage() {},
+                save() {},
+                restore() {},
+                translate(x, y) {
+                    if (self.width === 32) drawOps.push({ op: 'translate', x, y });
+                },
+                rotate(rad) {
+                    if (self.width === 32) drawOps.push({ op: 'rotate', rad });
+                },
+                createLinearGradient() {
+                    return { addColorStop() {} };
+                },
+                fillRect() {
+                    if (self.width === 32) drawOps.push({ op: 'fillRect', gco: this.globalCompositeOperation });
+                },
+                getImageData(_x, _y, w, h) {
+                    return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+                }
+            };
+        }
+    }
+
+    const sandbox = {
+        OffscreenCanvas: FakeOffscreenCanvas,
+        createImageBitmap: async () => ({ width: 128, height: 128, close() {} }),
+        chrome: {
+            runtime: {
+                id: 'ext_shine',
+                getURL: rel => `chrome-extension://ext_shine/${rel}`,
+                getManifest: () => ({ version: '1.0.61' }),
+                onInstalled: { addListener() {} },
+                onStartup: { addListener() {} },
+                onMessage: { addListener: fn => { msgListener = fn; } }
+            },
+            alarms: {
+                create: (name, info) => alarmCreates.push({ name, info }),
+                clear: async name => { alarmClears.push(name); },
+                onAlarm: { addListener() {} }
+            },
+            action: {
+                setIcon: async arg => iconCalls.push(arg),
+                setTitle: async () => {}
+            },
+            storage: {
+                local: {
+                    get: async keys => {
+                        const out = {};
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) out[k] = storeData[k];
+                        return out;
+                    },
+                    set: async obj => Object.assign(storeData, obj),
+                    remove: async k => { delete storeData[k]; }
+                },
+                onChanged: { addListener() {} }
+            },
+            tabs: {
+                onRemoved: { addListener() {} },
+                onActivated: { addListener() {} },
+                query: async () => []
+            },
+            scripting: { executeScript: async () => [] },
+            userScripts: { register: async () => {}, unregister: async () => {}, getScripts: async () => [], execute: async () => {} }
+        },
+        fetch: async () => ({ ok: true, blob: async () => ({}) }),
+        Map,
+        Promise,
+        Date,
+        Math,
+        AbortController,
+        setTimeout: (fn, ms) => {
+            const id = nextTimerId++;
+            timers.push({ id, fn, ms, cleared: false });
+            return id;
+        },
+        clearTimeout: id => {
+            const t = timers.find(item => item.id === id);
+            if (t) t.cleared = true;
+        }
+    };
+
+    vm.runInNewContext(bg, sandbox, { filename: 'background.js' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 1. Frames move diagonally from left to right using source-atop clipping
+    const frames = await sandbox.construirFramesBrilloRubi();
+    assert.equal(frames.length, 10);
+    assert.ok(frames[0][16] && frames[0][32] && frames[0][48]);
+    const translates = drawOps.filter(o => o.op === 'translate').map(o => o.x);
+    assert.equal(translates.length, 10);
+    assert.ok(translates[0] < 0, 'shine must start off left edge');
+    assert.ok(translates[9] > 32, 'shine must exit off right edge');
+    for (let i = 1; i < translates.length; i++) {
+        assert.ok(translates[i] > translates[i - 1], 'shine must sweep left to right');
+    }
+    const rotates = drawOps.filter(o => o.op === 'rotate');
+    assert.ok(rotates.length === 10 && rotates.every(r => r.rad < 0), 'shine line must be tilted');
+    const fills = drawOps.filter(o => o.op === 'fillRect');
+    assert.ok(fills.length >= 20 && fills.every(f => f.gco === 'source-atop'), 'shine must clip inside ruby silhouette');
+
+    // Wait for initial startup promise chain to settle, then clear startup timers
+    await new Promise(r => setImmediate(r));
+    sandbox.detenerBrilloRubi();
+
+    // 2. Single sweep plays all 10 frames and restores base ruby icon
+    iconCalls.length = 0;
+    for (const t of timers) t.cleared = true;
+    const baseIcon = await sandbox.construirImageDataIcono(true);
+    const ok = await sandbox.ejecutarPasadaBrilloRubi({ repetir: false });
+    assert.equal(ok, true);
+    for (let i = 0; i < 12; i++) {
+        const pending = timers.find(t => !t.cleared && t.ms === 55);
+        if (!pending) break;
+        pending.cleared = true;
+        pending.fn();
+    }
+    await new Promise(r => setImmediate(r));
+    assert.equal(iconCalls.length, 11);
+    assert.equal(iconCalls[0].imageData, frames[0]);
+    assert.equal(iconCalls[9].imageData, frames[9]);
+    assert.equal(iconCalls[10].imageData, baseIcon);
+
+    // 3. Disabling SupraTube stops shine timers, clears alarm, and leaves gray icon untouched
+    alarmClears.length = 0;
+    iconCalls.length = 0;
+    const offRes = await new Promise(resolve => {
+        msgListener({ action: 'SUPRATUBE_SET_ENABLED', enabled: false }, {}, resolve);
+    });
+    assert.equal(offRes?.ok, true);
+    assert.equal(offRes?.enabled, false);
+    assert.ok(alarmClears.includes('supratube_ruby_shine'));
+    const offIcon = await sandbox.construirImageDataIcono(false);
+    assert.equal(iconCalls[iconCalls.length - 1].imageData, offIcon);
+    assert.ok(alarmCreates.some(a => a.name === 'supratube_ruby_shine'));
 });
