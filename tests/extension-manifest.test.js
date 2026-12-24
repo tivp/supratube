@@ -57,22 +57,19 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     assert.doesNotThrow(() => new vm.Script(bg, { filename: 'background.js' }));
     const pageHook = fs.readFileSync(path.resolve('page-hook.js'), 'utf8');
     assert.doesNotThrow(() => new vm.Script(pageHook, { filename: 'page-hook.js' }));
-    assert.match(pageHook, /TextEncoder/);
-    assert.match(pageHook, /param_first/);
-    assert.match(pageHook, /eAFgAQ/);
-    assert.match(pageHook, /web_streaming_watch/);
-    assert.match(pageHook, /onAbnormalityDetected/);
-    assert.match(pageHook, /supratube_ad_skip_enabled/);
+    assert.equal(pageHook.includes('TextEncoder'), false);
+    assert.equal(pageHook.includes('param_first'), false);
+    assert.equal(pageHook.includes('eAFgAQ'), false);
+    assert.equal(pageHook.includes('web_streaming_watch'), false);
+    assert.equal(pageHook.includes('onAbnormalityDetected'), false);
+    assert.equal(pageHook.includes('supratube_ad_skip_enabled'), false);
     assert.equal(pageHook.includes('supratube_anti_adblock_enabled'), false);
-    assert.match(pageHook, /__supratubeFastCodecGuard/);
-    assert.match(pageHook, /supratube_av1_hw/);
-    assert.match(pageHook, /decodingInfo/);
+    assert.equal(pageHook.includes('__supratubeFastCodecGuard'), false);
+    assert.equal(pageHook.includes('__supratubeTelemetrySilencer'), false);
+    assert.equal(pageHook.includes('__supratubeBlankIframeCleaner'), false);
+    assert.equal(pageHook.includes('supratube_yt_optimizer_enabled'), false);
     assert.match(pageHook, /supratube_enabled/);
     assert.match(pageHook, /isMasterEnabled/);
-    assert.match(pageHook, /__supratubeTelemetrySilencer/);
-    assert.match(pageHook, /__supratubeBlankIframeCleaner/);
-    assert.match(pageHook, /supratube_yt_optimizer_enabled/);
-    assert.match(pageHook, /skipTap/);
     assert.equal(pageHook.includes('usePatchedLifecycles'), false);
     assert.equal(pageHook.includes('__supratubeResourceLockFix'), false);
     assert.equal(pageHook.includes('__supratubeSwNeutralized'), false);
@@ -94,7 +91,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.59' }),
+                getManifest: () => ({ version: '1.0.60' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -143,7 +140,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.59',
+            extVersion: '1.0.60',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -153,7 +150,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.59' }),
+                getManifest: () => ({ version: '1.0.60' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -228,7 +225,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.59' }),
+                getManifest: () => ({ version: '1.0.60' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -405,7 +402,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.59'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.60'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -453,7 +450,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
     const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
     assert.equal(rlRes.ok, true);
-    assert.equal(rlRes.cache?.shaCorto, 'v1.0.59');
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.60');
     assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
     assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });
@@ -471,7 +468,7 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
 
     assert.match(popupHtml, /<title>SupraTube<\/title>/);
     assert.match(popupHtml, /<div class="titulo">SupraTube<\/div>/);
-    assert.match(popupHtml, /data-setting="ytOptimizer"/);
+    assert.doesNotMatch(popupHtml, /data-setting="ytOptimizer"/);
     assert.doesNotMatch(popupHtml, /data-setting="shortsBoost"/);
     assert.doesNotMatch(popupHtml, /data-setting="watchBoost"/);
     assert.doesNotMatch(popupHtml, /data-setting="platformLite"/);
@@ -523,13 +520,16 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /\.popup-shell\s*\{[^}]*border:\s*1px solid #181a1c;[^}]*border-radius:\s*10px;/s);
     assert.match(popupHtml, /id="btn-tema-popup"/);
     assert.match(popupHtml, /id="btn-power-supratube"/);
+    assert.match(popupHtml, /role="switch"/);
+    assert.match(popupHtml, /class="power-thumb"/);
+    assert.match(popupHtml, /class="power-label"/);
     assert.match(popupHtml, /\.popup-main\s*\{[^}]*display:\s*flex;/s);
     assert.match(popupHtml, /\.power-bar\s*\{[^}]*border-right:\s*1px solid #35383d;/s);
     assert.doesNotMatch(popupHtml, /power-status-label/);
     assert.doesNotMatch(popupHtml, /position:\s*sticky/);
-    assert.match(popupHtml, /\.btn-power\s*\{[^}]*radial-gradient[^}]*border:\s*1\.5px solid #8e4e56;/s);
-    assert.match(popupHtml, /\.btn-power::before\s*\{/);
-    assert.match(popupHtml, /body\.supratube-off\s+\.btn-power\s*\{[^}]*radial-gradient[^}]*border-color:\s*#484c52;/s);
+    assert.match(popupHtml, /\.btn-power\s*\{[^}]*background:\s*#944b5d;/s);
+    assert.match(popupHtml, /\.power-label::before\s*\{\s*content:\s*"Activo";/s);
+    assert.match(popupHtml, /body\.supratube-off\s+\.power-label::before\s*\{\s*content:\s*"Pausado";/s);
     assert.match(popupJs, /SUPRATUBE_SET_ENABLED/);
     assert.match(popupJs, /supratube-off/);
     assert.match(popupJs, /aplicarIconoToolbarPopup/);
@@ -575,7 +575,8 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     const cfgSrc = fs.readFileSync(path.resolve('modules/config.js'), 'utf8');
     assert.match(cfgSrc, /INSTRUCCI[ÓO]N PARA IA/);
     assert.match(cfgSrc, /export const UPDATE_NOTES\s*=/);
-    assert.match(popupHtml, /<input type="checkbox" data-setting="adSkip"/);
+    assert.doesNotMatch(popupHtml, /data-setting="adSkip"/);
+    assert.doesNotMatch(popupHtml, /data-setting="ytOptimizer"/);
     assert.doesNotMatch(popupHtml, /data-setting="antiAdblock"/);
     assert.match(popupHtml, /<input type="checkbox" data-setting="aiTranslate"/);
     assert.match(popupHtml, /<select[^>]*data-setting="aiTranslateLang"[^>]*>/);
@@ -674,7 +675,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.59' }),
+                getManifest: () => ({ version: '1.0.60' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -723,7 +724,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.59');
+    assert.equal(statusRes?.swVersion, '1.0.60');
 
     // Silent background pretranscribe from Tab B must NOT preempt manual foreground session on Tab 9:
     const bgRes = await new Promise(resolve => {
@@ -807,7 +808,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.59' }),
+                getManifest: () => ({ version: '1.0.60' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -874,9 +875,9 @@ test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon s
     const storeData = {
         supratube_settings: { enabled: true, adSkip: true },
         supratube_github_cache: {
-            extVersion: '1.0.59',
+            extVersion: '1.0.60',
             sha: 'abc',
-            modulos: Object.fromEntries(ORDEN_MODULOS.map(m => [m, m === 'config.js' ? "export const CFG = { version: '1.0.59' };" : '/*ok*/'])),
+            modulos: Object.fromEntries(ORDEN_MODULOS.map(m => [m, m === 'config.js' ? "export const CFG = { version: '1.0.60' };" : '/*ok*/'])),
             codigoCompilado: '(() => { window.__supratubeEjecutado = true; })();'
         }
     };
@@ -886,7 +887,7 @@ test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon s
         chrome: {
             runtime: {
                 id: 'ext_power',
-                getManifest: () => ({ version: '1.0.59' }),
+                getManifest: () => ({ version: '1.0.60' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },

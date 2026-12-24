@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.59';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.60';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
@@ -129,6 +129,7 @@ function aplicarEstadoPowerUI(enabled, { syncIcon = true } = {}) {
     supraTubeEnabled = enabled !== false;
     document.body.classList.toggle('supratube-off', !supraTubeEnabled);
     if (btnPower) {
+        btnPower.setAttribute('aria-checked', String(supraTubeEnabled));
         btnPower.setAttribute('aria-pressed', String(supraTubeEnabled));
         btnPower.title = supraTubeEnabled
             ? 'SupraTube activo · Clic para apagar'
@@ -473,18 +474,6 @@ function leerTogglesDOM() {
 function aplicarTogglesDOM(settings) {
     const merged = { ...DEFAULT_SETTINGS, ...(settings || {}) };
     aplicarEstadoPowerUI(merged.enabled !== false);
-    if (settings && !('adSkip' in settings) && settings.antiAdblock === false) {
-        merged.adSkip = false;
-    }
-    if (
-        settings &&
-        !('ytOptimizer' in settings) &&
-        settings.platformLite === false &&
-        settings.shortsBoost === false &&
-        settings.watchBoost === false
-    ) {
-        merged.ytOptimizer = false;
-    }
     for (const cb of checkboxes) {
         const key = cb.dataset.setting;
         if (key && key in merged) {
