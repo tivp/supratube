@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.71',
+    version: '1.0.72',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -63,8 +63,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Agrega miniatura simple con palabra y color si falta DeArrow',
-    'Ajusta el texto en blanco o negro según el tono del fondo'
+    'Simplifica el diseño del switch principal del popup',
+    'Usa un rojo rubí más saturado en el switch activo'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
