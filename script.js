@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.68',
+    version: '1.0.69',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -62,8 +62,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Corrige la pantalla blanca y la carga infinita en YouTube',
-    'Evita bloqueos al iniciar los módulos con la extensión activa'
+    'Corrige el reemplazo de miniaturas DeArrow en YouTube',
+    'Repara el vistazo instantáneo con Shift Izquierdo'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -1733,7 +1733,7 @@ function injectDearrowStyles(doc = typeof document !== 'undefined' ? document : 
     if (!target) return false;
     const css = `
         .supratube-dearrow-host {
-            position: relative !important;
+            position: relative;
         }
         img.supratube-dearrow-overlay {
             position: absolute !important;
@@ -2035,7 +2035,7 @@ function tickSponsorBlock({ video, segments, state, enabled }) {
 }
 
 function parseDearrowEntry(entry) {
-    const empty = { title: null, thumbnailTime: null };
+    const empty = { title: null, thumbnailTime: null, keepOriginal: false };
     if (!entry || typeof entry !== 'object') return empty;
 
     let title = null;
@@ -2055,12 +2055,17 @@ function parseDearrowEntry(entry) {
     }
 
     let thumbnailTime = null;
+    let hasOriginalVote = false;
     if (Array.isArray(entry.thumbnails)) {
         for (let i = 0; i < entry.thumbnails.length; i++) {
             const th = entry.thumbnails[i];
-            if (!th || typeof th !== 'object' || th.original === true) continue;
+            if (!th || typeof th !== 'object') continue;
             const locked = th.locked === true;
             const votes = Number(th.votes ?? 0);
+            if (th.original === true) {
+                if (locked || votes >= 0) hasOriginalVote = true;
+                continue;
+            }
             if (!locked && votes < 0) continue;
             const ts = Number(th.timestamp);
             if (Number.isFinite(ts) && ts >= 0) {
@@ -2070,11 +2075,11 @@ function parseDearrowEntry(entry) {
         }
     }
 
-    return { title, thumbnailTime };
+    return { title, thumbnailTime, keepOriginal: thumbnailTime === null && hasOriginalVote };
 }
 
 function parseDearrowBranding(rawText, videoId) {
-    const empty = { title: null, thumbnailTime: null };
+    const empty = { title: null, thumbnailTime: null, keepOriginal: false };
     if (!rawText || !videoId) return empty;
     try {
         const data = JSON.parse(rawText);
@@ -2105,8 +2110,12 @@ function isLeftShiftKey(ev) {
 
 function buildDearrowThumbnailUrl(videoId, timestamp) {
     const vid = String(videoId || '').trim();
+    if (!vid) return '';
+    if (timestamp === null || timestamp === undefined || timestamp === '') {
+        return `${CFG.dearrowThumbApi}?videoID=${encodeURIComponent(vid)}`;
+    }
     const ts = Number(timestamp);
-    if (!vid || !Number.isFinite(ts) || ts < 0) return '';
+    if (!Number.isFinite(ts) || ts < 0) return '';
     return `${CFG.dearrowThumbApi}?videoID=${encodeURIComponent(vid)}&time=${encodeURIComponent(String(ts))}`;
 }
 
@@ -2114,7 +2123,7 @@ function extractVideoIdFromThumbnail(img) {
     if (!img) return '';
     if (img.classList?.contains?.('supratube-dearrow-overlay')) return '';
     if (img.closest?.('#movie_player, #shorts-player, ytd-moving-thumbnail-renderer')) return '';
-    if (img.closest?.('yt-avatar-shape, yt-decorated-avatar-view-model, #avatar, ytd-channel-name')) return '';
+    if (img.closest?.('yt-avatar-shape, yt-decorated-avatar-view-model, #avatar, ytd-channel-name, [class*="Avatar" i], [class*="avatar" i]')) return '';
     const origOrSrc = String(img.dataset?.stDearrowOrigSrc || img.getAttribute?.('src') || img.src || '');
     if (origOrSrc.includes('yt3.ggpht.com')) return '';
 
@@ -2279,7 +2288,7 @@ function createDearrowController({
     };
 
     const applyToImg = (img, vid, branding) => {
-        if (!img || !branding || branding.thumbnailTime === null || branding.thumbnailTime === undefined) return;
+        if (!img || !branding || branding.keepOriginal === true) return;
         const targetUrl = buildDearrowThumbnailUrl(vid, branding.thumbnailTime);
         if (!targetUrl) return;
         if (img.dataset?.stDearrowFailed === '1' && img.dataset?.stDearrowVid === vid) return;
@@ -2289,7 +2298,15 @@ function createDearrowController({
         const host = img.parentElement;
         if (host && typeof doc?.createElement === 'function' && typeof host.appendChild === 'function') {
             injectDearrowStyles(doc);
-            try { host.classList?.add?.('supratube-dearrow-host'); } catch {}
+            let hostPos = '';
+            try {
+                if (typeof win?.getComputedStyle === 'function') {
+                    hostPos = String(win.getComputedStyle(host)?.position || '').toLowerCase();
+                }
+            } catch {}
+            if (!hostPos || hostPos === 'static') {
+                try { host.classList?.add?.('supratube-dearrow-host'); } catch {}
+            }
             const existingOverlay = host.querySelector?.('img.supratube-dearrow-overlay') || null;
             if (
                 existingOverlay &&
@@ -2323,6 +2340,11 @@ function createDearrowController({
                         delete img.dataset.stDearrowUrl;
                         img.dataset.stDearrowFailed = '1';
                     }
+                    setCacheEntry(vid, {
+                        title: branding.title ?? null,
+                        thumbnailTime: null,
+                        keepOriginal: true
+                    });
                 }, { passive: true });
             }
             overlay.src = targetUrl;
@@ -2380,7 +2402,7 @@ function createDearrowController({
             pending.delete(vid);
             return;
         }
-        let found = { title: null, thumbnailTime: null };
+        let found = { title: null, thumbnailTime: null, keepOriginal: false };
         let gotUseful = false;
         try {
             const url = `${CFG.dearrowBrandingApi}/${prefix}`;
@@ -2402,9 +2424,10 @@ function createDearrowController({
                 } else {
                     setCacheEntry(vid, found);
                 }
-                gotUseful = found.thumbnailTime !== null;
+                gotUseful = !found.keepOriginal;
             } else if (res?.status === 404) {
                 setCacheEntry(vid, found);
+                gotUseful = true;
             }
         } catch {
             // Keep YouTube thumbnail on transient network failure.

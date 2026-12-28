@@ -426,3 +426,148 @@ test('createDearrowController mounts instant overlay preserving original img and
     assert.equal(winListeners.size, 0);
     assert.equal(docListeners.size, 0);
 });
+
+test('buildDearrowThumbnailUrl supports automatic no-time endpoint and rejects invalid timestamps', () => {
+    const id = 'q6fgVVmdpgY';
+    assert.equal(
+        buildDearrowThumbnailUrl(id),
+        'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=q6fgVVmdpgY'
+    );
+    assert.equal(
+        buildDearrowThumbnailUrl(id, null),
+        'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=q6fgVVmdpgY'
+    );
+    assert.equal(buildDearrowThumbnailUrl(id, -1), '');
+    assert.equal(buildDearrowThumbnailUrl(id, NaN), '');
+    assert.equal(buildDearrowThumbnailUrl(''), '');
+});
+
+test('parseDearrowBranding sets keepOriginal when community voted original and keeps false for empty thumbnails', () => {
+    const id = 'abc123DEF45';
+    const rawOriginal = JSON.stringify({
+        [id]: {
+            thumbnails: [{ timestamp: null, votes: 3, locked: false, original: true }]
+        }
+    });
+    const parsedOrig = parseDearrowBranding(rawOriginal, id);
+    assert.equal(parsedOrig.thumbnailTime, null);
+    assert.equal(parsedOrig.keepOriginal, true);
+
+    const rawEmpty = JSON.stringify({
+        [id]: { thumbnails: [] }
+    });
+    const parsedEmpty = parseDearrowBranding(rawEmpty, id);
+    assert.equal(parsedEmpty.thumbnailTime, null);
+    assert.equal(parsedEmpty.keepOriginal, false);
+});
+
+test('extractVideoIdFromThumbnail ignores images inside avatar wrapper classes', () => {
+    const avatarInDiv = {
+        dataset: {},
+        src: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        getAttribute: k => (k === 'src' ? 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' : null),
+        closest: sel => (sel.includes('avatar') ? { className: 'ytSpecAvatarShapeAvatarSizeMed' } : null)
+    };
+    assert.equal(extractVideoIdFromThumbnail(avatarInDiv), '');
+});
+
+test('createDearrowController preserves absolute host position, falls back to no-time DeArrow thumbnail, and caches keepOriginal on error', async () => {
+    const styles = new Map();
+    const absHostClasses = new Set();
+    const staticHostClasses = new Set();
+    let absOverlay = null;
+    let staticOverlay = null;
+    const absListeners = new Map();
+
+    const makeHost = (clsSet, getOv, setOv) => ({
+        classList: { add: c => clsSet.add(c), remove: c => clsSet.delete(c) },
+        querySelector: sel => (sel === 'img.supratube-dearrow-overlay' ? getOv() : null),
+        appendChild: el => setOv(el)
+    });
+    const absHost = makeHost(absHostClasses, () => absOverlay, el => { absOverlay = el; });
+    const staticHost = makeHost(staticHostClasses, () => staticOverlay, el => { staticOverlay = el; });
+
+    const imgAbs = {
+        dataset: {},
+        parentElement: absHost,
+        src: 'https://i.ytimg.com/vi/hUYP14z7zOQ/hqdefault.jpg',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        closest: sel => (sel === 'a[href]' ? { getAttribute: () => '/watch?v=hUYP14z7zOQ' } : null)
+    };
+    const imgStatic = {
+        dataset: {},
+        parentElement: staticHost,
+        src: 'https://i.ytimg.com/vi/F9VBvD4c7S0/hqdefault.jpg',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        closest: sel => (sel === 'a[href]' ? { getAttribute: () => '/watch?v=F9VBvD4c7S0' } : null)
+    };
+
+    const doc = {
+        documentElement: { dataset: {} },
+        head: { appendChild: el => styles.set(el.id, el) },
+        getElementById: id => styles.get(id) || null,
+        createElement: tag => {
+            const el = {
+                tagName: String(tag).toUpperCase(),
+                className: '',
+                alt: '',
+                decoding: '',
+                src: '',
+                dataset: {},
+                setAttribute() {},
+                addEventListener(ev, fn) {
+                    if (el === absOverlay || !absOverlay) absListeners.set(ev, fn);
+                },
+                remove() {
+                    if (el === absOverlay) absOverlay = null;
+                    if (el === staticOverlay) staticOverlay = null;
+                }
+            };
+            return el;
+        },
+        querySelectorAll: sel => {
+            if (sel === 'img.supratube-dearrow-overlay') return [absOverlay, staticOverlay].filter(Boolean);
+            if (sel === '.supratube-dearrow-host') return staticHostClasses.has('supratube-dearrow-host') ? [staticHost] : [];
+            if (sel === 'img[data-st-dearrow-applied="1"]') return [imgAbs, imgStatic].filter(i => i.dataset.stDearrowApplied === '1');
+            return [imgAbs, imgStatic];
+        }
+    };
+    const win = {
+        setTimeout,
+        clearTimeout,
+        getComputedStyle: el => ({ position: el === absHost ? 'absolute' : 'static' })
+    };
+    const ctrl = createDearrowController({
+        doc,
+        win,
+        requestFn: async () => ({ status: 200, text: '{}' })
+    });
+
+    ctrl.tick({ enabled: true, shiftPeek: true });
+    await new Promise(r => setTimeout(r, 220));
+
+    // CSS must not use !important on position: relative
+    const css = styles.get('supratube-dearrow-css')?.textContent || '';
+    assert.doesNotMatch(css, /position:\s*relative\s*!important/);
+
+    // Absolute host must not receive supratube-dearrow-host; static host must receive it
+    assert.equal(absHostClasses.has('supratube-dearrow-host'), false);
+    assert.equal(staticHostClasses.has('supratube-dearrow-host'), true);
+
+    // Fallback no-time URLs mounted for both videos
+    assert.ok(absOverlay);
+    assert.equal(absOverlay.src, 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=hUYP14z7zOQ');
+    assert.ok(staticOverlay);
+    assert.equal(staticOverlay.src, 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=F9VBvD4c7S0');
+
+    // Error (e.g. HTTP 204) removes overlay and caches keepOriginal so next tick does not remount
+    absListeners.get('error')?.();
+    assert.equal(absOverlay, null);
+    assert.equal(imgAbs.dataset.stDearrowFailed, '1');
+    delete imgAbs.dataset.stDearrowFailed;
+    ctrl.tick({ enabled: true, shiftPeek: true });
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(absOverlay, null);
+
+    ctrl.destroy();
+});
