@@ -840,3 +840,71 @@ test('DeArrow black shield blocks unprocessed thumbnails, reveals only on keepOr
 
     ctrl.destroy();
 });
+
+test('createDearrowController prioritizes visible viewport cards FIFO, skips hidden/far-offscreen cards, and rescans on scroll', async () => {
+    const winListeners = new Map();
+    const fetchedPrefixes = [];
+    const makeCardImg = (vid, top, bottom, { hidden = false, width = 320, height = 180 } = {}) => ({
+        dataset: {},
+        src: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        getBoundingClientRect: () => ({ top, bottom, width, height }),
+        closest: sel => {
+            if (sel.includes('ytd-browse[hidden]')) return hidden ? {} : null;
+            if (sel === 'a[href]') return { getAttribute: () => `/watch?v=${vid}` };
+            return null;
+        }
+    });
+
+    const hiddenImg = makeCardImg('hidCard0001', 100, 280, { hidden: true });
+    const nearImg = makeCardImg('nearCard001', 1100, 1280);
+    const visImg1 = makeCardImg('visCard0001', 100, 280);
+    const visImg2 = makeCardImg('visCard0002', 320, 500);
+    const farImg = makeCardImg('farCard0001', 2600, 2780);
+    const imgs = [hiddenImg, nearImg, visImg1, visImg2, farImg];
+
+    const doc = {
+        documentElement: { dataset: {} },
+        querySelectorAll: () => imgs
+    };
+    const win = {
+        innerHeight: 900,
+        setTimeout,
+        clearTimeout,
+        addEventListener(ev, fn) { winListeners.set(ev, fn); },
+        removeEventListener(ev) { winListeners.delete(ev); }
+    };
+
+    const ctrl = createDearrowController({
+        doc,
+        win,
+        requestFn: async url => {
+            fetchedPrefixes.push(url.split('/').pop());
+            return { status: 200, text: '{}' };
+        }
+    });
+
+    const { sha256Prefix } = await import('../modules/sponsorblock.js');
+    const pHidden = await sha256Prefix('hidCard0001');
+    const pNear = await sha256Prefix('nearCard001');
+    const pVis1 = await sha256Prefix('visCard0001');
+    const pVis2 = await sha256Prefix('visCard0002');
+    const pFar = await sha256Prefix('farCard0001');
+
+    ctrl.tick({ enabled: true });
+    await new Promise(r => setTimeout(r, 120));
+
+    // Visible cards must run FIFO BEFORE near off-screen card; hidden and far cards must be skipped
+    assert.deepEqual(fetchedPrefixes.slice(0, 3), [pVis1, pVis2, pNear]);
+    assert.equal(fetchedPrefixes.includes(pHidden), false);
+    assert.equal(fetchedPrefixes.includes(pFar), false);
+
+    // Scroll far card into viewport -> scroll listener triggers rescan and fetches it
+    farImg.getBoundingClientRect = () => ({ top: 200, bottom: 380, width: 320, height: 180 });
+    winListeners.get('scroll')?.();
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(fetchedPrefixes.includes(pFar), true);
+
+    ctrl.destroy();
+    assert.equal(winListeners.has('scroll'), false);
+});

@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.76',
+    version: '1.0.77',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -53,8 +53,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Rediseña el switch principal con estilo interruptor basculante realista',
-    'Agrega indicador LED suave y textura táctil en tema oscuro y día'
+    'Prioriza miniaturas visibles al bajar en YouTube con DeArrow',
+    'Agrega detección al hacer scroll y acelera la carga en paralelo'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

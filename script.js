@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.76',
+    version: '1.0.77',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -63,8 +63,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Rediseña el switch principal con estilo interruptor basculante realista',
-    'Agrega indicador LED suave y textura táctil en tema oscuro y día'
+    'Prioriza miniaturas visibles al bajar en YouTube con DeArrow',
+    'Agrega detección al hacer scroll y acelera la carga en paralelo'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -1717,9 +1717,9 @@ function trySkipAd({ enabled, player, video, state, doc, win }) {
 // --- sponsorblock.js ---
 const SPONSOR_CATEGORY_SET = new Set(SPONSOR_CATEGORIES);
 const DEARROWS_MAX_CACHE = 2000;
-const DEARROWS_MAX_CONCURRENT = 4;
+const DEARROWS_MAX_CONCURRENT = 8;
 const DEARROW_THUMB_IMG_SELECTOR = 'ytd-thumbnail img, yt-thumbnail-view-model img, yt-lockup-view-model img, ytd-playlist-thumbnail img, yt-collection-thumbnail-view-model img, a#thumbnail img, a.yt-lockup-view-model__content-image img';
-const DEARROW_CARD_SELECTOR = 'yt-lockup-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer';
+const DEARROW_CARD_SELECTOR = 'yt-lockup-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-item-renderer, ytd-playlist-renderer, ytd-radio-renderer';
 const DEARROW_THUMB_WRAPPER_SELECTOR = 'ytd-thumbnail, yt-thumbnail-view-model, ytd-playlist-thumbnail, yt-collection-thumbnail-view-model, a#thumbnail, a.yt-lockup-view-model__content-image';
 const DEARROW_CSS_ID = 'supratube-dearrow-css';
 let _dearrowCssInjected = false;
@@ -1840,7 +1840,7 @@ function extractVideoTitleFromThumbnail(img, branding) {
     if (brandTitle) return brandTitle;
     try {
         const card = img?.closest?.(DEARROW_CARD_SELECTOR);
-        const titleEl = card?.querySelector?.('#video-title, h3, .yt-lockup-metadata-view-model__title, a.yt-lockup-metadata-view-model__title, yt-formatted-string#video-title, [title]');
+        const titleEl = card?.querySelector?.('#video-title, h3, .yt-lockup-metadata-view-model__title, a.yt-lockup-metadata-view-model__title, .shortsLockupViewModelHostMetadataTitle, span.yt-core-attributed-string[role="text"], yt-formatted-string#video-title, [title]');
         const cardText = String(titleEl?.getAttribute?.('title') || titleEl?.textContent || '').trim();
         if (cardText) return cardText;
     } catch {}
@@ -2330,7 +2330,11 @@ function createDearrowController({
 } = {}) {
     const cache = new Map();
     const pending = new Set();
-    const queue = [];
+    const visibleQueue = [];
+    const nearQueue = [];
+    const queuedVisible = new Set();
+    const queuedNear = new Set();
+    const prefixInFlight = new Map();
     const boundErrorEls = typeof WeakSet === 'function' ? new WeakSet() : null;
     let running = 0;
     let activeEnabled = false;
@@ -2396,10 +2400,15 @@ function createDearrowController({
         setPeekMode(!peeking);
     };
 
+    const onScroll = () => {
+        if (!destroyed && activeEnabled) scheduleRescan(80);
+    };
+
     const bindListeners = () => {
         if (listenersBound) return;
         listenersBound = true;
         try { win?.addEventListener?.('keydown', onKeyDown, true); } catch {}
+        try { win?.addEventListener?.('scroll', onScroll, { passive: true }); } catch {}
         if (doc && doc !== win) {
             try { doc.addEventListener?.('keydown', onKeyDown, true); } catch {}
         }
@@ -2409,6 +2418,7 @@ function createDearrowController({
         if (!listenersBound) return;
         listenersBound = false;
         try { win?.removeEventListener?.('keydown', onKeyDown, true); } catch {}
+        try { win?.removeEventListener?.('scroll', onScroll); } catch {}
         if (doc && doc !== win) {
             try { doc.removeEventListener?.('keydown', onKeyDown, true); } catch {}
         }
@@ -2685,38 +2695,79 @@ function createDearrowController({
         img.src = targetUrl;
     };
 
+    const clearQueues = () => {
+        visibleQueue.length = 0;
+        nearQueue.length = 0;
+        queuedVisible.clear();
+        queuedNear.clear();
+    };
+
+    const enqueueVideo = (vid, highPriority) => {
+        if (!vid || pending.has(vid)) return;
+        if (highPriority) {
+            if (queuedVisible.has(vid)) return;
+            if (queuedNear.has(vid)) {
+                queuedNear.delete(vid);
+                const idx = nearQueue.indexOf(vid);
+                if (idx >= 0) nearQueue.splice(idx, 1);
+            }
+            queuedVisible.add(vid);
+            visibleQueue.push(vid);
+            return;
+        }
+        if (queuedVisible.has(vid) || queuedNear.has(vid)) return;
+        queuedNear.add(vid);
+        nearQueue.push(vid);
+    };
+
+    const requestBrandingByPrefix = prefix => {
+        if (prefixInFlight.has(prefix)) return prefixInFlight.get(prefix);
+        const p = Promise.resolve(requestFn(`${CFG.dearrowBrandingApi}/${prefix}`, { anonymous: true, timeout: 8000 }))
+            .then(res => {
+                if (res?.status === 200 && res.text) {
+                    let parsed = null;
+                    try { parsed = JSON.parse(res.text); } catch {}
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        const keys = Object.keys(parsed);
+                        for (let i = 0; i < keys.length; i++) {
+                            const k = keys[i];
+                            setCacheEntry(k, parseDearrowEntry(parsed[k]));
+                        }
+                    }
+                    return 'ok';
+                }
+                if (res?.status === 404) return 'not_found';
+                return 'retry';
+            })
+            .catch(() => 'fallback')
+            .finally(() => {
+                prefixInFlight.delete(prefix);
+            });
+        prefixInFlight.set(prefix, p);
+        return p;
+    };
+
     const fetchBranding = async vid => {
         const prefix = await sha256Prefix(vid);
         if (!prefix || destroyed) {
             pending.delete(vid);
             return;
         }
-        let found = { title: null, thumbnailTime: null, keepOriginal: false };
+        let found = getCacheEntry(vid) || { title: null, thumbnailTime: null, keepOriginal: false };
         let gotUseful = false;
         try {
-            const url = `${CFG.dearrowBrandingApi}/${prefix}`;
-            const res = await requestFn(url, { anonymous: true, timeout: 8000 });
-            if (res?.status === 200 && res.text) {
-                let parsed = null;
-                try { parsed = JSON.parse(res.text); } catch {}
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                    const keys = Object.keys(parsed);
-                    for (let i = 0; i < keys.length; i++) {
-                        const k = keys[i];
-                        const entryBranding = parseDearrowEntry(parsed[k]);
-                        setCacheEntry(k, entryBranding);
-                        if (k === vid) found = entryBranding;
-                    }
-                    if (!cache.has(vid)) {
-                        setCacheEntry(vid, found);
-                    }
-                } else {
-                    setCacheEntry(vid, found);
-                }
+            if (getCacheEntry(vid)) {
                 gotUseful = !found.keepOriginal;
-            } else if (res?.status === 404) {
-                setCacheEntry(vid, found);
-                gotUseful = true;
+            } else {
+                const outcome = await requestBrandingByPrefix(prefix);
+                const cachedNow = getCacheEntry(vid);
+                if (cachedNow) {
+                    found = cachedNow;
+                    gotUseful = !found.keepOriginal;
+                } else if (outcome === 'ok' || outcome === 'not_found' || outcome === 'fallback') {
+                    setCacheEntry(vid, found);
+                    gotUseful = true;
+                }
             }
         } catch {
             // Try DeArrow no-time thumbnail or simple fallback instead of leaving card black forever.
@@ -2724,13 +2775,18 @@ function createDearrowController({
             gotUseful = true;
         } finally {
             pending.delete(vid);
-            if (gotUseful) scheduleRescan();
+            if (gotUseful) scheduleRescan(40);
         }
     };
 
     const pump = () => {
-        while (!destroyed && activeEnabled && running < DEARROWS_MAX_CONCURRENT && queue.length > 0) {
-            const vid = queue.pop();
+        while (!destroyed && activeEnabled && running < DEARROWS_MAX_CONCURRENT && (visibleQueue.length > 0 || nearQueue.length > 0)) {
+            const fromVis = visibleQueue.length > 0;
+            const vid = fromVis ? visibleQueue.shift() : nearQueue.shift();
+            if (fromVis) queuedVisible.delete(vid);
+            else queuedNear.delete(vid);
+            if (pending.has(vid) || getCacheEntry(vid)) continue;
+            pending.add(vid);
             running++;
             Promise.resolve(fetchBranding(vid)).finally(() => {
                 running--;
@@ -2785,9 +2841,18 @@ function createDearrowController({
     const scan = () => {
         if (destroyed || !activeEnabled || !doc?.querySelectorAll) return;
         const imgs = doc.querySelectorAll(DEARROW_THUMB_IMG_SELECTOR) || [];
+        const vh = typeof win?.innerHeight === 'number' && win.innerHeight > 0 ? win.innerHeight : 0;
         for (let i = 0; i < imgs.length; i++) {
             const img = imgs[i];
             if (!img) continue;
+            if (img.closest?.('[hidden], ytd-browse[hidden], ytd-search[hidden], ytd-watch-flexy[hidden]')) continue;
+            let highPriority = true;
+            if (vh > 0 && typeof img.getBoundingClientRect === 'function') {
+                const rect = img.getBoundingClientRect();
+                if (rect.width === 0 && rect.height === 0) continue;
+                if (rect.bottom < -600 || rect.top > vh + 1200) continue;
+                highPriority = rect.bottom >= 0 && rect.top <= vh;
+            }
             const vid = extractVideoIdFromThumbnail(img);
             if (!vid) continue;
             const prevVid = img.dataset?.stDearrowVid || '';
@@ -2814,10 +2879,7 @@ function createDearrowController({
                 applyToImg(img, vid, cached);
                 continue;
             }
-            if (!pending.has(vid)) {
-                pending.add(vid);
-                queue.push(vid);
-            }
+            enqueueVideo(vid, highPriority);
         }
         pump();
     };
@@ -2833,7 +2895,7 @@ function createDearrowController({
                 setPeekMode(false);
                 syncDearrowShieldState(doc, false);
                 stopObserver();
-                queue.length = 0;
+                clearQueues();
                 clearRescanTimer();
                 restoreAll();
                 return false;
@@ -2861,7 +2923,7 @@ function createDearrowController({
             syncDearrowShieldState(doc, false);
             stopObserver();
             unbindListeners();
-            queue.length = 0;
+            clearQueues();
             pending.clear();
             clearRescanTimer();
             restoreAll();
