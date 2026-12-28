@@ -661,6 +661,107 @@
         } catch {}
     }
 
+    if (!window.__supratubeDearrowEarlyShield) {
+        window.__supratubeDearrowEarlyShield = true;
+        try {
+            let dearrowOn = true;
+            const raw = document?.documentElement?.dataset?.supratubeSettings;
+            if (raw && safeJsonParse) {
+                const parsed = safeJsonParse(raw);
+                if (parsed && typeof parsed === 'object') {
+                    if (parsed.enabled === false || parsed.dearrowThumbnails === false) {
+                        dearrowOn = false;
+                    }
+                }
+            } else if (
+                localStorage.getItem('supratube_enabled') === '0' ||
+                localStorage.getItem('supratube_dearrow_enabled') === '0'
+            ) {
+                dearrowOn = false;
+            }
+            if (dearrowOn && document?.documentElement) {
+                if (document.documentElement.dataset) {
+                    document.documentElement.dataset.supratubeDearrow = '1';
+                }
+                if (typeof document.getElementById === 'function' && !document.getElementById('supratube-dearrow-css') && typeof document.createElement === 'function') {
+                    const target = document.head || document.documentElement;
+                    if (target && typeof target.appendChild === 'function') {
+                        const style = document.createElement('style');
+                        style.id = 'supratube-dearrow-css';
+                        style.textContent = `
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) ytd-thumbnail,
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) yt-thumbnail-view-model,
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) ytd-playlist-thumbnail,
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) yt-collection-thumbnail-view-model {
+            background-color: #000000 !important;
+        }
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) ytd-thumbnail img:not(.supratube-dearrow-overlay):not([data-st-dearrow-reveal="1"]),
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) yt-thumbnail-view-model img:not(.supratube-dearrow-overlay):not([data-st-dearrow-reveal="1"]),
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) ytd-playlist-thumbnail img:not(.supratube-dearrow-overlay):not([data-st-dearrow-reveal="1"]),
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) yt-collection-thumbnail-view-model img:not(.supratube-dearrow-overlay):not([data-st-dearrow-reveal="1"]),
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) a#thumbnail img:not(.supratube-dearrow-overlay):not([data-st-dearrow-reveal="1"]),
+        html[data-supratube-dearrow="1"]:not([data-supratube-dearrow-peek="1"]) a.yt-lockup-view-model__content-image img:not(.supratube-dearrow-overlay):not([data-st-dearrow-reveal="1"]) {
+            opacity: 0 !important;
+            visibility: hidden !important;
+        }
+        .supratube-dearrow-host {
+            position: relative;
+        }
+        img.supratube-dearrow-overlay {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            object-fit: cover !important;
+            pointer-events: none !important;
+            z-index: 2 !important;
+            border-radius: inherit !important;
+            opacity: 0;
+            visibility: visible;
+        }
+        img.supratube-dearrow-overlay[data-st-dearrow-ready="1"] {
+            opacity: 1;
+        }
+        .supratube-dearrow-simple {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            padding: 8% !important;
+            box-sizing: border-box !important;
+            pointer-events: none !important;
+            z-index: 2 !important;
+            border-radius: inherit !important;
+            overflow: hidden !important;
+            container-type: size;
+            opacity: 1;
+            visibility: visible;
+        }
+        .supratube-dearrow-simple-word {
+            font-family: "YouTube Sans", "Roboto", "Segoe UI", system-ui, sans-serif !important;
+            font-weight: 900 !important;
+            line-height: 1 !important;
+            letter-spacing: -0.02em !important;
+            white-space: nowrap !important;
+            text-align: center !important;
+            user-select: none !important;
+        }
+        html[data-supratube-dearrow-peek="1"] img.supratube-dearrow-overlay,
+        html[data-supratube-dearrow-peek="1"] .supratube-dearrow-simple {
+            opacity: 0 !important;
+            visibility: hidden !important;
+        }
+    `;
+                        target.appendChild(style);
+                    }
+                }
+            }
+        } catch {}
+    }
+
     if (window.__supratubeGmPolyfillReady) {
         return;
     }

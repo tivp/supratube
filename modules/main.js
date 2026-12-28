@@ -1005,6 +1005,7 @@ function boot() {
             localStorage.setItem('supratube_enabled', nextEnabled ? '1' : '0');
             localStorage.setItem('supratube_ad_skip_enabled', isAdBlockOn(nextSettings) ? '1' : '0');
             localStorage.setItem('supratube_yt_optimizer_enabled', isYtOptEnabled(nextSettings) ? '1' : '0');
+            localStorage.setItem('supratube_dearrow_enabled', nextSettings.dearrowThumbnails !== false ? '1' : '0');
         } catch {}
         if (!nextEnabled) {
             suspendRuntime();

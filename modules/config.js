@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.73',
+    version: '1.0.74',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -53,8 +53,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Mejora el switch principal con relieve, brillo y sombra realista',
-    'Mantiene el color rojo rubí saturado en tema oscuro y día'
+    'Cubre en negro las miniaturas hasta que cargue DeArrow',
+    'Evita destellos de miniaturas sin procesar al abrir o navegar'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

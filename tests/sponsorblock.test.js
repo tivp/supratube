@@ -10,6 +10,8 @@ import {
     extractVideoIdFromThumbnail,
     pickContrastingTextColor,
     extractDescriptiveWord,
+    syncDearrowShieldState,
+    injectDearrowStyles,
     createDearrowController
 } from '../modules/sponsorblock.js';
 
@@ -714,6 +716,127 @@ test('createDearrowController mounts simple word overlay on DeArrow error, toggl
     ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: false });
     assert.equal(mountedEl, null);
     assert.equal(img.dataset.stDearrowApplied, undefined);
+
+    ctrl.destroy();
+});
+
+test('DeArrow black shield blocks unprocessed thumbnails, reveals only on keepOriginal or disabled simpleFallback, and clears on recycle/disable', async () => {
+    const styles = new Map();
+    let mountedEl = null;
+    let photoListeners = new Map();
+    let currentHref = '/watch?v=vidFirst001';
+
+    const makeEl = tag => {
+        const el = {
+            tagName: String(tag).toUpperCase(),
+            className: '',
+            alt: '',
+            decoding: '',
+            src: '',
+            textContent: '',
+            style: {},
+            dataset: {},
+            children: [],
+            setAttribute() {},
+            appendChild(child) { el.children.push(child); },
+            addEventListener(ev, fn) {
+                if (el.tagName === 'IMG') photoListeners.set(ev, fn);
+            },
+            remove() {
+                if (mountedEl === el) mountedEl = null;
+            }
+        };
+        return el;
+    };
+
+    const host = {
+        classList: { add() {}, remove() {} },
+        querySelector: sel => {
+            if (!mountedEl) return null;
+            if (sel === 'img.supratube-dearrow-overlay') return mountedEl.tagName === 'IMG' ? mountedEl : null;
+            if (sel === '.supratube-dearrow-simple') return mountedEl.className.includes('supratube-dearrow-simple') ? mountedEl : null;
+            if (sel === '.supratube-dearrow-overlay') return mountedEl.className.includes('supratube-dearrow-overlay') ? mountedEl : null;
+            return null;
+        },
+        appendChild(el) { mountedEl = el; }
+    };
+    const img = {
+        dataset: {},
+        parentElement: host,
+        src: '',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        closest: sel => {
+            if (sel === 'a[href]') return { getAttribute: () => currentHref };
+            if (sel.includes('yt-thumbnail-view-model')) return {};
+            return null;
+        }
+    };
+    const doc = {
+        documentElement: { dataset: {} },
+        head: { appendChild: el => styles.set(el.id, el) },
+        getElementById: id => styles.get(id) || null,
+        createElement: makeEl,
+        addEventListener() {},
+        removeEventListener() {},
+        querySelectorAll: sel => {
+            if (sel === '.supratube-dearrow-simple') return mountedEl && mountedEl.className.includes('supratube-dearrow-simple') ? [mountedEl] : [];
+            if (sel === '.supratube-dearrow-overlay') return mountedEl && mountedEl.className.includes('supratube-dearrow-overlay') ? [mountedEl] : [];
+            if (sel === '.supratube-dearrow-host') return [];
+            if (sel === 'img[data-st-dearrow-applied="1"]') return img.dataset.stDearrowApplied === '1' ? [img] : [];
+            if (sel === 'img[data-st-dearrow-reveal="1"]') return img.dataset.stDearrowReveal === '1' ? [img] : [];
+            return [img];
+        }
+    };
+    const win = {
+        setTimeout,
+        clearTimeout,
+        getComputedStyle: () => ({ position: 'absolute' })
+    };
+
+    // Pure shield helper and CSS rules
+    syncDearrowShieldState(doc, true);
+    assert.equal(doc.documentElement.dataset.supratubeDearrow, '1');
+    injectDearrowStyles(doc);
+    const css = styles.get('supratube-dearrow-css')?.textContent || '';
+    assert.match(css, /background-color:\s*#000000\s*!important/);
+    assert.match(css, /html\[data-supratube-dearrow="1"\]:not\(\[data-supratube-dearrow-peek="1"\]\) ytd-thumbnail img:not\(\.supratube-dearrow-overlay\):not\(\[data-st-dearrow-reveal="1"\]\)/);
+    assert.match(css, /opacity:\s*0\s*!important;\s*visibility:\s*hidden\s*!important;/);
+
+    const ctrl = createDearrowController({
+        doc,
+        win,
+        requestFn: async url => {
+            if (url.endsWith('/' + '0000')) return { status: 200, text: '{}' };
+            return { status: 200, text: '{}' };
+        }
+    });
+
+    // Starts fetching overlay even when raw img src is still empty, keeping shield ON and no reveal
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: true });
+    await new Promise(r => setTimeout(r, 220));
+    assert.equal(doc.documentElement.dataset.supratubeDearrow, '1');
+    assert.equal(img.dataset.stDearrowReveal, undefined);
+    assert.equal(mountedEl.tagName, 'IMG');
+
+    // Error with simpleFallback:true mounts simple card and NEVER reveals raw clickbait img
+    photoListeners.get('error')?.();
+    assert.equal(mountedEl.tagName, 'DIV');
+    assert.equal(img.dataset.stDearrowReveal, undefined);
+
+    // Turning simpleFallback off reveals original cleanly so card does not stay permanently black
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: false });
+    assert.equal(mountedEl, null);
+    assert.equal(img.dataset.stDearrowReveal, '1');
+
+    // Recycling SPA card to a new video clears stDearrowReveal immediately back to black
+    currentHref = '/watch?v=vidNext0002';
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: false });
+    assert.equal(img.dataset.stDearrowReveal, undefined);
+
+    // Disabling DeArrow removes shield dataset and clears reveal flag
+    ctrl.tick({ enabled: false, shiftPeek: true, simpleFallback: false });
+    assert.equal(doc.documentElement.dataset.supratubeDearrow, undefined);
+    assert.equal(img.dataset.stDearrowReveal, undefined);
 
     ctrl.destroy();
 });

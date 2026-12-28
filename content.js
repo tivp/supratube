@@ -72,12 +72,18 @@
             document.documentElement.dataset.supratubeBridge = '1';
             document.documentElement.dataset.supratubeWhisperBridge = '1';
             document.documentElement.dataset.supratubeSettings = JSON.stringify(merged);
+            if (masterEnabled && merged.dearrowThumbnails) {
+                document.documentElement.dataset.supratubeDearrow = '1';
+            } else {
+                delete document.documentElement.dataset.supratubeDearrow;
+            }
         }
         try {
             localStorage.setItem('supratube_enabled', masterEnabled ? '1' : '0');
             localStorage.setItem('supratube_ad_skip_enabled', adBlockEnabled ? '1' : '0');
             localStorage.removeItem('supratube_anti_adblock_enabled');
             localStorage.setItem('supratube_yt_optimizer_enabled', ytOptEnabled ? '1' : '0');
+            localStorage.setItem('supratube_dearrow_enabled', merged.dearrowThumbnails ? '1' : '0');
             localStorage.removeItem('supratube_shorts_boost_enabled');
             localStorage.removeItem('supratube_watch_boost_enabled');
             localStorage.removeItem('supratube_platform_lite_enabled');
