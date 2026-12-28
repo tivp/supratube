@@ -8,6 +8,8 @@ import {
     parseDearrowBranding,
     buildDearrowThumbnailUrl,
     extractVideoIdFromThumbnail,
+    pickContrastingTextColor,
+    extractDescriptiveWord,
     createDearrowController
 } from '../modules/sponsorblock.js';
 
@@ -400,7 +402,7 @@ test('createDearrowController mounts instant overlay preserving original img and
         })
     });
 
-    ctrl.tick({ enabled: true, shiftPeek: true });
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: false });
     await new Promise(r => setTimeout(r, 220));
     assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
     assert.ok(mountedOverlay);
@@ -560,7 +562,7 @@ test('createDearrowController preserves absolute host position, falls back to no
         requestFn: async () => ({ status: 200, text: '{}' })
     });
 
-    ctrl.tick({ enabled: true, shiftPeek: true });
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: false });
     await new Promise(r => setTimeout(r, 220));
 
     // CSS must not use !important on position: relative
@@ -577,14 +579,141 @@ test('createDearrowController preserves absolute host position, falls back to no
     assert.ok(staticOverlay);
     assert.equal(staticOverlay.src, 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=F9VBvD4c7S0');
 
-    // Error (e.g. HTTP 204) removes overlay and caches keepOriginal so next tick does not remount
+    // Error (e.g. HTTP 204) removes overlay and caches noDearrowThumb so next tick does not remount when simpleFallback=false
     absListeners.get('error')?.();
     assert.equal(absOverlay, null);
     assert.equal(imgAbs.dataset.stDearrowFailed, '1');
     delete imgAbs.dataset.stDearrowFailed;
-    ctrl.tick({ enabled: true, shiftPeek: true });
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: false });
     await new Promise(r => setTimeout(r, 50));
     assert.equal(absOverlay, null);
+
+    ctrl.destroy();
+});
+
+test('pickContrastingTextColor returns white on dark shades and black on light shades', () => {
+    assert.equal(pickContrastingTextColor('#14532d'), '#ffffff');
+    assert.equal(pickContrastingTextColor('#065f46'), '#ffffff');
+    assert.equal(pickContrastingTextColor('#1e3a8a'), '#ffffff');
+    assert.equal(pickContrastingTextColor('#86efac'), '#111111');
+    assert.equal(pickContrastingTextColor('#bef264'), '#111111');
+    assert.equal(pickContrastingTextColor('#fde047'), '#111111');
+});
+
+test('extractDescriptiveWord returns a single bold uppercase word without stopwords or brackets', () => {
+    assert.equal(extractDescriptiveWord('Cómo reparar una bicicleta en 5 minutos [HD]'), 'REPARAR');
+    assert.equal(extractDescriptiveWord('Digimon World OST - File City Night 1 Hour Perfect Loop'), 'DIGIMON');
+    assert.equal(extractDescriptiveWord('Probando comida callejera en Japón'), 'COMIDA');
+    assert.equal(extractDescriptiveWord(''), 'VIDEO');
+});
+
+test('createDearrowController mounts simple word overlay on DeArrow error, toggles with Ctrl + Q, and removes only simple overlays when disabled', async () => {
+    const winListeners = new Map();
+    const styles = new Map();
+    let mountedEl = null;
+    let photoListeners = new Map();
+
+    const makeEl = tag => {
+        const el = {
+            tagName: String(tag).toUpperCase(),
+            className: '',
+            alt: '',
+            decoding: '',
+            src: '',
+            textContent: '',
+            style: {},
+            dataset: {},
+            children: [],
+            setAttribute() {},
+            appendChild(child) { el.children.push(child); },
+            addEventListener(ev, fn) {
+                if (el.tagName === 'IMG') photoListeners.set(ev, fn);
+            },
+            remove() {
+                if (mountedEl === el) mountedEl = null;
+            }
+        };
+        return el;
+    };
+
+    const host = {
+        classList: { add() {}, remove() {} },
+        querySelector: sel => {
+            if (!mountedEl) return null;
+            if (sel === 'img.supratube-dearrow-overlay') return mountedEl.tagName === 'IMG' ? mountedEl : null;
+            if (sel === '.supratube-dearrow-simple') return mountedEl.className.includes('supratube-dearrow-simple') ? mountedEl : null;
+            if (sel === '.supratube-dearrow-overlay') return mountedEl.className.includes('supratube-dearrow-overlay') ? mountedEl : null;
+            return null;
+        },
+        appendChild(el) { mountedEl = el; }
+    };
+    const card = {
+        querySelector: sel => (sel.includes('video-title') ? { textContent: 'Probando comida callejera en Japón [4K]', getAttribute: () => null } : null)
+    };
+    const img = {
+        dataset: {},
+        parentElement: host,
+        src: 'https://i.ytimg.com/vi/rBq7RKbJVQA/hqdefault.jpg',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        closest: sel => {
+            if (sel === 'a[href]') return { getAttribute: () => '/watch?v=rBq7RKbJVQA' };
+            if (sel.includes('yt-lockup-view-model')) return card;
+            return null;
+        }
+    };
+    const doc = {
+        documentElement: { dataset: {} },
+        head: { appendChild: el => styles.set(el.id, el) },
+        getElementById: id => styles.get(id) || null,
+        createElement: makeEl,
+        addEventListener() {},
+        removeEventListener() {},
+        querySelectorAll: sel => {
+            if (sel === '.supratube-dearrow-simple') return mountedEl && mountedEl.className.includes('supratube-dearrow-simple') ? [mountedEl] : [];
+            if (sel === '.supratube-dearrow-overlay') return mountedEl && mountedEl.className.includes('supratube-dearrow-overlay') ? [mountedEl] : [];
+            if (sel === '.supratube-dearrow-host') return [];
+            if (sel === 'img[data-st-dearrow-applied="1"]') return img.dataset.stDearrowApplied === '1' ? [img] : [];
+            return [img];
+        }
+    };
+    const win = {
+        setTimeout,
+        clearTimeout,
+        getComputedStyle: () => ({ position: 'absolute' }),
+        addEventListener(ev, fn) { winListeners.set(ev, fn); },
+        removeEventListener(ev) { winListeners.delete(ev); }
+    };
+
+    const ctrl = createDearrowController({
+        doc,
+        win,
+        requestFn: async () => ({ status: 200, text: '{}' })
+    });
+
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: true });
+    await new Promise(r => setTimeout(r, 220));
+    assert.equal(mountedEl.tagName, 'IMG');
+
+    // Simulate HTTP 204 / failed DeArrow image load -> mounts simple colored word card
+    photoListeners.get('error')?.();
+    assert.ok(mountedEl);
+    assert.equal(mountedEl.tagName, 'DIV');
+    assert.match(mountedEl.className, /supratube-dearrow-simple/);
+    assert.equal(mountedEl.dataset.stDearrowWord, 'COMIDA');
+    assert.equal(mountedEl.children[0]?.textContent, 'COMIDA');
+    assert.equal(mountedEl.style.color, pickContrastingTextColor(mountedEl.style.backgroundColor));
+    assert.equal(img.dataset.stDearrowMode, 'simple');
+
+    // Ctrl + Q hides simple overlay via shared peek dataset
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, repeat: false, target: { tagName: 'BODY' }, preventDefault() {} });
+    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, '1');
+    const css = styles.get('supratube-dearrow-css')?.textContent || '';
+    assert.match(css, /html\[data-supratube-dearrow-peek="1"\] \.supratube-dearrow-simple/);
+
+    // Turning simpleFallback off removes simple overlay immediately
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: false });
+    assert.equal(mountedEl, null);
+    assert.equal(img.dataset.stDearrowApplied, undefined);
 
     ctrl.destroy();
 });

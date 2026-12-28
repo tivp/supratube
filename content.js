@@ -28,6 +28,7 @@
         sponsorBlock: true,
         dearrowThumbnails: true,
         dearrowShiftPeek: true,
+        dearrowSimpleFallback: true,
         greenBar: true,
         auto1080p: true,
         autoSubtitles: true,
@@ -63,6 +64,9 @@
             : true;
         merged.dearrowShiftPeek = raw && typeof raw === 'object' && 'dearrowShiftPeek' in raw
             ? raw.dearrowShiftPeek !== false
+            : true;
+        merged.dearrowSimpleFallback = raw && typeof raw === 'object' && 'dearrowSimpleFallback' in raw
+            ? raw.dearrowSimpleFallback !== false
             : true;
         if (document.documentElement) {
             document.documentElement.dataset.supratubeBridge = '1';

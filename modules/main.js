@@ -715,7 +715,8 @@ function onNavigate() {
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
         S._dearrowCtrl.tick({
             enabled: S.settings.dearrowThumbnails !== false,
-            shiftPeek: S.settings.dearrowShiftPeek !== false
+            shiftPeek: S.settings.dearrowShiftPeek !== false,
+            simpleFallback: S.settings.dearrowSimpleFallback !== false
         });
         if (!onShorts && isAdBlockOn()) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
@@ -844,7 +845,8 @@ function boot() {
             if (runSlowTick) {
                 S._dearrowCtrl.tick({
                     enabled: S.settings.dearrowThumbnails !== false,
-                    shiftPeek: S.settings.dearrowShiftPeek !== false
+                    shiftPeek: S.settings.dearrowShiftPeek !== false,
+                    simpleFallback: S.settings.dearrowSimpleFallback !== false
                 });
             }
             if (runSlowTick && isAdBlockOn()) {
@@ -951,7 +953,7 @@ function boot() {
         try { getAntiAdblockRotator(window).disable?.(); } catch {}
         syncAdStylesState(document, false);
         S._optCtrl.tick({ enabled: false });
-        S._dearrowCtrl.tick({ enabled: false, shiftPeek: false });
+        S._dearrowCtrl.tick({ enabled: false, shiftPeek: false, simpleFallback: false });
         S._settled.stop();
         S._recovery.reset();
         S._longPause.reset();
@@ -981,7 +983,8 @@ function boot() {
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
         S._dearrowCtrl.tick({
             enabled: S.settings.dearrowThumbnails !== false,
-            shiftPeek: S.settings.dearrowShiftPeek !== false
+            shiftPeek: S.settings.dearrowShiftPeek !== false,
+            simpleFallback: S.settings.dearrowSimpleFallback !== false
         });
         syncThreeDotsMenu();
         startRuntimeLoops();
@@ -1014,7 +1017,8 @@ function boot() {
         S._optCtrl.tick({ enabled: isYtOptEnabled(nextSettings), pathname: location.pathname, force: true });
         S._dearrowCtrl.tick({
             enabled: nextSettings.dearrowThumbnails !== false,
-            shiftPeek: nextSettings.dearrowShiftPeek !== false
+            shiftPeek: nextSettings.dearrowShiftPeek !== false,
+            simpleFallback: nextSettings.dearrowSimpleFallback !== false
         });
         syncThreeDotsMenu();
         const activeVid = getVideoId() || S.videoId;

@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.70-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.71-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -22,7 +22,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para ver Yo
 | 1 | Sin anuncios | Bloquea anuncios, los salta rápido y quita el aviso anti-adblock en reproductor y ventanas. |
 | 2 | YouTube más ligero | Optimiza la carga, los videos y el scroll de Shorts reduciendo trabajo innecesario. |
 | 3 | Patrocinios | Salta menciones pagadas con SponsorBlock y marca esos tramos en verde sobre la barra. |
-| 4 | Miniaturas DeArrow | Cambia miniaturas clickbait con DeArrow y permite alternar a originales con Ctrl + Q. |
+| 4 | Miniaturas DeArrow | Cambia miniaturas clickbait con DeArrow, permite miniatura simple y alterna con Ctrl + Q. |
 | 5 | Calidad en 1080p | Fija la imagen en 1080p (o 1080p Premium si tu cuenta lo incluye) sin abrir ventanas de pago. |
 | 6 | Audio en tu idioma | Elige tu pista de audio en videos con varios doblajes y respeta si luego cambias de idioma. |
 | 7 | Subtítulos por país | Detecta tu idioma según tu país y activa subtítulos en videos extranjeros, en Watch y en Shorts. |

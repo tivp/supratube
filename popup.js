@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.70';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.71';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
@@ -149,6 +149,8 @@ const aiTranslateCb = checkboxes.find(cb => cb.dataset.setting === 'aiTranslate'
 const aiTranslateLangSel = selects.find(sel => sel.dataset.setting === 'aiTranslateLang');
 const filaDearrowShiftEl = document.getElementById('fila-dearrow-shift-peek');
 const dearrowShiftCb = checkboxes.find(cb => cb.dataset.setting === 'dearrowShiftPeek');
+const filaDearrowSimpleEl = document.getElementById('fila-dearrow-simple-fallback');
+const dearrowSimpleCb = checkboxes.find(cb => cb.dataset.setting === 'dearrowSimpleFallback');
 
 function aplicarTemaPopup(tema) {
     const esDia = tema === 'light';
@@ -450,6 +452,8 @@ function syncDearrowControls(enabled) {
     const isOn = Boolean(enabled);
     if (dearrowShiftCb) dearrowShiftCb.disabled = !isOn;
     if (filaDearrowShiftEl) filaDearrowShiftEl.classList.toggle('disabled', !isOn);
+    if (dearrowSimpleCb) dearrowSimpleCb.disabled = !isOn;
+    if (filaDearrowSimpleEl) filaDearrowSimpleEl.classList.toggle('disabled', !isOn);
 }
 
 let extensionIdActual = '';

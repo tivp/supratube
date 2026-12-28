@@ -9,6 +9,125 @@ const DEARROW_CARD_SELECTOR = 'yt-lockup-view-model, ytd-rich-item-renderer, ytd
 const DEARROW_CSS_ID = 'supratube-dearrow-css';
 let _dearrowCssInjected = false;
 
+export const SIMPLE_THUMB_PALETTE = Object.freeze([
+    '#14532d',
+    '#86efac',
+    '#065f46',
+    '#bef264',
+    '#1e3a8a',
+    '#7dd3fc',
+    '#4c1d95',
+    '#d8b4fe',
+    '#7f1d1d',
+    '#fda4af',
+    '#115e59',
+    '#67e8f9',
+    '#9a3412',
+    '#fde047',
+    '#1e293b',
+    '#fdba74'
+]);
+
+const SIMPLE_THUMB_STOPWORDS = new Set([
+    'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas',
+    'de', 'del', 'en', 'con', 'por', 'para', 'sin', 'sobre', 'entre',
+    'que', 'como', 'cómo', 'cuando', 'cuándo', 'donde', 'dónde', 'quien', 'quién', 'cual', 'cuál',
+    'este', 'esta', 'estos', 'estas', 'ese', 'esa', 'eso', 'esto',
+    'muy', 'mas', 'más', 'pero', 'sino', 'porque', 'tambien', 'también',
+    'todo', 'toda', 'todos', 'todas', 'aqui', 'aquí', 'asi', 'así',
+    'ver', 'hoy', 'nuevo', 'nueva', 'video', 'vídeo', 'official', 'oficial',
+    'full', 'complete', 'hd', '4k', '1080p',
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'you',
+    'are', 'was', 'were', 'have', 'has', 'had', 'how', 'why', 'what',
+    'when', 'where', 'who', 'into', 'out', 'off', 'over', 'under',
+    'about', 'after', 'before', 'just', 'only', 'best', 'top', 'vs',
+    'ep', 'part', 'parte', 'cap', 'capitulo', 'capítulo', 'episodio',
+    'live', 'vivo', 'directo', 'clip', 'trailer', 'shorts', 'youtube',
+    'feat', 'ft', 'hour', 'hours', 'hora', 'horas', 'min', 'mins',
+    'minutes', 'minutos', 'loop', 'perfect'
+]);
+
+const SIMPLE_THUMB_WEAK_VERBS = new Set([
+    'probando', 'haciendo', 'jugando', 'viendo', 'reaccionando',
+    'intentando', 'usando', 'explicando',
+    'trying', 'making', 'playing', 'watching', 'reacting',
+    'using', 'getting', 'going', 'building'
+]);
+
+function srgbChannelToLinear(c) {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+export function pickContrastingTextColor(hexColor) {
+    const raw = String(hexColor || '').trim().replace(/^#/, '');
+    let hex = raw;
+    if (hex.length === 3) {
+        hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    }
+    if (!/^[0-9a-f]{6}$/i.test(hex)) return '#ffffff';
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    const lum = 0.2126 * srgbChannelToLinear(r) + 0.7152 * srgbChannelToLinear(g) + 0.0722 * srgbChannelToLinear(b);
+    const contrastWhite = 1.05 / (lum + 0.05);
+    const contrastBlack = (lum + 0.05) / 0.0556;
+    return contrastBlack > contrastWhite ? '#111111' : '#ffffff';
+}
+
+export function pickSimpleThumbColors(videoId) {
+    const s = String(videoId || '');
+    let hash = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+        hash ^= s.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    const idx = Math.abs(hash >>> 0) % SIMPLE_THUMB_PALETTE.length;
+    const background = SIMPLE_THUMB_PALETTE[idx];
+    return {
+        background,
+        color: pickContrastingTextColor(background)
+    };
+}
+
+export function extractDescriptiveWord(rawTitle) {
+    const cleaned = String(rawTitle || '')
+        .replace(/https?:\/\/\S+/gi, ' ')
+        .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+        .trim();
+    const words = cleaned.match(/\p{L}[\p{L}\p{N}]*/gu) || [];
+    let firstNonStop = '';
+    let firstShort = '';
+    for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        const lower = w.toLocaleLowerCase();
+        if (!firstShort && w.length >= 2) firstShort = w;
+        if (w.length < 3 || SIMPLE_THUMB_STOPWORDS.has(lower)) continue;
+        if (!firstNonStop) firstNonStop = w;
+        if (SIMPLE_THUMB_WEAK_VERBS.has(lower)) continue;
+        return w.slice(0, 14).toLocaleUpperCase();
+    }
+    const fallback = firstNonStop || firstShort || 'VIDEO';
+    return fallback.slice(0, 14).toLocaleUpperCase();
+}
+
+function extractVideoTitleFromThumbnail(img, branding) {
+    const brandTitle = String(branding?.title || '').trim();
+    if (brandTitle) return brandTitle;
+    try {
+        const card = img?.closest?.(DEARROW_CARD_SELECTOR);
+        const titleEl = card?.querySelector?.('#video-title, h3, .yt-lockup-metadata-view-model__title, a.yt-lockup-metadata-view-model__title, yt-formatted-string#video-title, [title]');
+        const cardText = String(titleEl?.getAttribute?.('title') || titleEl?.textContent || '').trim();
+        if (cardText) return cardText;
+    } catch {}
+    try {
+        const link = img?.closest?.('a[href]');
+        const linkText = String(link?.getAttribute?.('title') || link?.getAttribute?.('aria-label') || '').trim();
+        if (linkText) return linkText;
+    } catch {}
+    return String(img?.alt || img?.getAttribute?.('alt') || '').trim();
+}
+
 export function injectDearrowStyles(doc = typeof document !== 'undefined' ? document : null) {
     if (!doc || typeof doc.createElement !== 'function') return false;
     if (_dearrowCssInjected && doc.getElementById?.(DEARROW_CSS_ID)) return false;
@@ -37,7 +156,35 @@ export function injectDearrowStyles(doc = typeof document !== 'undefined' ? docu
         img.supratube-dearrow-overlay[data-st-dearrow-ready="1"] {
             opacity: 1;
         }
-        html[data-supratube-dearrow-peek="1"] img.supratube-dearrow-overlay {
+        .supratube-dearrow-simple {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            padding: 8% !important;
+            box-sizing: border-box !important;
+            pointer-events: none !important;
+            z-index: 2 !important;
+            border-radius: inherit !important;
+            overflow: hidden !important;
+            container-type: size;
+            opacity: 1;
+            visibility: visible;
+        }
+        .supratube-dearrow-simple-word {
+            font-family: "YouTube Sans", "Roboto", "Segoe UI", system-ui, sans-serif !important;
+            font-weight: 900 !important;
+            line-height: 1 !important;
+            letter-spacing: -0.02em !important;
+            white-space: nowrap !important;
+            text-align: center !important;
+            user-select: none !important;
+        }
+        html[data-supratube-dearrow-peek="1"] img.supratube-dearrow-overlay,
+        html[data-supratube-dearrow-peek="1"] .supratube-dearrow-simple {
             opacity: 0 !important;
             visibility: hidden !important;
         }
@@ -445,6 +592,7 @@ export function createDearrowController({
     let running = 0;
     let activeEnabled = false;
     let shiftPeekEnabled = true;
+    let simpleFallbackEnabled = true;
     let peeking = false;
     let lastHandledKeyEv = null;
     let listenersBound = false;
@@ -467,7 +615,7 @@ export function createDearrowController({
             const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
             for (let i = 0; i < applied.length; i++) {
                 const img = applied[i];
-                if (!img || img.dataset?.stDearrowMode === 'overlay') continue;
+                if (!img || img.dataset?.stDearrowMode === 'overlay' || img.dataset?.stDearrowMode === 'simple') continue;
                 const orig = img.dataset?.stDearrowOrigSrc || '';
                 if (orig) img.src = orig;
                 if (img.dataset) img.dataset.stDearrowPeeking = '1';
@@ -479,6 +627,7 @@ export function createDearrowController({
                 if (!img) continue;
                 if (
                     img.dataset?.stDearrowMode !== 'overlay' &&
+                    img.dataset?.stDearrowMode !== 'simple' &&
                     activeEnabled &&
                     img.dataset?.stDearrowApplied === '1' &&
                     img.dataset?.stDearrowUrl &&
@@ -556,8 +705,94 @@ export function createDearrowController({
         if (typeof rescanTimer?.unref === 'function') rescanTimer.unref();
     };
 
+    const ensureHostPositioning = host => {
+        let hostPos = '';
+        try {
+            if (typeof win?.getComputedStyle === 'function') {
+                hostPos = String(win.getComputedStyle(host)?.position || '').toLowerCase();
+            }
+        } catch {}
+        if (!hostPos || hostPos === 'static') {
+            try { host.classList?.add?.('supratube-dearrow-host'); } catch {}
+        }
+    };
+
+    const mountSimpleOverlay = (img, vid, branding) => {
+        if (!simpleFallbackEnabled) return false;
+        const host = img?.parentElement;
+        if (!host || typeof doc?.createElement !== 'function' || typeof host.appendChild !== 'function') {
+            return false;
+        }
+        injectDearrowStyles(doc);
+        ensureHostPositioning(host);
+        const word = extractDescriptiveWord(extractVideoTitleFromThumbnail(img, branding));
+        const { background, color } = pickSimpleThumbColors(vid);
+        const existing = host.querySelector?.('.supratube-dearrow-simple') || null;
+        if (existing && existing.dataset?.stDearrowVid === vid && existing.dataset?.stDearrowWord === word) {
+            return true;
+        }
+        const prevAny = host.querySelector?.('.supratube-dearrow-overlay') || host.querySelector?.('img.supratube-dearrow-overlay') || null;
+        if (prevAny) {
+            try { prevAny.remove?.(); } catch {}
+        }
+        const card = doc.createElement('div');
+        card.className = 'supratube-dearrow-overlay supratube-dearrow-simple';
+        card.setAttribute?.('aria-hidden', 'true');
+        if (card.style) {
+            card.style.backgroundColor = background;
+            card.style.color = color;
+        }
+        if (card.dataset) {
+            card.dataset.stDearrowVid = vid;
+            card.dataset.stDearrowWord = word;
+            card.dataset.stDearrowReady = '1';
+        }
+        const span = doc.createElement('span');
+        span.className = 'supratube-dearrow-simple-word';
+        span.textContent = word;
+        const cqw = Math.min(26, Math.max(10, Math.round((78 / (Math.max(3, word.length) * 0.68)) * 10) / 10));
+        if (span.style) {
+            span.style.fontSize = `min(${cqw}cqw, 36cqh)`;
+        }
+        card.appendChild?.(span);
+        host.appendChild(card);
+        if (img.dataset) {
+            img.dataset.stDearrowVid = vid;
+            img.dataset.stDearrowMode = 'simple';
+            img.dataset.stDearrowApplied = '1';
+            delete img.dataset.stDearrowUrl;
+        }
+        return true;
+    };
+
+    const removeSimpleOverlays = () => {
+        if (!doc?.querySelectorAll) return 0;
+        let removed = 0;
+        const simples = doc.querySelectorAll('.supratube-dearrow-simple') || [];
+        for (let i = 0; i < simples.length; i++) {
+            try { simples[i]?.remove?.(); } catch {}
+            removed++;
+        }
+        const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
+        for (let i = 0; i < applied.length; i++) {
+            const img = applied[i];
+            if (!img || img.dataset?.stDearrowMode !== 'simple') continue;
+            if (img.dataset) {
+                delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowMode;
+                delete img.dataset.stDearrowFailed;
+            }
+        }
+        return removed;
+    };
+
     const applyToImg = (img, vid, branding) => {
-        if (!img || !branding || branding.keepOriginal === true) return;
+        if (!img || !branding) return;
+        if (branding.noDearrowThumb === true) {
+            if (simpleFallbackEnabled) mountSimpleOverlay(img, vid, branding);
+            return;
+        }
+        if (branding.keepOriginal === true) return;
         const targetUrl = buildDearrowThumbnailUrl(vid, branding.thumbnailTime);
         if (!targetUrl) return;
         if (img.dataset?.stDearrowFailed === '1' && img.dataset?.stDearrowVid === vid) return;
@@ -567,15 +802,7 @@ export function createDearrowController({
         const host = img.parentElement;
         if (host && typeof doc?.createElement === 'function' && typeof host.appendChild === 'function') {
             injectDearrowStyles(doc);
-            let hostPos = '';
-            try {
-                if (typeof win?.getComputedStyle === 'function') {
-                    hostPos = String(win.getComputedStyle(host)?.position || '').toLowerCase();
-                }
-            } catch {}
-            if (!hostPos || hostPos === 'static') {
-                try { host.classList?.add?.('supratube-dearrow-host'); } catch {}
-            }
+            ensureHostPositioning(host);
             const existingOverlay = host.querySelector?.('img.supratube-dearrow-overlay') || null;
             if (
                 existingOverlay &&
@@ -609,11 +836,16 @@ export function createDearrowController({
                         delete img.dataset.stDearrowUrl;
                         img.dataset.stDearrowFailed = '1';
                     }
-                    setCacheEntry(vid, {
+                    const fallbackBranding = {
                         title: branding.title ?? null,
                         thumbnailTime: null,
-                        keepOriginal: true
-                    });
+                        keepOriginal: false,
+                        noDearrowThumb: true
+                    };
+                    setCacheEntry(vid, fallbackBranding);
+                    if (!destroyed && activeEnabled && simpleFallbackEnabled) {
+                        mountSimpleOverlay(img, vid, fallbackBranding);
+                    }
                 }, { passive: true });
             }
             overlay.src = targetUrl;
@@ -725,7 +957,7 @@ export function createDearrowController({
         } catch {}
         if (!doc?.querySelectorAll) return 0;
         let restored = 0;
-        const overlays = doc.querySelectorAll('img.supratube-dearrow-overlay') || [];
+        const overlays = doc.querySelectorAll('.supratube-dearrow-overlay') || [];
         for (let i = 0; i < overlays.length; i++) {
             try { overlays[i]?.remove?.(); } catch {}
         }
@@ -737,7 +969,7 @@ export function createDearrowController({
         for (let i = 0; i < applied.length; i++) {
             const img = applied[i];
             if (!img) continue;
-            if (img.dataset?.stDearrowMode !== 'overlay') {
+            if (img.dataset?.stDearrowMode !== 'overlay' && img.dataset?.stDearrowMode !== 'simple') {
                 const orig = img.dataset?.stDearrowOrigSrc || '';
                 if (orig) img.src = orig;
             }
@@ -765,7 +997,7 @@ export function createDearrowController({
             if (!vid) continue;
             const prevVid = img.dataset?.stDearrowVid || '';
             if (prevVid && prevVid !== vid && img.dataset) {
-                const oldOverlay = img.parentElement?.querySelector?.('img.supratube-dearrow-overlay');
+                const oldOverlay = img.parentElement?.querySelector?.('.supratube-dearrow-overlay');
                 if (oldOverlay) {
                     try { oldOverlay.remove?.(); } catch {}
                 }
@@ -795,10 +1027,11 @@ export function createDearrowController({
     };
 
     return {
-        tick({ enabled = false, shiftPeek = true } = {}) {
+        tick({ enabled = false, shiftPeek = true, simpleFallback = true } = {}) {
             if (destroyed) return false;
             const nextOn = Boolean(enabled);
             shiftPeekEnabled = Boolean(shiftPeek);
+            simpleFallbackEnabled = Boolean(simpleFallback);
             if (!nextOn) {
                 activeEnabled = false;
                 setPeekMode(false);
@@ -811,6 +1044,9 @@ export function createDearrowController({
             activeEnabled = true;
             if (!shiftPeekEnabled && peeking) {
                 setPeekMode(false);
+            }
+            if (!simpleFallbackEnabled) {
+                removeSimpleOverlays();
             }
             scan();
             return true;
