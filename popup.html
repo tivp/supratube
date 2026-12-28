@@ -105,25 +105,25 @@
         }
         .btn-power {
             position: relative;
-            width: 56px;
-            height: 32px;
-            padding: 3px;
-            border: 1px solid rgba(74, 30, 42, 0.78);
-            border-radius: 999px;
-            background: #944b5d;
-            background-image: linear-gradient(180deg, #7c3b4c 0%, #944b5d 52%, #a85a6d 100%);
+            width: 44px;
+            height: 70px;
+            padding: 4px;
+            border: 1px solid #0b0d10;
+            border-radius: 12px;
+            background: #14171b;
+            background-image: linear-gradient(180deg, #101215 0%, #1d2026 100%);
             display: inline-flex;
             align-items: center;
-            justify-content: flex-start;
+            justify-content: center;
             cursor: pointer;
-            box-shadow: inset 0 2px 4px rgba(40, 12, 20, 0.55), inset 0 -1px 1px rgba(255, 255, 255, 0.18), 0 1px 0 rgba(255, 255, 255, 0.08);
-            transition: background-color 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
+            box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85), inset 0 -1px 1px rgba(255, 255, 255, 0.08), 0 1px 0 rgba(255, 255, 255, 0.09);
+            transition: border-color 0.16s ease, box-shadow 0.16s ease;
         }
-        .btn-power:hover {
-            background-image: linear-gradient(180deg, #8b4355 0%, #a55669 55%, #b8667a 100%);
+        .btn-power:hover .power-thumb {
+            background-image: linear-gradient(180deg, #743949 0%, #964c5e 38%, #ad6074 76%, #6b3140 100%);
         }
-        .btn-power:active {
-            transform: scale(0.97);
+        .btn-power:active .power-thumb {
+            transform: perspective(120px) rotateX(0deg) scale(0.97);
         }
         .btn-power:focus {
             outline: none;
@@ -134,27 +134,36 @@
         }
         .power-thumb {
             position: relative;
-            width: 24px;
-            height: 24px;
-            border-radius: 50%;
-            background: radial-gradient(circle at 35% 28%, #ffffff 0%, #f8fafc 58%, #dde3ea 100%);
-            box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.95), inset 0 -1.5px 2px rgba(15, 23, 42, 0.14), 0 3px 6px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(0, 0, 0, 0.28);
-            transform: translateX(24px);
-            transition: transform 0.22s cubic-bezier(0.32, 1.25, 0.56, 1), width 0.14s ease;
+            width: 100%;
+            height: 100%;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: space-between;
+            padding: 9px 0 8px;
+            background: #944b5d;
+            background-image: linear-gradient(180deg, #683240 0%, #874354 38%, #9f5467 76%, #622c3a 100%);
+            box-shadow: inset 0 3px 5px rgba(20, 6, 10, 0.55), inset 0 -2px 2px rgba(255, 210, 222, 0.28), 0 5px 7px -2px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.14);
+            transform: perspective(120px) rotateX(8deg);
+            transition: transform 0.16s cubic-bezier(0.25, 0.9, 0.35, 1), background-image 0.16s ease, box-shadow 0.16s ease;
             pointer-events: none;
+        }
+        .power-thumb::before {
+            content: "";
+            width: 16px;
+            height: 3.5px;
+            border-radius: 999px;
+            background: #ffd6e0;
+            box-shadow: 0 0 6px rgba(255, 165, 188, 0.95), 0 0 11px rgba(180, 72, 100, 0.72);
+            transition: background-color 0.16s ease, box-shadow 0.16s ease;
         }
         .power-thumb::after {
             content: "";
-            position: absolute;
-            inset: 5px;
-            border-radius: 50%;
-            background: linear-gradient(180deg, rgba(148, 163, 184, 0.2) 0%, rgba(255, 255, 255, 0.65) 100%);
-        }
-        .btn-power:active .power-thumb {
-            width: 27px;
-        }
-        body:not(.supratube-off) .btn-power:active .power-thumb {
-            transform: translateX(21px);
+            width: 18px;
+            height: 8px;
+            border-radius: 1px;
+            background: repeating-linear-gradient(180deg, rgba(0, 0, 0, 0.34) 0 1px, rgba(255, 255, 255, 0.14) 1px 2px, transparent 2px 3.4px);
         }
         .power-label {
             font-size: 11px;
@@ -168,16 +177,25 @@
             content: "Activo";
         }
         body.supratube-off .btn-power {
-            background: #353a43;
-            background-image: linear-gradient(180deg, #272b32 0%, #3d434e 100%);
-            border-color: rgba(15, 17, 21, 0.78);
-            box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.62), inset 0 -1px 1px rgba(255, 255, 255, 0.08), 0 1px 0 rgba(255, 255, 255, 0.06);
-        }
-        body.supratube-off .btn-power:hover {
-            background-image: linear-gradient(180deg, #30353e 0%, #484f5c 100%);
+            border-color: #0b0d10;
+            background: #14171b;
+            background-image: linear-gradient(180deg, #101215 0%, #1d2026 100%);
         }
         body.supratube-off .power-thumb {
-            transform: translateX(0);
+            background: #3a404a;
+            background-image: linear-gradient(180deg, #4b525e 0%, #3b414b 38%, #2e333b 78%, #23272e 100%);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.16), inset 0 -3px 5px rgba(0, 0, 0, 0.55), 0 -4px 6px -2px rgba(0, 0, 0, 0.45), 0 3px 5px rgba(0, 0, 0, 0.4);
+            transform: perspective(120px) rotateX(-8deg);
+        }
+        body.supratube-off .btn-power:hover .power-thumb {
+            background-image: linear-gradient(180deg, #565e6b 0%, #444b57 38%, #343942 78%, #282d35 100%);
+        }
+        body.supratube-off .power-thumb::before {
+            background: #1d2026;
+            box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.08);
+        }
+        body.supratube-off .power-thumb::after {
+            background: repeating-linear-gradient(180deg, rgba(0, 0, 0, 0.45) 0 1px, rgba(255, 255, 255, 0.1) 1px 2px, transparent 2px 3.4px);
         }
         body.supratube-off .power-label {
             color: #8b929e;
@@ -560,28 +578,41 @@
             border-color: #e2e8f0;
         }
         body.tema-dia .btn-power {
-            background: #874354;
-            background-image: linear-gradient(180deg, #733746 0%, #8b4657 55%, #9f5567 100%);
-            border-color: rgba(94, 42, 56, 0.55);
-            box-shadow: inset 0 2px 4px rgba(45, 16, 24, 0.38), inset 0 -1px 1px rgba(255, 255, 255, 0.22), 0 1px 1px rgba(15, 23, 42, 0.08);
-        }
-        body.tema-dia .btn-power:hover {
-            background-image: linear-gradient(180deg, #652f3d 0%, #7d3e4e 55%, #914b5c 100%);
+            border-color: #94a3b8;
+            background: #dbe2ea;
+            background-image: linear-gradient(180deg, #c6d0dc 0%, #e6ebf1 100%);
+            box-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.28), inset 0 -1px 1px rgba(255, 255, 255, 0.9), 0 1px 0 rgba(255, 255, 255, 0.95);
         }
         body.tema-dia .power-thumb {
-            box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.98), inset 0 -1.5px 2px rgba(15, 23, 42, 0.12), 0 2px 5px rgba(15, 23, 42, 0.28), 0 1px 2px rgba(15, 23, 42, 0.18);
+            background: #874354;
+            background-image: linear-gradient(180deg, #683240 0%, #874354 38%, #a15669 76%, #6b303f 100%);
+            box-shadow: inset 0 3px 5px rgba(25, 8, 13, 0.45), inset 0 -2px 2px rgba(255, 220, 230, 0.34), 0 4px 6px -2px rgba(15, 23, 42, 0.38), 0 1px 0 rgba(255, 255, 255, 0.35);
+        }
+        body.tema-dia .btn-power:hover .power-thumb {
+            background-image: linear-gradient(180deg, #743848 0%, #964c5f 38%, #ae6175 76%, #743546 100%);
         }
         body.tema-dia .power-label {
             color: #874354;
         }
         body.tema-dia.supratube-off .btn-power {
-            background: #cbd5e1;
-            background-image: linear-gradient(180deg, #aeb9c7 0%, #d5dde7 100%);
-            border-color: rgba(100, 116, 139, 0.45);
-            box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.24), inset 0 -1px 1px rgba(255, 255, 255, 0.6), 0 1px 0 rgba(255, 255, 255, 0.8);
+            border-color: #94a3b8;
+            background: #dbe2ea;
+            background-image: linear-gradient(180deg, #c6d0dc 0%, #e6ebf1 100%);
         }
-        body.tema-dia.supratube-off .btn-power:hover {
-            background-image: linear-gradient(180deg, #9aa7b8 0%, #c4cedb 100%);
+        body.tema-dia.supratube-off .power-thumb {
+            background: #d5dce4;
+            background-image: linear-gradient(180deg, #f8fafc 0%, #e2e8f0 42%, #cbd5e1 82%, #b1bccb 100%);
+            box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.98), inset 0 -3px 4px rgba(15, 23, 42, 0.16), 0 -3px 5px -2px rgba(15, 23, 42, 0.18), 0 2px 4px rgba(15, 23, 42, 0.2);
+        }
+        body.tema-dia.supratube-off .btn-power:hover .power-thumb {
+            background-image: linear-gradient(180deg, #ffffff 0%, #e9eef4 42%, #d3dce7 82%, #bbc6d4 100%);
+        }
+        body.tema-dia.supratube-off .power-thumb::before {
+            background: #94a3b8;
+            box-shadow: inset 0 1px 1.5px rgba(15, 23, 42, 0.35), 0 1px 0 rgba(255, 255, 255, 0.7);
+        }
+        body.tema-dia.supratube-off .power-thumb::after {
+            background: repeating-linear-gradient(180deg, rgba(15, 23, 42, 0.2) 0 1px, rgba(255, 255, 255, 0.65) 1px 2px, transparent 2px 3.4px);
         }
         body.tema-dia.supratube-off .power-label {
             color: #64748b;
@@ -709,7 +740,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.75 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.76 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

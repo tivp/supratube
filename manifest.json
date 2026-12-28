@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "SupraTube",
-    "version": "1.0.75",
+    "version": "1.0.76",
     "description": "Equilibra YouTube conservando lo vanilla: sin anuncios, optimizado, SponsorBlock, DeArrow, 1080p e IA local.",
     "author": "tivp",
     "icons": {

@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.75',
+    version: '1.0.76',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -63,8 +63,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Suaviza el rojo del switch principal a un tono menos saturado',
-    'Mantiene el acabado realista con relieve en ambos temas'
+    'Rediseña el switch principal con estilo interruptor basculante realista',
+    'Agrega indicador LED suave y textura táctil en tema oscuro y día'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
