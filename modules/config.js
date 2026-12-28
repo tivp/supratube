@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.62',
+    version: '1.0.63',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     adSkip: true,
     sponsorBlock: true,
     dearrowThumbnails: true,
+    dearrowShiftPeek: true,
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,
@@ -51,9 +52,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Vuelve a activar el bloqueador de anuncios y el optimizador',
-    'Corrige el bloqueo del aviso ¿Sigues ahí? en listas',
-    'Agrega cambio de miniaturas (DeArrow) y mejoras de SponsorBlock'
+    'Agrega subopción de Shift Izquierdo para ver miniaturas originales',
+    'Mejora fluidez y recuperación de video con núcleos de Lumtub'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

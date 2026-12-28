@@ -24,7 +24,17 @@ import {
 } from './subtitles.js';
 import { createAiSummaryController } from './ai-summary.js';
 import { createTranscriptDownloadController } from './transcript-download.js';
-import { createYouTubeOptimizerController, resolveYtOptimizerEnabled, ensureWatchPlayerReady, ensureShortsVideoPlaying, dismissYouTherePrompt } from './shorts-boost.js';
+import {
+    createYouTubeOptimizerController,
+    resolveYtOptimizerEnabled,
+    ensureWatchPlayerReady,
+    ensureShortsVideoPlaying,
+    dismissYouTherePrompt,
+    createSettledPlayback,
+    createLongPauseDetector,
+    createResumePoint,
+    createPlaybackRecovery
+} from './shorts-boost.js';
 
 installLayer0AdPrune(window);
 installTimedtextMonitor(window);
@@ -49,6 +59,75 @@ const resolveYouThereFn = () =>
     typeof dismissYouTherePrompt === 'function'
         ? dismissYouTherePrompt
         : null;
+
+const createSafeSettled = () =>
+    typeof createSettledPlayback === 'function'
+        ? createSettledPlayback()
+        : { start() {}, stop() {}, isSettled: () => false, observe: () => false };
+
+const createSafeLongPause = () =>
+    typeof createLongPauseDetector === 'function'
+        ? createLongPauseDetector()
+        : { observe: () => false, reset() {} };
+
+const createSafeResumePoint = () =>
+    typeof createResumePoint === 'function'
+        ? createResumePoint()
+        : { start() {}, observe() {}, current: () => 0, beforeFailure: () => 0 };
+
+const createSafeRecovery = () =>
+    typeof createPlaybackRecovery === 'function'
+        ? createPlaybackRecovery()
+        : { tryAttempt: () => false, observeProgress: () => false, isStalled: () => false, awaitingProgress: () => false, cancelPending() {}, reset() {} };
+
+const getBufferedEndAt = (video, pos) => {
+    try {
+        const ranges = video?.buffered;
+        if (!ranges || !ranges.length) return 0;
+        for (let i = 0; i < ranges.length; i++) {
+            const s = Number(ranges.start(i)) || 0;
+            const e = Number(ranges.end(i)) || 0;
+            if (pos >= s - 0.5 && pos <= e + 0.5) return e;
+        }
+        return Number(ranges.end(ranges.length - 1)) || 0;
+    } catch {
+        return 0;
+    }
+};
+
+const hasOpenConfirmDialog = doc => {
+    try {
+        const dlgs = doc?.querySelectorAll?.('yt-confirm-dialog-renderer, tp-yt-paper-dialog[opened]:not([hidden])') || [];
+        for (let i = 0; i < dlgs.length; i++) {
+            const d = dlgs[i];
+            if (!d || d.hidden || d.style?.display === 'none' || d.closest?.('[hidden]')) continue;
+            return true;
+        }
+    } catch {}
+    return false;
+};
+
+const reloadPlayerAt = (player, vid, startSec) => {
+    if (!player || !vid || typeof player.loadVideoById !== 'function') return false;
+    let listId = '';
+    try {
+        const m = String(location?.href || '').match(/[?&]list=([^&#]+)/);
+        if (m) listId = decodeURIComponent(m[1]);
+    } catch {}
+    const sec = Math.max(0, Math.floor(Number(startSec) || 0));
+    try {
+        if (listId) player.loadVideoById({ videoId: vid, startSeconds: sec, list: listId, listType: 'playlist' });
+        else player.loadVideoById(vid, sec);
+        return true;
+    } catch {
+        try {
+            player.loadVideoById(vid, sec);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+};
 
 const isMasterOn = (settings = S.settings) => settings?.enabled !== false;
 
@@ -123,6 +202,11 @@ const S = {
             ? fn({ doc: document, win: window, requestFn: gmRequest })
             : { tick() { return false; }, restoreAll() {}, destroy() {} };
     })(),
+    _settled: createSafeSettled(),
+    _longPause: createSafeLongPause(),
+    _resumePoint: createSafeResumePoint(),
+    _recovery: createSafeRecovery(),
+    _settledPretranscribedVid: '',
     _videoListened: false,
     _adObserver: null,
     _bodyObserver: null,
@@ -596,6 +680,11 @@ function onNavigate() {
         S.videoId = vid;
 
         if (vid) {
+            S._settled.start();
+            S._resumePoint.start(0);
+            S._recovery.reset();
+            S._longPause.reset();
+            S._settledPretranscribedVid = '';
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
@@ -624,7 +713,10 @@ function onNavigate() {
         setupObservers();
         runAdPass();
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
-        S._dearrowCtrl.tick({ enabled: S.settings.dearrowThumbnails !== false });
+        S._dearrowCtrl.tick({
+            enabled: S.settings.dearrowThumbnails !== false,
+            shiftPeek: S.settings.dearrowShiftPeek !== false
+        });
         if (!onShorts && isAdBlockOn()) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
@@ -665,6 +757,9 @@ function teardown() {
     try { S._tdCtrl?.destroy?.(); } catch {}
     try { S._optCtrl?.destroy?.(); } catch {}
     try { S._dearrowCtrl?.destroy?.(); } catch {}
+    S._settled.stop();
+    S._recovery.reset();
+    S._longPause.reset();
     clearFallbackCaptions(document, window);
     stopBackgroundAiPretranscribe(window);
     removeAiSubtitleButtons(document);
@@ -747,10 +842,44 @@ function boot() {
             resolveYouThereFn()?.(document, window, { player: getPlayer(), video: getVideo() });
             S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname });
             if (runSlowTick) {
-                S._dearrowCtrl.tick({ enabled: S.settings.dearrowThumbnails !== false });
+                S._dearrowCtrl.tick({
+                    enabled: S.settings.dearrowThumbnails !== false,
+                    shiftPeek: S.settings.dearrowShiftPeek !== false
+                });
             }
             if (runSlowTick && isAdBlockOn()) {
                 dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
+            }
+            if (!onShortsTick && S.videoId) {
+                const p = getPlayer();
+                const v = getVideo();
+                if (p && v && !p.classList?.contains?.('ad-showing') && !p.classList?.contains?.('ad-interrupting') && !hasOpenConfirmDialog(document)) {
+                    const pos = Number(v.currentTime) || 0;
+                    const dur = Number(v.duration) || 0;
+                    const rate = Number(v.playbackRate) || 1;
+                    const playing = !v.paused && !v.ended;
+                    const buffering = (Number(v.readyState) || 0) < 3;
+                    const decoded = (Number(v.readyState) || 0) >= 2;
+                    S._resumePoint.observe(pos, rate);
+                    if (isYtOptEnabled() && S._longPause.observe({ playing, videoId: S.videoId })) {
+                        reloadPlayerAt(p, S.videoId, S._resumePoint.beforeFailure());
+                    } else {
+                        S._recovery.observeProgress({ position: pos, playing, buffering, decoded, rate });
+                        if (isYtOptEnabled() && playing && buffering && S._recovery.isStalled() && S._recovery.tryAttempt(pos)) {
+                            reloadPlayerAt(p, S.videoId, S._resumePoint.beforeFailure());
+                        }
+                    }
+                    const bufferedEnd = getBufferedEndAt(v, pos);
+                    if (
+                        S._settled.observe({ position: pos, playing, buffering, decoded, bufferedEnd, duration: dur }) &&
+                        isTabVisible() &&
+                        S._settledPretranscribedVid !== S.videoId &&
+                        (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)
+                    ) {
+                        S._settledPretranscribedVid = S.videoId;
+                        prefetchTorrentAudioIndex({ videoId: S.videoId, player: p, doc: document, win: window, requestFn: gmRequest });
+                    }
+                }
             }
             if (S.settings.sponsorBlock && S.settings.greenBar && S.sbSegments.length && !document.getElementById('supratube-sb-track')) {
                 refreshProgressBar();
@@ -822,7 +951,10 @@ function boot() {
         try { getAntiAdblockRotator(window).disable?.(); } catch {}
         syncAdStylesState(document, false);
         S._optCtrl.tick({ enabled: false });
-        S._dearrowCtrl.tick({ enabled: false });
+        S._dearrowCtrl.tick({ enabled: false, shiftPeek: false });
+        S._settled.stop();
+        S._recovery.reset();
+        S._longPause.reset();
         S.sbSegments = [];
         try { renderGreenProgressBar([], 0, document, false); } catch {}
         stopBackgroundAiPretranscribe(window);
@@ -847,7 +979,10 @@ function boot() {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
         }
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
-        S._dearrowCtrl.tick({ enabled: S.settings.dearrowThumbnails !== false });
+        S._dearrowCtrl.tick({
+            enabled: S.settings.dearrowThumbnails !== false,
+            shiftPeek: S.settings.dearrowShiftPeek !== false
+        });
         syncThreeDotsMenu();
         startRuntimeLoops();
         onNavigate();
@@ -866,11 +1001,7 @@ function boot() {
         try {
             localStorage.setItem('supratube_enabled', nextEnabled ? '1' : '0');
             localStorage.setItem('supratube_ad_skip_enabled', isAdBlockOn(nextSettings) ? '1' : '0');
-            localStorage.removeItem('supratube_anti_adblock_enabled');
             localStorage.setItem('supratube_yt_optimizer_enabled', isYtOptEnabled(nextSettings) ? '1' : '0');
-            localStorage.removeItem('supratube_shorts_boost_enabled');
-            localStorage.removeItem('supratube_watch_boost_enabled');
-            localStorage.removeItem('supratube_platform_lite_enabled');
         } catch {}
         if (!nextEnabled) {
             suspendRuntime();
@@ -881,7 +1012,10 @@ function boot() {
             return;
         }
         S._optCtrl.tick({ enabled: isYtOptEnabled(nextSettings), pathname: location.pathname, force: true });
-        S._dearrowCtrl.tick({ enabled: nextSettings.dearrowThumbnails !== false });
+        S._dearrowCtrl.tick({
+            enabled: nextSettings.dearrowThumbnails !== false,
+            shiftPeek: nextSettings.dearrowShiftPeek !== false
+        });
         syncThreeDotsMenu();
         const activeVid = getVideoId() || S.videoId;
         let restartedAi = false;

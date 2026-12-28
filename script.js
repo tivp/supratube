@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.62',
+    version: '1.0.63',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     adSkip: true,
     sponsorBlock: true,
     dearrowThumbnails: true,
+    dearrowShiftPeek: true,
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,
@@ -61,9 +62,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Vuelve a activar el bloqueador de anuncios y el optimizador',
-    'Corrige el bloqueo del aviso ¿Sigues ahí? en listas',
-    'Agrega cambio de miniaturas (DeArrow) y mejoras de SponsorBlock'
+    'Agrega subopción de Shift Izquierdo para ver miniaturas originales',
+    'Mejora fluidez y recuperación de video con núcleos de Lumtub'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -368,12 +368,61 @@ function buildCookieString(name, value, maxAgeSec, domain) {
     return parts.join('; ');
 }
 
+const TRUSTED_YT_DOMAINS = Object.freeze(['googlevideo.com', 'youtube.com', 'ytimg.com']);
+const TIMEDTEXT_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com']);
+
+function isTrustedYouTubeHost(hostname) {
+    const host = String(hostname || '').trim().toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+        return false;
+    }
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')) return false;
+    const last = host.split('.').pop() || '';
+    if (!/[a-z-]/.test(last) || last.startsWith('0x')) return false;
+    return TRUSTED_YT_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`));
+}
+
+function sanitizeTimedTextUrl(rawUrl, fmt = '') {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return null;
+    try {
+        const parsed = new URL(raw.startsWith('/') ? `https://www.youtube.com${raw}` : raw);
+        if (parsed.protocol !== 'https:') return null;
+        if (!TIMEDTEXT_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+        if (parsed.pathname !== '/api/timedtext') return null;
+        if (fmt) parsed.searchParams.set('fmt', String(fmt));
+        return parsed.toString();
+    } catch {
+        return null;
+    }
+}
+
+async function mapLimited(items, limit, worker) {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return [];
+    const cap = Math.max(1, Math.min(list.length, Number(limit) || 1));
+    const results = new Array(list.length);
+    let next = 0;
+    const runWorker = async () => {
+        while (next < list.length) {
+            const idx = next++;
+            results[idx] = await worker(list[idx], idx);
+        }
+    };
+    const runners = [];
+    for (let i = 0; i < cap; i++) runners.push(runWorker());
+    await Promise.all(runners);
+    return results;
+}
+
 function gmRequest(url, opts = {}) {
     const method = opts.method || 'GET';
     const timeout = Number(opts.timeout) || 10000;
     const headers = opts.headers || { Accept: 'application/json' };
     const payloadBody = opts.body ?? opts.data;
     const responseType = opts.responseType || 'text';
+    const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : 0;
+    const exceedsBytes = size => maxBytes > 0 && size > maxBytes;
     if (typeof GM_xmlhttpRequest === 'function') {
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
@@ -385,10 +434,19 @@ function gmRequest(url, opts = {}) {
                 anonymous: Boolean(opts.anonymous),
                 responseType,
                 onload(res) {
+                    const text = res.responseText || '';
+                    const base64 = res.responseBase64 || '';
+                    const byteSize = responseType === 'base64'
+                        ? Math.floor((base64.length * 3) / 4)
+                        : text.length;
+                    if (exceedsBytes(byteSize)) {
+                        reject(new Error('Response exceeds maxBytes limit'));
+                        return;
+                    }
                     resolve({
                         status: res.status,
-                        text: res.responseText || '',
-                        base64: res.responseBase64 || ''
+                        text,
+                        base64
                     });
                 },
                 onerror(err) {
@@ -410,8 +468,15 @@ function gmRequest(url, opts = {}) {
         signal: ctrl?.signal
     })
         .then(async r => {
+            const declaredLen = Number(r.headers?.get?.('content-length') || 0);
+            if (exceedsBytes(declaredLen)) {
+                throw new Error('Response exceeds maxBytes limit');
+            }
             if (responseType === 'base64') {
                 const ab = await r.arrayBuffer();
+                if (exceedsBytes(ab.byteLength)) {
+                    throw new Error('Response exceeds maxBytes limit');
+                }
                 const u8 = new Uint8Array(ab);
                 let bin = '';
                 for (let i = 0; i < u8.length; i += 8192) {
@@ -419,7 +484,11 @@ function gmRequest(url, opts = {}) {
                 }
                 return { status: r.status, text: '', base64: btoa(bin) };
             }
-            return { status: r.status, text: await r.text(), base64: '' };
+            const text = await r.text();
+            if (exceedsBytes(text.length)) {
+                throw new Error('Response exceeds maxBytes limit');
+            }
+            return { status: r.status, text, base64: '' };
         })
         .finally(() => {
             if (timer) clearTimeout(timer);
@@ -1971,51 +2040,66 @@ function tickSponsorBlock({ video, segments, state, enabled }) {
     }
 }
 
+function parseDearrowEntry(entry) {
+    const empty = { title: null, thumbnailTime: null };
+    if (!entry || typeof entry !== 'object') return empty;
+
+    let title = null;
+    if (Array.isArray(entry.titles)) {
+        for (let i = 0; i < entry.titles.length; i++) {
+            const t = entry.titles[i];
+            if (!t || typeof t !== 'object' || t.original === true) continue;
+            const locked = t.locked === true;
+            const votes = Number(t.votes ?? 0);
+            if (!locked && votes < 0) continue;
+            const text = String(t.title || '').replace(DEARROW_TITLE_LEAD_RE, '').trim();
+            if (text) {
+                title = text;
+                break;
+            }
+        }
+    }
+
+    let thumbnailTime = null;
+    if (Array.isArray(entry.thumbnails)) {
+        for (let i = 0; i < entry.thumbnails.length; i++) {
+            const th = entry.thumbnails[i];
+            if (!th || typeof th !== 'object' || th.original === true) continue;
+            const locked = th.locked === true;
+            const votes = Number(th.votes ?? 0);
+            if (!locked && votes < 0) continue;
+            const ts = Number(th.timestamp);
+            if (Number.isFinite(ts) && ts >= 0) {
+                thumbnailTime = ts;
+                break;
+            }
+        }
+    }
+
+    return { title, thumbnailTime };
+}
+
 function parseDearrowBranding(rawText, videoId) {
     const empty = { title: null, thumbnailTime: null };
     if (!rawText || !videoId) return empty;
     try {
         const data = JSON.parse(rawText);
         if (!data || typeof data !== 'object' || Array.isArray(data)) return empty;
-        const entry = data[videoId];
-        if (!entry || typeof entry !== 'object') return empty;
-
-        let title = null;
-        if (Array.isArray(entry.titles)) {
-            for (let i = 0; i < entry.titles.length; i++) {
-                const t = entry.titles[i];
-                if (!t || typeof t !== 'object' || t.original === true) continue;
-                const locked = t.locked === true;
-                const votes = Number(t.votes ?? 0);
-                if (!locked && votes < 0) continue;
-                const text = String(t.title || '').replace(DEARROW_TITLE_LEAD_RE, '').trim();
-                if (text) {
-                    title = text;
-                    break;
-                }
-            }
-        }
-
-        let thumbnailTime = null;
-        if (Array.isArray(entry.thumbnails)) {
-            for (let i = 0; i < entry.thumbnails.length; i++) {
-                const th = entry.thumbnails[i];
-                if (!th || typeof th !== 'object' || th.original === true) continue;
-                const locked = th.locked === true;
-                const votes = Number(th.votes ?? 0);
-                if (!locked && votes < 0) continue;
-                const ts = Number(th.timestamp);
-                if (Number.isFinite(ts) && ts >= 0) {
-                    thumbnailTime = ts;
-                    break;
-                }
-            }
-        }
-
-        return { title, thumbnailTime };
+        return parseDearrowEntry(data[videoId]);
     } catch {
         return empty;
     }
+}
+
+function isEditableEventTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const tag = String(target.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (target.isContentEditable === true) return true;
+    try {
+        if (target.closest?.('[contenteditable="true"]')) return true;
+    } catch {}
+    return false;
 }
 
 function buildDearrowThumbnailUrl(videoId, timestamp) {
@@ -2053,8 +2137,83 @@ function createDearrowController({
     const boundErrorEls = typeof WeakSet === 'function' ? new WeakSet() : null;
     let running = 0;
     let activeEnabled = false;
+    let shiftPeekEnabled = true;
+    let peeking = false;
+    let listenersBound = false;
     let rescanTimer = null;
     let destroyed = false;
+
+    const setPeekMode = nextPeek => {
+        const target = Boolean(nextPeek);
+        if (target === peeking) return;
+        peeking = target;
+        if (!doc?.querySelectorAll) return;
+        if (peeking) {
+            const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
+            for (let i = 0; i < applied.length; i++) {
+                const img = applied[i];
+                if (!img) continue;
+                const orig = img.dataset?.stDearrowOrigSrc || '';
+                if (orig) img.src = orig;
+                if (img.dataset) img.dataset.stDearrowPeeking = '1';
+            }
+        } else {
+            const peeked = doc.querySelectorAll('img[data-st-dearrow-peeking="1"]') || [];
+            for (let i = 0; i < peeked.length; i++) {
+                const img = peeked[i];
+                if (!img) continue;
+                if (
+                    activeEnabled &&
+                    img.dataset?.stDearrowApplied === '1' &&
+                    img.dataset?.stDearrowUrl &&
+                    img.dataset?.stDearrowFailed !== '1'
+                ) {
+                    img.src = img.dataset.stDearrowUrl;
+                }
+                if (img.dataset) delete img.dataset.stDearrowPeeking;
+            }
+        }
+    };
+
+    const onKeyDown = ev => {
+        if (destroyed || !activeEnabled || !shiftPeekEnabled) return;
+        if (ev?.code !== 'ShiftLeft' || ev.repeat) return;
+        if (isEditableEventTarget(ev.target)) return;
+        setPeekMode(true);
+    };
+
+    const onKeyUp = ev => {
+        if (!peeking) return;
+        if (ev?.code === 'ShiftLeft' || ev?.key === 'Shift') {
+            setPeekMode(false);
+        }
+    };
+
+    const onResetPeek = () => {
+        if (peeking) setPeekMode(false);
+    };
+
+    const onVisChange = () => {
+        if (peeking && doc?.hidden) setPeekMode(false);
+    };
+
+    const bindListeners = () => {
+        if (listenersBound) return;
+        listenersBound = true;
+        try { win?.addEventListener?.('keydown', onKeyDown, true); } catch {}
+        try { win?.addEventListener?.('keyup', onKeyUp, true); } catch {}
+        try { win?.addEventListener?.('blur', onResetPeek, { passive: true }); } catch {}
+        try { doc?.addEventListener?.('visibilitychange', onVisChange, { passive: true }); } catch {}
+    };
+
+    const unbindListeners = () => {
+        if (!listenersBound) return;
+        listenersBound = false;
+        try { win?.removeEventListener?.('keydown', onKeyDown, true); } catch {}
+        try { win?.removeEventListener?.('keyup', onKeyUp, true); } catch {}
+        try { win?.removeEventListener?.('blur', onResetPeek); } catch {}
+        try { doc?.removeEventListener?.('visibilitychange', onVisChange); } catch {}
+    };
 
     const clearRescanTimer = () => {
         if (!rescanTimer) return;
@@ -2097,7 +2256,7 @@ function createDearrowController({
         if (!targetUrl) return;
         if (img.dataset?.stDearrowFailed === '1' && img.dataset?.stDearrowVid === vid) return;
         const currentSrc = String(img.getAttribute?.('src') || img.src || '');
-        if (!currentSrc || currentSrc === targetUrl) return;
+        if (!currentSrc) return;
         if (!currentSrc.includes('dearrow-thumb.ajay.app') && img.dataset) {
             img.dataset.stDearrowOrigSrc = currentSrc;
         }
@@ -2105,6 +2264,7 @@ function createDearrowController({
         if (!origSrc || origSrc.includes('dearrow-thumb.ajay.app')) return;
         if (img.dataset) {
             img.dataset.stDearrowVid = vid;
+            img.dataset.stDearrowUrl = targetUrl;
             img.dataset.stDearrowApplied = '1';
         }
         if (boundErrorEls && !boundErrorEls.has(img) && typeof img.addEventListener === 'function') {
@@ -2116,10 +2276,17 @@ function createDearrowController({
                 }
                 if (img.dataset) {
                     delete img.dataset.stDearrowApplied;
+                    delete img.dataset.stDearrowPeeking;
+                    delete img.dataset.stDearrowUrl;
                     img.dataset.stDearrowFailed = '1';
                 }
             }, { passive: true });
         }
+        if (peeking) {
+            if (img.dataset) img.dataset.stDearrowPeeking = '1';
+            return;
+        }
+        if (currentSrc === targetUrl) return;
         img.src = targetUrl;
     };
 
@@ -2141,7 +2308,7 @@ function createDearrowController({
                     const keys = Object.keys(parsed);
                     for (let i = 0; i < keys.length; i++) {
                         const k = keys[i];
-                        const entryBranding = parseDearrowBranding(res.text, k);
+                        const entryBranding = parseDearrowEntry(parsed[k]);
                         setCacheEntry(k, entryBranding);
                         if (k === vid) found = entryBranding;
                     }
@@ -2185,6 +2352,8 @@ function createDearrowController({
             if (orig) img.src = orig;
             if (img.dataset) {
                 delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowPeeking;
+                delete img.dataset.stDearrowUrl;
                 delete img.dataset.stDearrowVid;
                 delete img.dataset.stDearrowOrigSrc;
                 delete img.dataset.stDearrowFailed;
@@ -2205,6 +2374,8 @@ function createDearrowController({
             const prevVid = img.dataset?.stDearrowVid || '';
             if (prevVid && prevVid !== vid && img.dataset) {
                 delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowPeeking;
+                delete img.dataset.stDearrowUrl;
                 delete img.dataset.stDearrowFailed;
                 delete img.dataset.stDearrowOrigSrc;
                 img.dataset.stDearrowVid = vid;
@@ -2227,24 +2398,33 @@ function createDearrowController({
     };
 
     return {
-        tick({ enabled = false } = {}) {
+        tick({ enabled = false, shiftPeek = true } = {}) {
             if (destroyed) return false;
             const nextOn = Boolean(enabled);
+            shiftPeekEnabled = Boolean(shiftPeek);
             if (!nextOn) {
                 activeEnabled = false;
+                setPeekMode(false);
                 queue.length = 0;
                 clearRescanTimer();
                 restoreAll();
                 return false;
             }
+            bindListeners();
             activeEnabled = true;
+            if (!shiftPeekEnabled && peeking) {
+                setPeekMode(false);
+            }
             scan();
             return true;
         },
+        isPeeking: () => peeking,
         restoreAll,
         destroy() {
             destroyed = true;
             activeEnabled = false;
+            setPeekMode(false);
+            unbindListeners();
             queue.length = 0;
             pending.clear();
             clearRescanTimer();
@@ -13293,11 +13473,11 @@ const YT_OPT_CSS = `
         display: none !important;
         animation: none !important;
     }
-    html[data-supratube-yt-opt="1"] yt-animated-rolling-number *,
-    html[data-supratube-yt-opt="1"] ytd-browse *,
-    html[data-supratube-yt-opt="1"] ytd-search *,
-    html[data-supratube-yt-opt="1"] ytd-watch-flexy #below *,
-    html[data-supratube-yt-opt="1"] ytd-watch-flexy #secondary * {
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] yt-animated-rolling-number *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-browse *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-search *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-watch-flexy #below *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-watch-flexy #secondary * {
         box-shadow: none !important;
         text-shadow: none !important;
         backdrop-filter: none !important;
@@ -14257,6 +14437,289 @@ function ensureWatchPlayerReady({
     return cancelAll;
 }
 
+function createFramePressureMonitor({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    lateMs = 20,
+    windowSize = 60,
+    strainedAt = 12,
+    easedAt = 3,
+    holdMs = 20000,
+    nowFn = Date.now
+} = {}) {
+    const recent = [];
+    let lateCount = 0;
+    let strained = false;
+    let strainedSince = 0;
+    let rafId = null;
+    let lastTs = 0;
+    let running = false;
+
+    const syncDataset = () => {
+        try {
+            const ds = doc?.documentElement?.dataset;
+            if (!ds) return;
+            if (strained) ds.supratubeFramePressure = '1';
+            else delete ds.supratubeFramePressure;
+        } catch {}
+    };
+
+    const recordFrame = (isLate, now = nowFn()) => {
+        const flag = Boolean(isLate);
+        recent.push(flag);
+        if (flag) lateCount++;
+        if (recent.length > windowSize && recent.shift()) lateCount--;
+        if (!strained && recent.length === windowSize && lateCount >= strainedAt) {
+            strained = true;
+            strainedSince = now;
+            syncDataset();
+        } else if (strained && lateCount <= easedAt && now - strainedSince >= holdMs) {
+            strained = false;
+            strainedSince = 0;
+            syncDataset();
+        }
+        return strained;
+    };
+
+    const onFrame = ts => {
+        if (!running) return;
+        if (lastTs > 0) {
+            const delta = ts - lastTs;
+            if (delta > 0 && delta <= 250) {
+                recordFrame(delta > lateMs, nowFn());
+            }
+        }
+        lastTs = ts;
+        if (typeof win?.requestAnimationFrame === 'function') {
+            rafId = win.requestAnimationFrame(onFrame);
+        } else {
+            running = false;
+            rafId = null;
+        }
+    };
+
+    const start = () => {
+        if (running || typeof win?.requestAnimationFrame !== 'function') return false;
+        running = true;
+        lastTs = 0;
+        rafId = win.requestAnimationFrame(onFrame);
+        return true;
+    };
+
+    const stop = () => {
+        running = false;
+        lastTs = 0;
+        if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+            try { win.cancelAnimationFrame(rafId); } catch {}
+        }
+        rafId = null;
+        strained = false;
+        strainedSince = 0;
+        syncDataset();
+    };
+
+    const reset = () => {
+        recent.length = 0;
+        lateCount = 0;
+        strained = false;
+        strainedSince = 0;
+        lastTs = 0;
+        syncDataset();
+    };
+
+    return {
+        recordFrame,
+        start,
+        stop,
+        reset,
+        isStrained: () => strained
+    };
+}
+
+function createSettledPlayback({ neededSec = 5, aheadSec = 10 } = {}) {
+    let waiting = false;
+    let settled = false;
+    let prevPos = null;
+    let progressSec = 0;
+
+    return {
+        start() {
+            waiting = true;
+            settled = false;
+            prevPos = null;
+            progressSec = 0;
+        },
+        stop() {
+            waiting = false;
+            prevPos = null;
+            progressSec = 0;
+        },
+        isSettled: () => settled,
+        observe({ position = 0, playing = false, buffering = false, decoded = false, bufferedEnd = 0, duration = 0 } = {}) {
+            if (!waiting) return false;
+            const pos = Number(position) || 0;
+            const prev = prevPos;
+            prevPos = pos;
+            if (prev === null) return false;
+            const advance = pos - prev;
+            if (!playing || buffering || !decoded || advance < 0 || advance > 2) {
+                progressSec = 0;
+                return false;
+            }
+            progressSec += advance;
+            if (progressSec < neededSec) return false;
+            const dur = Number(duration) || 0;
+            const bufEnd = Number(bufferedEnd) || 0;
+            const toEnd = dur > 0 && bufEnd >= dur - 1;
+            if (bufEnd - pos < aheadSec && !toEnd) return false;
+            waiting = false;
+            settled = true;
+            return true;
+        }
+    };
+}
+
+function createLongPauseDetector({ afterMs = 30 * 60 * 1000, nowFn = Date.now } = {}) {
+    let pausedAt = null;
+    let pausedVid = '';
+
+    return {
+        observe({ playing = false, videoId = '' } = {}) {
+            const vid = String(videoId || '');
+            if (!vid) return false;
+            if (!playing) {
+                if (pausedVid !== vid) {
+                    pausedVid = vid;
+                    pausedAt = nowFn();
+                }
+                return false;
+            }
+            if (pausedVid === vid && pausedAt !== null) {
+                const elapsed = nowFn() - pausedAt;
+                pausedAt = null;
+                pausedVid = '';
+                return elapsed >= afterMs;
+            }
+            pausedAt = null;
+            pausedVid = '';
+            return false;
+        },
+        reset() {
+            pausedAt = null;
+            pausedVid = '';
+        }
+    };
+}
+
+function createResumePoint({ windowMs = 15000, nowFn = Date.now } = {}) {
+    let position = 0;
+    let observedAt = null;
+    let beforeJump = null;
+    let jumpedAt = null;
+
+    return {
+        start(initialPos = 0) {
+            position = Math.max(0, Number(initialPos) || 0);
+            observedAt = null;
+            beforeJump = null;
+            jumpedAt = null;
+        },
+        observe(nextPos = 0, rate = 1) {
+            const now = nowFn();
+            const pos = Math.max(0, Number(nextPos) || 0);
+            if (observedAt !== null) {
+                const elapsedSec = Math.max(0, (now - observedAt) / 1000);
+                const allowed = elapsedSec * (Number(rate) || 1) + 2;
+                const recentJump = jumpedAt !== null && now - jumpedAt <= windowMs;
+                if (pos - position > allowed && !recentJump) {
+                    beforeJump = position;
+                    jumpedAt = now;
+                }
+            }
+            position = pos;
+            observedAt = now;
+        },
+        current: () => position,
+        beforeFailure() {
+            if (jumpedAt === null || nowFn() - jumpedAt > windowMs || beforeJump === null) {
+                return position;
+            }
+            return beforeJump;
+        }
+    };
+}
+
+function endedEarly(position, duration) {
+    const pos = Number(position) || 0;
+    const dur = Number(duration) || 0;
+    return dur > 30 && pos > 0 && pos < dur - 5;
+}
+
+function createPlaybackRecovery({
+    maxAttempts = 3,
+    windowMs = 120000,
+    stallTimeoutMs = 20000,
+    nowFn = Date.now
+} = {}) {
+    const attempts = [];
+    let pendingPos = null;
+    let observedAt = null;
+    let advancedAt = null;
+    let progressSec = 0;
+
+    const cancelPending = () => {
+        pendingPos = null;
+        observedAt = null;
+        advancedAt = null;
+        progressSec = 0;
+    };
+
+    const reset = () => {
+        attempts.length = 0;
+        cancelPending();
+    };
+
+    return {
+        tryAttempt(position = 0) {
+            const now = nowFn();
+            while (attempts.length && now - attempts[0] > windowMs) {
+                attempts.shift();
+            }
+            if (attempts.length >= maxAttempts) return false;
+            attempts.push(now);
+            pendingPos = Math.max(0, Number(position) || 0);
+            observedAt = now;
+            advancedAt = now;
+            progressSec = 0;
+            return true;
+        },
+        observeProgress({ position = 0, playing = false, buffering = false, decoded = false, rate = 1 } = {}) {
+            if (pendingPos === null) return false;
+            const now = nowFn();
+            const pos = Math.max(0, Number(position) || 0);
+            const elapsedSec = observedAt !== null ? Math.max(0, (now - observedAt) / 1000) : 0;
+            const advance = pos - pendingPos;
+            pendingPos = pos;
+            observedAt = now;
+            const maxAdvance = elapsedSec * (Number(rate) || 1) + 0.5;
+            if (!playing || buffering || !decoded || advance < 0 || advance > maxAdvance) {
+                progressSec = 0;
+                return false;
+            }
+            if (advance === 0) return false;
+            advancedAt = now;
+            progressSec += advance;
+            if (progressSec < 10) return false;
+            reset();
+            return true;
+        },
+        isStalled: () => pendingPos !== null && advancedAt !== null && nowFn() - advancedAt >= stallTimeoutMs,
+        awaitingProgress: () => pendingPos !== null,
+        cancelPending,
+        reset
+    };
+}
+
 function createYouTubeOptimizerController({
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null
@@ -14264,8 +14727,10 @@ function createYouTubeOptimizerController({
     let enabledFlag = true;
     let lastReclaimAt = 0;
     const isEnabled = () => enabledFlag;
+    const framePressure = createFramePressureMonitor({ doc, win });
 
     const disableUi = () => {
+        framePressure.stop();
         try {
             if (doc?.documentElement?.dataset) {
                 delete doc.documentElement.dataset.supratubeYtOpt;
@@ -14275,6 +14740,7 @@ function createYouTubeOptimizerController({
     };
 
     return {
+        framePressure,
         tick({ enabled = true, pathname = '', force = false } = {}) {
             enabledFlag = enabled !== false;
             if (!enabledFlag) {
@@ -14295,6 +14761,7 @@ function createYouTubeOptimizerController({
             installTelemetrySilencer({ win, isEnabled });
             installHiddenTabTimerThrottle({ win, doc, isEnabled });
             installBlankIframeCleaner({ win, doc, isEnabled });
+            framePressure.start();
             if (!isShorts) restoreReclaimedShorts(doc);
             const now = Date.now();
             const intervalMs = isShorts ? 2000 : 3500;
@@ -14335,6 +14802,75 @@ const resolveYouThereFn = () =>
     typeof dismissYouTherePrompt === 'function'
         ? dismissYouTherePrompt
         : null;
+
+const createSafeSettled = () =>
+    typeof createSettledPlayback === 'function'
+        ? createSettledPlayback()
+        : { start() {}, stop() {}, isSettled: () => false, observe: () => false };
+
+const createSafeLongPause = () =>
+    typeof createLongPauseDetector === 'function'
+        ? createLongPauseDetector()
+        : { observe: () => false, reset() {} };
+
+const createSafeResumePoint = () =>
+    typeof createResumePoint === 'function'
+        ? createResumePoint()
+        : { start() {}, observe() {}, current: () => 0, beforeFailure: () => 0 };
+
+const createSafeRecovery = () =>
+    typeof createPlaybackRecovery === 'function'
+        ? createPlaybackRecovery()
+        : { tryAttempt: () => false, observeProgress: () => false, isStalled: () => false, awaitingProgress: () => false, cancelPending() {}, reset() {} };
+
+const getBufferedEndAt = (video, pos) => {
+    try {
+        const ranges = video?.buffered;
+        if (!ranges || !ranges.length) return 0;
+        for (let i = 0; i < ranges.length; i++) {
+            const s = Number(ranges.start(i)) || 0;
+            const e = Number(ranges.end(i)) || 0;
+            if (pos >= s - 0.5 && pos <= e + 0.5) return e;
+        }
+        return Number(ranges.end(ranges.length - 1)) || 0;
+    } catch {
+        return 0;
+    }
+};
+
+const hasOpenConfirmDialog = doc => {
+    try {
+        const dlgs = doc?.querySelectorAll?.('yt-confirm-dialog-renderer, tp-yt-paper-dialog[opened]:not([hidden])') || [];
+        for (let i = 0; i < dlgs.length; i++) {
+            const d = dlgs[i];
+            if (!d || d.hidden || d.style?.display === 'none' || d.closest?.('[hidden]')) continue;
+            return true;
+        }
+    } catch {}
+    return false;
+};
+
+const reloadPlayerAt = (player, vid, startSec) => {
+    if (!player || !vid || typeof player.loadVideoById !== 'function') return false;
+    let listId = '';
+    try {
+        const m = String(location?.href || '').match(/[?&]list=([^&#]+)/);
+        if (m) listId = decodeURIComponent(m[1]);
+    } catch {}
+    const sec = Math.max(0, Math.floor(Number(startSec) || 0));
+    try {
+        if (listId) player.loadVideoById({ videoId: vid, startSeconds: sec, list: listId, listType: 'playlist' });
+        else player.loadVideoById(vid, sec);
+        return true;
+    } catch {
+        try {
+            player.loadVideoById(vid, sec);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+};
 
 const isMasterOn = (settings = S.settings) => settings?.enabled !== false;
 
@@ -14409,6 +14945,11 @@ const S = {
             ? fn({ doc: document, win: window, requestFn: gmRequest })
             : { tick() { return false; }, restoreAll() {}, destroy() {} };
     })(),
+    _settled: createSafeSettled(),
+    _longPause: createSafeLongPause(),
+    _resumePoint: createSafeResumePoint(),
+    _recovery: createSafeRecovery(),
+    _settledPretranscribedVid: '',
     _videoListened: false,
     _adObserver: null,
     _bodyObserver: null,
@@ -14882,6 +15423,11 @@ function onNavigate() {
         S.videoId = vid;
 
         if (vid) {
+            S._settled.start();
+            S._resumePoint.start(0);
+            S._recovery.reset();
+            S._longPause.reset();
+            S._settledPretranscribedVid = '';
             loadSponsorForVideo(vid);
             ensureSBLoop();
             syncIaButton();
@@ -14910,7 +15456,10 @@ function onNavigate() {
         setupObservers();
         runAdPass();
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
-        S._dearrowCtrl.tick({ enabled: S.settings.dearrowThumbnails !== false });
+        S._dearrowCtrl.tick({
+            enabled: S.settings.dearrowThumbnails !== false,
+            shiftPeek: S.settings.dearrowShiftPeek !== false
+        });
         if (!onShorts && isAdBlockOn()) {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: vid });
         }
@@ -14951,6 +15500,9 @@ function teardown() {
     try { S._tdCtrl?.destroy?.(); } catch {}
     try { S._optCtrl?.destroy?.(); } catch {}
     try { S._dearrowCtrl?.destroy?.(); } catch {}
+    S._settled.stop();
+    S._recovery.reset();
+    S._longPause.reset();
     clearFallbackCaptions(document, window);
     stopBackgroundAiPretranscribe(window);
     removeAiSubtitleButtons(document);
@@ -15033,10 +15585,44 @@ function boot() {
             resolveYouThereFn()?.(document, window, { player: getPlayer(), video: getVideo() });
             S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname });
             if (runSlowTick) {
-                S._dearrowCtrl.tick({ enabled: S.settings.dearrowThumbnails !== false });
+                S._dearrowCtrl.tick({
+                    enabled: S.settings.dearrowThumbnails !== false,
+                    shiftPeek: S.settings.dearrowShiftPeek !== false
+                });
             }
             if (runSlowTick && isAdBlockOn()) {
                 dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
+            }
+            if (!onShortsTick && S.videoId) {
+                const p = getPlayer();
+                const v = getVideo();
+                if (p && v && !p.classList?.contains?.('ad-showing') && !p.classList?.contains?.('ad-interrupting') && !hasOpenConfirmDialog(document)) {
+                    const pos = Number(v.currentTime) || 0;
+                    const dur = Number(v.duration) || 0;
+                    const rate = Number(v.playbackRate) || 1;
+                    const playing = !v.paused && !v.ended;
+                    const buffering = (Number(v.readyState) || 0) < 3;
+                    const decoded = (Number(v.readyState) || 0) >= 2;
+                    S._resumePoint.observe(pos, rate);
+                    if (isYtOptEnabled() && S._longPause.observe({ playing, videoId: S.videoId })) {
+                        reloadPlayerAt(p, S.videoId, S._resumePoint.beforeFailure());
+                    } else {
+                        S._recovery.observeProgress({ position: pos, playing, buffering, decoded, rate });
+                        if (isYtOptEnabled() && playing && buffering && S._recovery.isStalled() && S._recovery.tryAttempt(pos)) {
+                            reloadPlayerAt(p, S.videoId, S._resumePoint.beforeFailure());
+                        }
+                    }
+                    const bufferedEnd = getBufferedEndAt(v, pos);
+                    if (
+                        S._settled.observe({ position: pos, playing, buffering, decoded, bufferedEnd, duration: dur }) &&
+                        isTabVisible() &&
+                        S._settledPretranscribedVid !== S.videoId &&
+                        (S.settings.autoSubtitles || S.settings.transcriptDownload !== false)
+                    ) {
+                        S._settledPretranscribedVid = S.videoId;
+                        prefetchTorrentAudioIndex({ videoId: S.videoId, player: p, doc: document, win: window, requestFn: gmRequest });
+                    }
+                }
             }
             if (S.settings.sponsorBlock && S.settings.greenBar && S.sbSegments.length && !document.getElementById('supratube-sb-track')) {
                 refreshProgressBar();
@@ -15108,7 +15694,10 @@ function boot() {
         try { getAntiAdblockRotator(window).disable?.(); } catch {}
         syncAdStylesState(document, false);
         S._optCtrl.tick({ enabled: false });
-        S._dearrowCtrl.tick({ enabled: false });
+        S._dearrowCtrl.tick({ enabled: false, shiftPeek: false });
+        S._settled.stop();
+        S._recovery.reset();
+        S._longPause.reset();
         S.sbSegments = [];
         try { renderGreenProgressBar([], 0, document, false); } catch {}
         stopBackgroundAiPretranscribe(window);
@@ -15133,7 +15722,10 @@ function boot() {
             dismissEnforcement(document, window, { player: getPlayer(), video: getVideo(), videoId: S.videoId });
         }
         S._optCtrl.tick({ enabled: isYtOptEnabled(), pathname: location.pathname, force: true });
-        S._dearrowCtrl.tick({ enabled: S.settings.dearrowThumbnails !== false });
+        S._dearrowCtrl.tick({
+            enabled: S.settings.dearrowThumbnails !== false,
+            shiftPeek: S.settings.dearrowShiftPeek !== false
+        });
         syncThreeDotsMenu();
         startRuntimeLoops();
         onNavigate();
@@ -15152,11 +15744,7 @@ function boot() {
         try {
             localStorage.setItem('supratube_enabled', nextEnabled ? '1' : '0');
             localStorage.setItem('supratube_ad_skip_enabled', isAdBlockOn(nextSettings) ? '1' : '0');
-            localStorage.removeItem('supratube_anti_adblock_enabled');
             localStorage.setItem('supratube_yt_optimizer_enabled', isYtOptEnabled(nextSettings) ? '1' : '0');
-            localStorage.removeItem('supratube_shorts_boost_enabled');
-            localStorage.removeItem('supratube_watch_boost_enabled');
-            localStorage.removeItem('supratube_platform_lite_enabled');
         } catch {}
         if (!nextEnabled) {
             suspendRuntime();
@@ -15167,7 +15755,10 @@ function boot() {
             return;
         }
         S._optCtrl.tick({ enabled: isYtOptEnabled(nextSettings), pathname: location.pathname, force: true });
-        S._dearrowCtrl.tick({ enabled: nextSettings.dearrowThumbnails !== false });
+        S._dearrowCtrl.tick({
+            enabled: nextSettings.dearrowThumbnails !== false,
+            shiftPeek: nextSettings.dearrowShiftPeek !== false
+        });
         syncThreeDotsMenu();
         const activeVid = getVideoId() || S.videoId;
         let restartedAi = false;

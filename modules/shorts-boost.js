@@ -77,11 +77,11 @@ const YT_OPT_CSS = `
         display: none !important;
         animation: none !important;
     }
-    html[data-supratube-yt-opt="1"] yt-animated-rolling-number *,
-    html[data-supratube-yt-opt="1"] ytd-browse *,
-    html[data-supratube-yt-opt="1"] ytd-search *,
-    html[data-supratube-yt-opt="1"] ytd-watch-flexy #below *,
-    html[data-supratube-yt-opt="1"] ytd-watch-flexy #secondary * {
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] yt-animated-rolling-number *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-browse *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-search *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-watch-flexy #below *,
+    html[data-supratube-yt-opt="1"][data-supratube-frame-pressure="1"] ytd-watch-flexy #secondary * {
         box-shadow: none !important;
         text-shadow: none !important;
         backdrop-filter: none !important;
@@ -1041,6 +1041,289 @@ export function ensureWatchPlayerReady({
     return cancelAll;
 }
 
+export function createFramePressureMonitor({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    lateMs = 20,
+    windowSize = 60,
+    strainedAt = 12,
+    easedAt = 3,
+    holdMs = 20000,
+    nowFn = Date.now
+} = {}) {
+    const recent = [];
+    let lateCount = 0;
+    let strained = false;
+    let strainedSince = 0;
+    let rafId = null;
+    let lastTs = 0;
+    let running = false;
+
+    const syncDataset = () => {
+        try {
+            const ds = doc?.documentElement?.dataset;
+            if (!ds) return;
+            if (strained) ds.supratubeFramePressure = '1';
+            else delete ds.supratubeFramePressure;
+        } catch {}
+    };
+
+    const recordFrame = (isLate, now = nowFn()) => {
+        const flag = Boolean(isLate);
+        recent.push(flag);
+        if (flag) lateCount++;
+        if (recent.length > windowSize && recent.shift()) lateCount--;
+        if (!strained && recent.length === windowSize && lateCount >= strainedAt) {
+            strained = true;
+            strainedSince = now;
+            syncDataset();
+        } else if (strained && lateCount <= easedAt && now - strainedSince >= holdMs) {
+            strained = false;
+            strainedSince = 0;
+            syncDataset();
+        }
+        return strained;
+    };
+
+    const onFrame = ts => {
+        if (!running) return;
+        if (lastTs > 0) {
+            const delta = ts - lastTs;
+            if (delta > 0 && delta <= 250) {
+                recordFrame(delta > lateMs, nowFn());
+            }
+        }
+        lastTs = ts;
+        if (typeof win?.requestAnimationFrame === 'function') {
+            rafId = win.requestAnimationFrame(onFrame);
+        } else {
+            running = false;
+            rafId = null;
+        }
+    };
+
+    const start = () => {
+        if (running || typeof win?.requestAnimationFrame !== 'function') return false;
+        running = true;
+        lastTs = 0;
+        rafId = win.requestAnimationFrame(onFrame);
+        return true;
+    };
+
+    const stop = () => {
+        running = false;
+        lastTs = 0;
+        if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+            try { win.cancelAnimationFrame(rafId); } catch {}
+        }
+        rafId = null;
+        strained = false;
+        strainedSince = 0;
+        syncDataset();
+    };
+
+    const reset = () => {
+        recent.length = 0;
+        lateCount = 0;
+        strained = false;
+        strainedSince = 0;
+        lastTs = 0;
+        syncDataset();
+    };
+
+    return {
+        recordFrame,
+        start,
+        stop,
+        reset,
+        isStrained: () => strained
+    };
+}
+
+export function createSettledPlayback({ neededSec = 5, aheadSec = 10 } = {}) {
+    let waiting = false;
+    let settled = false;
+    let prevPos = null;
+    let progressSec = 0;
+
+    return {
+        start() {
+            waiting = true;
+            settled = false;
+            prevPos = null;
+            progressSec = 0;
+        },
+        stop() {
+            waiting = false;
+            prevPos = null;
+            progressSec = 0;
+        },
+        isSettled: () => settled,
+        observe({ position = 0, playing = false, buffering = false, decoded = false, bufferedEnd = 0, duration = 0 } = {}) {
+            if (!waiting) return false;
+            const pos = Number(position) || 0;
+            const prev = prevPos;
+            prevPos = pos;
+            if (prev === null) return false;
+            const advance = pos - prev;
+            if (!playing || buffering || !decoded || advance < 0 || advance > 2) {
+                progressSec = 0;
+                return false;
+            }
+            progressSec += advance;
+            if (progressSec < neededSec) return false;
+            const dur = Number(duration) || 0;
+            const bufEnd = Number(bufferedEnd) || 0;
+            const toEnd = dur > 0 && bufEnd >= dur - 1;
+            if (bufEnd - pos < aheadSec && !toEnd) return false;
+            waiting = false;
+            settled = true;
+            return true;
+        }
+    };
+}
+
+export function createLongPauseDetector({ afterMs = 30 * 60 * 1000, nowFn = Date.now } = {}) {
+    let pausedAt = null;
+    let pausedVid = '';
+
+    return {
+        observe({ playing = false, videoId = '' } = {}) {
+            const vid = String(videoId || '');
+            if (!vid) return false;
+            if (!playing) {
+                if (pausedVid !== vid) {
+                    pausedVid = vid;
+                    pausedAt = nowFn();
+                }
+                return false;
+            }
+            if (pausedVid === vid && pausedAt !== null) {
+                const elapsed = nowFn() - pausedAt;
+                pausedAt = null;
+                pausedVid = '';
+                return elapsed >= afterMs;
+            }
+            pausedAt = null;
+            pausedVid = '';
+            return false;
+        },
+        reset() {
+            pausedAt = null;
+            pausedVid = '';
+        }
+    };
+}
+
+export function createResumePoint({ windowMs = 15000, nowFn = Date.now } = {}) {
+    let position = 0;
+    let observedAt = null;
+    let beforeJump = null;
+    let jumpedAt = null;
+
+    return {
+        start(initialPos = 0) {
+            position = Math.max(0, Number(initialPos) || 0);
+            observedAt = null;
+            beforeJump = null;
+            jumpedAt = null;
+        },
+        observe(nextPos = 0, rate = 1) {
+            const now = nowFn();
+            const pos = Math.max(0, Number(nextPos) || 0);
+            if (observedAt !== null) {
+                const elapsedSec = Math.max(0, (now - observedAt) / 1000);
+                const allowed = elapsedSec * (Number(rate) || 1) + 2;
+                const recentJump = jumpedAt !== null && now - jumpedAt <= windowMs;
+                if (pos - position > allowed && !recentJump) {
+                    beforeJump = position;
+                    jumpedAt = now;
+                }
+            }
+            position = pos;
+            observedAt = now;
+        },
+        current: () => position,
+        beforeFailure() {
+            if (jumpedAt === null || nowFn() - jumpedAt > windowMs || beforeJump === null) {
+                return position;
+            }
+            return beforeJump;
+        }
+    };
+}
+
+export function endedEarly(position, duration) {
+    const pos = Number(position) || 0;
+    const dur = Number(duration) || 0;
+    return dur > 30 && pos > 0 && pos < dur - 5;
+}
+
+export function createPlaybackRecovery({
+    maxAttempts = 3,
+    windowMs = 120000,
+    stallTimeoutMs = 20000,
+    nowFn = Date.now
+} = {}) {
+    const attempts = [];
+    let pendingPos = null;
+    let observedAt = null;
+    let advancedAt = null;
+    let progressSec = 0;
+
+    const cancelPending = () => {
+        pendingPos = null;
+        observedAt = null;
+        advancedAt = null;
+        progressSec = 0;
+    };
+
+    const reset = () => {
+        attempts.length = 0;
+        cancelPending();
+    };
+
+    return {
+        tryAttempt(position = 0) {
+            const now = nowFn();
+            while (attempts.length && now - attempts[0] > windowMs) {
+                attempts.shift();
+            }
+            if (attempts.length >= maxAttempts) return false;
+            attempts.push(now);
+            pendingPos = Math.max(0, Number(position) || 0);
+            observedAt = now;
+            advancedAt = now;
+            progressSec = 0;
+            return true;
+        },
+        observeProgress({ position = 0, playing = false, buffering = false, decoded = false, rate = 1 } = {}) {
+            if (pendingPos === null) return false;
+            const now = nowFn();
+            const pos = Math.max(0, Number(position) || 0);
+            const elapsedSec = observedAt !== null ? Math.max(0, (now - observedAt) / 1000) : 0;
+            const advance = pos - pendingPos;
+            pendingPos = pos;
+            observedAt = now;
+            const maxAdvance = elapsedSec * (Number(rate) || 1) + 0.5;
+            if (!playing || buffering || !decoded || advance < 0 || advance > maxAdvance) {
+                progressSec = 0;
+                return false;
+            }
+            if (advance === 0) return false;
+            advancedAt = now;
+            progressSec += advance;
+            if (progressSec < 10) return false;
+            reset();
+            return true;
+        },
+        isStalled: () => pendingPos !== null && advancedAt !== null && nowFn() - advancedAt >= stallTimeoutMs,
+        awaitingProgress: () => pendingPos !== null,
+        cancelPending,
+        reset
+    };
+}
+
 export function createYouTubeOptimizerController({
     doc = typeof document !== 'undefined' ? document : null,
     win = typeof window !== 'undefined' ? window : null
@@ -1048,8 +1331,10 @@ export function createYouTubeOptimizerController({
     let enabledFlag = true;
     let lastReclaimAt = 0;
     const isEnabled = () => enabledFlag;
+    const framePressure = createFramePressureMonitor({ doc, win });
 
     const disableUi = () => {
+        framePressure.stop();
         try {
             if (doc?.documentElement?.dataset) {
                 delete doc.documentElement.dataset.supratubeYtOpt;
@@ -1059,6 +1344,7 @@ export function createYouTubeOptimizerController({
     };
 
     return {
+        framePressure,
         tick({ enabled = true, pathname = '', force = false } = {}) {
             enabledFlag = enabled !== false;
             if (!enabledFlag) {
@@ -1079,6 +1365,7 @@ export function createYouTubeOptimizerController({
             installTelemetrySilencer({ win, isEnabled });
             installHiddenTabTimerThrottle({ win, doc, isEnabled });
             installBlankIframeCleaner({ win, doc, isEnabled });
+            framePressure.start();
             if (!isShorts) restoreReclaimedShorts(doc);
             const now = Date.now();
             const intervalMs = isShorts ? 2000 : 3500;

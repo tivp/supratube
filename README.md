@@ -3,7 +3,7 @@
 
   # SupraTube
 
-  ![Versión](https://img.shields.io/badge/versión-1.0.62-0f172a?style=flat-square)
+  ![Versión](https://img.shields.io/badge/versión-1.0.63-0f172a?style=flat-square)
   ![Manifest](https://img.shields.io/badge/Manifest-V3-2563eb?style=flat-square)
   ![Navegadores](https://img.shields.io/badge/Chromium-Chrome%20%7C%20Brave%20%7C%20Edge-16a34a?style=flat-square)
   ![Licencia](https://img.shields.io/badge/Licencia-Uso%20personal%20NC--ND-b91c1c?style=flat-square)
@@ -22,7 +22,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para ver Yo
 | 1 | Sin anuncios | Bloquea anuncios, los salta rápido y quita el aviso anti-adblock en reproductor y ventanas. |
 | 2 | YouTube más ligero | Optimiza la carga, los videos y el scroll de Shorts reduciendo trabajo innecesario. |
 | 3 | Patrocinios | Salta menciones pagadas con SponsorBlock y marca esos tramos en verde sobre la barra. |
-| 4 | Miniaturas DeArrow | Cambia miniaturas clickbait por fotogramas reales usando la API pública de DeArrow. |
+| 4 | Miniaturas DeArrow | Cambia miniaturas clickbait con DeArrow y permite ver las originales con Shift Izquierdo. |
 | 5 | Calidad en 1080p | Fija la imagen en 1080p (o 1080p Premium si tu cuenta lo incluye) sin abrir ventanas de pago. |
 | 6 | Audio en tu idioma | Elige tu pista de audio en videos con varios doblajes y respeta si luego cambias de idioma. |
 | 7 | Subtítulos por país | Detecta tu idioma según tu país y activa subtítulos en videos extranjeros, en Watch y en Shorts. |
@@ -50,7 +50,7 @@ SupraTube es una extensión gratuita para Chrome, Brave o Edge hecha para ver Yo
 | Base inicial de bloqueo y saltos | [EasyTube V5](https://greasyfork.org/en/scripts/561432) (`#561432`) | 2pixel | Greasy Fork |
 | Bloqueo temprano y acelerado de anuncios | [All-in-One Video Downloader & Ad Blocker](https://greasyfork.org/scripts/579352-all-in-one-video-downloader-ad-blocker-youtube-tiktok-x-instagram-facebook-more) (`#579352`) | Juls | Greasy Fork |
 | Salto de patrocinios y barra verde | [SponsorBlock](https://sponsor.ajay.app), [SponsorBlock Lite](https://greasyfork.org/scripts/560869-sponsorblock-lite) (`#560869`) y [YT SuperTool](https://greasyfork.org/scripts/604559-yt-supertool) (`#604559`) | Ajay, hxueh y CheemsGalaxy | API / Greasy Fork |
-| Miniaturas DeArrow y mejoras SponsorBlock | [DeArrow](https://dearrow.ajay.app) y [Lumtub](https://github.com/0x696c757a696f/lumtub) | Ajay y Comunidad | API / GitHub |
+| Miniaturas DeArrow, recuperación y fluidez | [DeArrow](https://dearrow.ajay.app) y [Lumtub](https://github.com/0x696c757a696f/lumtub) | Ajay y Comunidad | API / GitHub |
 | Selección segura de 1080p y Premium | [YouTube HD Plus](https://greasyfork.org/scripts/508784-youtube-hd-plus) (`#508784`) y [Youtube HD](https://greasyfork.org/scripts/23661-youtube-hd) (`#23661`) | Fznhq y adisib | Greasy Fork |
 | Control de subtítulos y detección de audio | [YouTube +](https://greasyfork.org/scripts/537017-youtube) (`#537017`), [YouTube Alchemy](https://greasyfork.org/scripts/521686-youtube-alchemy) (`#521686`) y [More YouTube Hotkeys](https://greasyfork.org/scripts/383570-more-youtube-hotkeys) (`#383570`) | diorhc, Tim Macy y jcunews | Greasy Fork |
 | Rescate de pistas ocultas y transcripción | [YouTube Enhancer Tools](https://greasyfork.org/scripts/543423-youtube-%E6%B2%B9%E7%AE%A1%E6%B5%8F%E8%A7%88%E5%8A%A9%E6%89%8B) (`#543423`), [YouTube Subtitle Downloader](https://greasyfork.org/scripts/593216-youtube-subtitle-downloader-current-captions-to-txt) (`#593216`) y [YouTube Force Transcript Loader](https://greasyfork.org/scripts/581415-youtube-force-transcript-loader-debugger-trusted-types-dom) (`#581415`) | RunningCheese, Johnny Chen y User | Greasy Fork |

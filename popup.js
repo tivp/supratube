@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, UPDATE_NOTES, ASR_BENCH_SCORES, pickBestAsrEngineForL
 const SETTINGS_KEY = 'supratube_settings';
 const NATIVE_LANG_KEY = 'supratube_native_lang';
 const POPUP_THEME_KEY = 'supratube_popup_theme';
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.62';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.63';
 let langIconUid = 0;
 
 // Corona dorada SVG tipo emoji (sin emoji Unicode) para el modelo líder según el idioma natal.
@@ -147,6 +147,8 @@ function aplicarEstadoPowerUI(enabled, { syncIcon = true } = {}) {
 const filaTraduccionEl = document.getElementById('fila-idioma-traduccion');
 const aiTranslateCb = checkboxes.find(cb => cb.dataset.setting === 'aiTranslate');
 const aiTranslateLangSel = selects.find(sel => sel.dataset.setting === 'aiTranslateLang');
+const filaDearrowShiftEl = document.getElementById('fila-dearrow-shift-peek');
+const dearrowShiftCb = checkboxes.find(cb => cb.dataset.setting === 'dearrowShiftPeek');
 
 function aplicarTemaPopup(tema) {
     const esDia = tema === 'light';
@@ -444,6 +446,12 @@ function syncTranslateControls(enabled) {
     syncLangPickers();
 }
 
+function syncDearrowControls(enabled) {
+    const isOn = Boolean(enabled);
+    if (dearrowShiftCb) dearrowShiftCb.disabled = !isOn;
+    if (filaDearrowShiftEl) filaDearrowShiftEl.classList.toggle('disabled', !isOn);
+}
+
 let extensionIdActual = '';
 
 function actualizarTarjetaPruebas(engine) {
@@ -490,6 +498,7 @@ function aplicarTogglesDOM(settings) {
     const asrSelect = selects.find(s => s.dataset.setting === 'asrEngine');
     actualizarTarjetaPruebas(asrSelect?.value || merged.asrEngine);
     syncTranslateControls(Boolean(merged.aiTranslate));
+    syncDearrowControls(Boolean(merged.dearrowThumbnails));
     syncLangPickers();
 }
 
@@ -498,6 +507,7 @@ initLangPickers();
 aplicarEstadoPowerUI(true, { syncIcon: false });
 actualizarTarjetaPruebas(DEFAULT_SETTINGS.asrEngine);
 syncTranslateControls(Boolean(DEFAULT_SETTINGS.aiTranslate));
+syncDearrowControls(Boolean(DEFAULT_SETTINGS.dearrowThumbnails));
 
 if (btnPower) {
     btnPower.addEventListener('click', () => {
@@ -525,6 +535,7 @@ for (const el of [...checkboxes, ...selects]) {
         const next = leerTogglesDOM();
         actualizarTarjetaPruebas(next.asrEngine);
         syncTranslateControls(Boolean(next.aiTranslate));
+        syncDearrowControls(Boolean(next.dearrowThumbnails));
         syncLangPickers();
         chrome.storage.local.set({ [SETTINGS_KEY]: next });
     });

@@ -19,6 +19,12 @@ import {
     reclaimYouTubeMedia,
     ensureWatchPlayerReady,
     dismissYouTherePrompt,
+    createFramePressureMonitor,
+    createSettledPlayback,
+    createLongPauseDetector,
+    createResumePoint,
+    createPlaybackRecovery,
+    endedEarly,
     createYouTubeOptimizerController
 } from '../modules/shorts-boost.js';
 
@@ -700,4 +706,75 @@ test('ensureWatchPlayerReady skips loadVideoById and reload when confirm dialog 
     timers[0].fn();
     assert.equal(loadCalled, 0);
     assert.equal(replaced, 0);
+});
+
+test('YT_OPT_CSS scopes wildcard suppression behind frame pressure and createFramePressureMonitor applies hysteresis', () => {
+    const styles = new Map();
+    const doc = {
+        documentElement: { dataset: {} },
+        head: { appendChild(el) { styles.set(el.id, el); } },
+        getElementById: id => styles.get(id) || null,
+        createElement: () => ({ id: '', textContent: '' })
+    };
+    injectOptimizerStyles(doc);
+    const css = styles.get('supratube-yt-opt-css').textContent;
+    assert.match(css, /\[data-supratube-frame-pressure="1"\]\s+ytd-browse \*/);
+    assert.equal(/html\[data-supratube-yt-opt="1"\]\s+ytd-browse \*/.test(css), false);
+
+    let now = 1000;
+    const fp = createFramePressureMonitor({ doc, win: {}, windowSize: 10, strainedAt: 4, easedAt: 1, holdMs: 20000, nowFn: () => now });
+    for (let i = 0; i < 6; i++) fp.recordFrame(false, now);
+    for (let i = 0; i < 4; i++) fp.recordFrame(true, now);
+    assert.equal(fp.isStrained(), true);
+    assert.equal(doc.documentElement.dataset.supratubeFramePressure, '1');
+
+    // Recover frames before holdMs expires -> remains strained
+    now += 5000;
+    for (let i = 0; i < 10; i++) fp.recordFrame(false, now);
+    assert.equal(fp.isStrained(), true);
+
+    // After holdMs -> clears dataset flag cleanly
+    now += 20000;
+    fp.recordFrame(false, now);
+    assert.equal(fp.isStrained(), false);
+    assert.equal(doc.documentElement.dataset.supratubeFramePressure, undefined);
+});
+
+test('Lumtub playback cores: SettledPlayback, LongPause, ResumePoint, PlaybackRecovery, and endedEarly', () => {
+    const settled = createSettledPlayback({ neededSec: 5, aheadSec: 10 });
+    settled.start();
+    assert.equal(settled.observe({ position: 1, playing: true, buffering: false, decoded: true, bufferedEnd: 20, duration: 100 }), false);
+    assert.equal(settled.observe({ position: 2.5, playing: true, buffering: false, decoded: true, bufferedEnd: 20, duration: 100 }), false);
+    assert.equal(settled.observe({ position: 4.5, playing: true, buffering: false, decoded: true, bufferedEnd: 20, duration: 100 }), false);
+    assert.equal(settled.observe({ position: 6.2, playing: true, buffering: false, decoded: true, bufferedEnd: 20, duration: 100 }), true);
+    assert.equal(settled.observe({ position: 7.5, playing: true, buffering: false, decoded: true, bufferedEnd: 20, duration: 100 }), false);
+
+    let now = 0;
+    const lp = createLongPauseDetector({ afterMs: 10000, nowFn: () => now });
+    assert.equal(lp.observe({ playing: false, videoId: 'v1' }), false);
+    now = 12000;
+    assert.equal(lp.observe({ playing: true, videoId: 'v1' }), true);
+    assert.equal(lp.observe({ playing: true, videoId: 'v1' }), false);
+
+    const rp = createResumePoint({ windowMs: 15000, nowFn: () => now });
+    now = 0;
+    rp.start(20);
+    rp.observe(21, 1);
+    now = 1000;
+    rp.observe(180, 1);
+    assert.equal(rp.current(), 180);
+    assert.equal(rp.beforeFailure(), 21);
+    now = 20000;
+    assert.equal(rp.beforeFailure(), 180);
+
+    now = 0;
+    const rec = createPlaybackRecovery({ maxAttempts: 2, windowMs: 60000, stallTimeoutMs: 20000, nowFn: () => now });
+    assert.equal(rec.tryAttempt(10), true);
+    now = 21000;
+    assert.equal(rec.isStalled(), true);
+    assert.equal(rec.tryAttempt(10), true);
+    assert.equal(rec.tryAttempt(10), false);
+    assert.equal(endedEarly(40, 120), true);
+    assert.equal(endedEarly(118, 120), false);
+    assert.equal(endedEarly(10, 20), false);
 });

@@ -161,12 +161,61 @@ export function buildCookieString(name, value, maxAgeSec, domain) {
     return parts.join('; ');
 }
 
+const TRUSTED_YT_DOMAINS = Object.freeze(['googlevideo.com', 'youtube.com', 'ytimg.com']);
+const TIMEDTEXT_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com']);
+
+export function isTrustedYouTubeHost(hostname) {
+    const host = String(hostname || '').trim().toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+        return false;
+    }
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')) return false;
+    const last = host.split('.').pop() || '';
+    if (!/[a-z-]/.test(last) || last.startsWith('0x')) return false;
+    return TRUSTED_YT_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`));
+}
+
+export function sanitizeTimedTextUrl(rawUrl, fmt = '') {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return null;
+    try {
+        const parsed = new URL(raw.startsWith('/') ? `https://www.youtube.com${raw}` : raw);
+        if (parsed.protocol !== 'https:') return null;
+        if (!TIMEDTEXT_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+        if (parsed.pathname !== '/api/timedtext') return null;
+        if (fmt) parsed.searchParams.set('fmt', String(fmt));
+        return parsed.toString();
+    } catch {
+        return null;
+    }
+}
+
+export async function mapLimited(items, limit, worker) {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return [];
+    const cap = Math.max(1, Math.min(list.length, Number(limit) || 1));
+    const results = new Array(list.length);
+    let next = 0;
+    const runWorker = async () => {
+        while (next < list.length) {
+            const idx = next++;
+            results[idx] = await worker(list[idx], idx);
+        }
+    };
+    const runners = [];
+    for (let i = 0; i < cap; i++) runners.push(runWorker());
+    await Promise.all(runners);
+    return results;
+}
+
 export function gmRequest(url, opts = {}) {
     const method = opts.method || 'GET';
     const timeout = Number(opts.timeout) || 10000;
     const headers = opts.headers || { Accept: 'application/json' };
     const payloadBody = opts.body ?? opts.data;
     const responseType = opts.responseType || 'text';
+    const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : 0;
+    const exceedsBytes = size => maxBytes > 0 && size > maxBytes;
     if (typeof GM_xmlhttpRequest === 'function') {
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
@@ -178,10 +227,19 @@ export function gmRequest(url, opts = {}) {
                 anonymous: Boolean(opts.anonymous),
                 responseType,
                 onload(res) {
+                    const text = res.responseText || '';
+                    const base64 = res.responseBase64 || '';
+                    const byteSize = responseType === 'base64'
+                        ? Math.floor((base64.length * 3) / 4)
+                        : text.length;
+                    if (exceedsBytes(byteSize)) {
+                        reject(new Error('Response exceeds maxBytes limit'));
+                        return;
+                    }
                     resolve({
                         status: res.status,
-                        text: res.responseText || '',
-                        base64: res.responseBase64 || ''
+                        text,
+                        base64
                     });
                 },
                 onerror(err) {
@@ -203,8 +261,15 @@ export function gmRequest(url, opts = {}) {
         signal: ctrl?.signal
     })
         .then(async r => {
+            const declaredLen = Number(r.headers?.get?.('content-length') || 0);
+            if (exceedsBytes(declaredLen)) {
+                throw new Error('Response exceeds maxBytes limit');
+            }
             if (responseType === 'base64') {
                 const ab = await r.arrayBuffer();
+                if (exceedsBytes(ab.byteLength)) {
+                    throw new Error('Response exceeds maxBytes limit');
+                }
                 const u8 = new Uint8Array(ab);
                 let bin = '';
                 for (let i = 0; i < u8.length; i += 8192) {
@@ -212,7 +277,11 @@ export function gmRequest(url, opts = {}) {
                 }
                 return { status: r.status, text: '', base64: btoa(bin) };
             }
-            return { status: r.status, text: await r.text(), base64: '' };
+            const text = await r.text();
+            if (exceedsBytes(text.length)) {
+                throw new Error('Response exceeds maxBytes limit');
+            }
+            return { status: r.status, text, base64: '' };
         })
         .finally(() => {
             if (timer) clearTimeout(timer);

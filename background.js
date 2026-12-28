@@ -8,7 +8,7 @@ const SYNC_CHECK_KEY = 'supratube_last_sync_check';
 const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const USER_SCRIPT_ID = 'supratube-github-bundle';
 const MATCHES_YOUTUBE = ['https://www.youtube.com/*', 'https://m.youtube.com/*'];
-const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.62';
+const EXT_VERSION = chrome.runtime?.getManifest?.()?.version || '1.0.63';
 const ICON_PATHS_ON = Object.freeze({
     16: '/icons/icon-16.png',
     48: '/icons/icon-48.png',
@@ -50,6 +50,7 @@ const DEFAULT_SETTINGS_SYNC = {
     adSkip: true,
     sponsorBlock: true,
     dearrowThumbnails: true,
+    dearrowShiftPeek: true,
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,

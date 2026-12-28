@@ -231,3 +231,89 @@ test('createDearrowController fetches by SHA-256 prefix, swaps img, restores on 
     assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
     assert.equal(img.dataset.stDearrowFailed, '1');
 });
+
+test('createDearrowController restores original thumbnails while holding ShiftLeft and reverts on release/blur/hidden', async () => {
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const img = {
+        dataset: {},
+        src: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        addEventListener() {},
+        closest: sel => (sel === 'a[href]' ? { getAttribute: () => '/watch?v=dQw4w9WgXcQ' } : null)
+    };
+    const doc = {
+        hidden: false,
+        addEventListener(ev, fn) { docListeners.set(ev, fn); },
+        removeEventListener(ev) { docListeners.delete(ev); },
+        querySelectorAll: sel => {
+            if (sel === 'img[data-st-dearrow-applied="1"]') {
+                return img.dataset.stDearrowApplied === '1' ? [img] : [];
+            }
+            if (sel === 'img[data-st-dearrow-peeking="1"]') {
+                return img.dataset.stDearrowPeeking === '1' ? [img] : [];
+            }
+            return [img];
+        }
+    };
+    const win = {
+        setTimeout,
+        clearTimeout,
+        addEventListener(ev, fn) { winListeners.set(ev, fn); },
+        removeEventListener(ev) { winListeners.delete(ev); }
+    };
+    const ctrl = createDearrowController({
+        doc,
+        win,
+        requestFn: async () => ({
+            status: 200,
+            text: JSON.stringify({
+                dQw4w9WgXcQ: { thumbnails: [{ timestamp: 15, votes: 1, original: false }] }
+            })
+        })
+    });
+
+    ctrl.tick({ enabled: true, shiftPeek: true });
+    await new Promise(r => setTimeout(r, 220));
+    const daUrl = 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=15';
+    assert.equal(img.src, daUrl);
+
+    // ShiftRight and editable inputs must not trigger peek
+    winListeners.get('keydown')({ code: 'ShiftRight', repeat: false, target: { tagName: 'BODY' } });
+    assert.equal(ctrl.isPeeking(), false);
+    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'INPUT' } });
+    assert.equal(ctrl.isPeeking(), false);
+
+    // Holding ShiftLeft restores originals; releasing restores DeArrow
+    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
+    assert.equal(ctrl.isPeeking(), true);
+    assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    winListeners.get('keyup')({ code: 'ShiftLeft', key: 'Shift' });
+    assert.equal(ctrl.isPeeking(), false);
+    assert.equal(img.src, daUrl);
+
+    // Window blur exits peek
+    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
+    assert.equal(ctrl.isPeeking(), true);
+    winListeners.get('blur')();
+    assert.equal(ctrl.isPeeking(), false);
+    assert.equal(img.src, daUrl);
+
+    // visibilitychange (hidden) exits peek
+    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
+    assert.equal(ctrl.isPeeking(), true);
+    doc.hidden = true;
+    docListeners.get('visibilitychange')();
+    assert.equal(ctrl.isPeeking(), false);
+    assert.equal(img.src, daUrl);
+
+    // Turning shiftPeek off disables ShiftLeft peek cleanly
+    ctrl.tick({ enabled: true, shiftPeek: false });
+    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
+    assert.equal(ctrl.isPeeking(), false);
+    assert.equal(img.src, daUrl);
+
+    ctrl.destroy();
+    assert.equal(winListeners.size, 0);
+    assert.equal(docListeners.size, 0);
+});

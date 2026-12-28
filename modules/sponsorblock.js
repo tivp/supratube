@@ -277,51 +277,66 @@ export function tickSponsorBlock({ video, segments, state, enabled }) {
     }
 }
 
+function parseDearrowEntry(entry) {
+    const empty = { title: null, thumbnailTime: null };
+    if (!entry || typeof entry !== 'object') return empty;
+
+    let title = null;
+    if (Array.isArray(entry.titles)) {
+        for (let i = 0; i < entry.titles.length; i++) {
+            const t = entry.titles[i];
+            if (!t || typeof t !== 'object' || t.original === true) continue;
+            const locked = t.locked === true;
+            const votes = Number(t.votes ?? 0);
+            if (!locked && votes < 0) continue;
+            const text = String(t.title || '').replace(DEARROW_TITLE_LEAD_RE, '').trim();
+            if (text) {
+                title = text;
+                break;
+            }
+        }
+    }
+
+    let thumbnailTime = null;
+    if (Array.isArray(entry.thumbnails)) {
+        for (let i = 0; i < entry.thumbnails.length; i++) {
+            const th = entry.thumbnails[i];
+            if (!th || typeof th !== 'object' || th.original === true) continue;
+            const locked = th.locked === true;
+            const votes = Number(th.votes ?? 0);
+            if (!locked && votes < 0) continue;
+            const ts = Number(th.timestamp);
+            if (Number.isFinite(ts) && ts >= 0) {
+                thumbnailTime = ts;
+                break;
+            }
+        }
+    }
+
+    return { title, thumbnailTime };
+}
+
 export function parseDearrowBranding(rawText, videoId) {
     const empty = { title: null, thumbnailTime: null };
     if (!rawText || !videoId) return empty;
     try {
         const data = JSON.parse(rawText);
         if (!data || typeof data !== 'object' || Array.isArray(data)) return empty;
-        const entry = data[videoId];
-        if (!entry || typeof entry !== 'object') return empty;
-
-        let title = null;
-        if (Array.isArray(entry.titles)) {
-            for (let i = 0; i < entry.titles.length; i++) {
-                const t = entry.titles[i];
-                if (!t || typeof t !== 'object' || t.original === true) continue;
-                const locked = t.locked === true;
-                const votes = Number(t.votes ?? 0);
-                if (!locked && votes < 0) continue;
-                const text = String(t.title || '').replace(DEARROW_TITLE_LEAD_RE, '').trim();
-                if (text) {
-                    title = text;
-                    break;
-                }
-            }
-        }
-
-        let thumbnailTime = null;
-        if (Array.isArray(entry.thumbnails)) {
-            for (let i = 0; i < entry.thumbnails.length; i++) {
-                const th = entry.thumbnails[i];
-                if (!th || typeof th !== 'object' || th.original === true) continue;
-                const locked = th.locked === true;
-                const votes = Number(th.votes ?? 0);
-                if (!locked && votes < 0) continue;
-                const ts = Number(th.timestamp);
-                if (Number.isFinite(ts) && ts >= 0) {
-                    thumbnailTime = ts;
-                    break;
-                }
-            }
-        }
-
-        return { title, thumbnailTime };
+        return parseDearrowEntry(data[videoId]);
     } catch {
         return empty;
     }
+}
+
+function isEditableEventTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const tag = String(target.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (target.isContentEditable === true) return true;
+    try {
+        if (target.closest?.('[contenteditable="true"]')) return true;
+    } catch {}
+    return false;
 }
 
 export function buildDearrowThumbnailUrl(videoId, timestamp) {
@@ -359,8 +374,83 @@ export function createDearrowController({
     const boundErrorEls = typeof WeakSet === 'function' ? new WeakSet() : null;
     let running = 0;
     let activeEnabled = false;
+    let shiftPeekEnabled = true;
+    let peeking = false;
+    let listenersBound = false;
     let rescanTimer = null;
     let destroyed = false;
+
+    const setPeekMode = nextPeek => {
+        const target = Boolean(nextPeek);
+        if (target === peeking) return;
+        peeking = target;
+        if (!doc?.querySelectorAll) return;
+        if (peeking) {
+            const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
+            for (let i = 0; i < applied.length; i++) {
+                const img = applied[i];
+                if (!img) continue;
+                const orig = img.dataset?.stDearrowOrigSrc || '';
+                if (orig) img.src = orig;
+                if (img.dataset) img.dataset.stDearrowPeeking = '1';
+            }
+        } else {
+            const peeked = doc.querySelectorAll('img[data-st-dearrow-peeking="1"]') || [];
+            for (let i = 0; i < peeked.length; i++) {
+                const img = peeked[i];
+                if (!img) continue;
+                if (
+                    activeEnabled &&
+                    img.dataset?.stDearrowApplied === '1' &&
+                    img.dataset?.stDearrowUrl &&
+                    img.dataset?.stDearrowFailed !== '1'
+                ) {
+                    img.src = img.dataset.stDearrowUrl;
+                }
+                if (img.dataset) delete img.dataset.stDearrowPeeking;
+            }
+        }
+    };
+
+    const onKeyDown = ev => {
+        if (destroyed || !activeEnabled || !shiftPeekEnabled) return;
+        if (ev?.code !== 'ShiftLeft' || ev.repeat) return;
+        if (isEditableEventTarget(ev.target)) return;
+        setPeekMode(true);
+    };
+
+    const onKeyUp = ev => {
+        if (!peeking) return;
+        if (ev?.code === 'ShiftLeft' || ev?.key === 'Shift') {
+            setPeekMode(false);
+        }
+    };
+
+    const onResetPeek = () => {
+        if (peeking) setPeekMode(false);
+    };
+
+    const onVisChange = () => {
+        if (peeking && doc?.hidden) setPeekMode(false);
+    };
+
+    const bindListeners = () => {
+        if (listenersBound) return;
+        listenersBound = true;
+        try { win?.addEventListener?.('keydown', onKeyDown, true); } catch {}
+        try { win?.addEventListener?.('keyup', onKeyUp, true); } catch {}
+        try { win?.addEventListener?.('blur', onResetPeek, { passive: true }); } catch {}
+        try { doc?.addEventListener?.('visibilitychange', onVisChange, { passive: true }); } catch {}
+    };
+
+    const unbindListeners = () => {
+        if (!listenersBound) return;
+        listenersBound = false;
+        try { win?.removeEventListener?.('keydown', onKeyDown, true); } catch {}
+        try { win?.removeEventListener?.('keyup', onKeyUp, true); } catch {}
+        try { win?.removeEventListener?.('blur', onResetPeek); } catch {}
+        try { doc?.removeEventListener?.('visibilitychange', onVisChange); } catch {}
+    };
 
     const clearRescanTimer = () => {
         if (!rescanTimer) return;
@@ -403,7 +493,7 @@ export function createDearrowController({
         if (!targetUrl) return;
         if (img.dataset?.stDearrowFailed === '1' && img.dataset?.stDearrowVid === vid) return;
         const currentSrc = String(img.getAttribute?.('src') || img.src || '');
-        if (!currentSrc || currentSrc === targetUrl) return;
+        if (!currentSrc) return;
         if (!currentSrc.includes('dearrow-thumb.ajay.app') && img.dataset) {
             img.dataset.stDearrowOrigSrc = currentSrc;
         }
@@ -411,6 +501,7 @@ export function createDearrowController({
         if (!origSrc || origSrc.includes('dearrow-thumb.ajay.app')) return;
         if (img.dataset) {
             img.dataset.stDearrowVid = vid;
+            img.dataset.stDearrowUrl = targetUrl;
             img.dataset.stDearrowApplied = '1';
         }
         if (boundErrorEls && !boundErrorEls.has(img) && typeof img.addEventListener === 'function') {
@@ -422,10 +513,17 @@ export function createDearrowController({
                 }
                 if (img.dataset) {
                     delete img.dataset.stDearrowApplied;
+                    delete img.dataset.stDearrowPeeking;
+                    delete img.dataset.stDearrowUrl;
                     img.dataset.stDearrowFailed = '1';
                 }
             }, { passive: true });
         }
+        if (peeking) {
+            if (img.dataset) img.dataset.stDearrowPeeking = '1';
+            return;
+        }
+        if (currentSrc === targetUrl) return;
         img.src = targetUrl;
     };
 
@@ -447,7 +545,7 @@ export function createDearrowController({
                     const keys = Object.keys(parsed);
                     for (let i = 0; i < keys.length; i++) {
                         const k = keys[i];
-                        const entryBranding = parseDearrowBranding(res.text, k);
+                        const entryBranding = parseDearrowEntry(parsed[k]);
                         setCacheEntry(k, entryBranding);
                         if (k === vid) found = entryBranding;
                     }
@@ -491,6 +589,8 @@ export function createDearrowController({
             if (orig) img.src = orig;
             if (img.dataset) {
                 delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowPeeking;
+                delete img.dataset.stDearrowUrl;
                 delete img.dataset.stDearrowVid;
                 delete img.dataset.stDearrowOrigSrc;
                 delete img.dataset.stDearrowFailed;
@@ -511,6 +611,8 @@ export function createDearrowController({
             const prevVid = img.dataset?.stDearrowVid || '';
             if (prevVid && prevVid !== vid && img.dataset) {
                 delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowPeeking;
+                delete img.dataset.stDearrowUrl;
                 delete img.dataset.stDearrowFailed;
                 delete img.dataset.stDearrowOrigSrc;
                 img.dataset.stDearrowVid = vid;
@@ -533,24 +635,33 @@ export function createDearrowController({
     };
 
     return {
-        tick({ enabled = false } = {}) {
+        tick({ enabled = false, shiftPeek = true } = {}) {
             if (destroyed) return false;
             const nextOn = Boolean(enabled);
+            shiftPeekEnabled = Boolean(shiftPeek);
             if (!nextOn) {
                 activeEnabled = false;
+                setPeekMode(false);
                 queue.length = 0;
                 clearRescanTimer();
                 restoreAll();
                 return false;
             }
+            bindListeners();
             activeEnabled = true;
+            if (!shiftPeekEnabled && peeking) {
+                setPeekMode(false);
+            }
             scan();
             return true;
         },
+        isPeeking: () => peeking,
         restoreAll,
         destroy() {
             destroyed = true;
             activeEnabled = false;
+            setPeekMode(false);
+            unbindListeners();
             queue.length = 0;
             pending.clear();
             clearRescanTimer();

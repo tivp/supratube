@@ -27,6 +27,7 @@
         adSkip: true,
         sponsorBlock: true,
         dearrowThumbnails: true,
+        dearrowShiftPeek: true,
         greenBar: true,
         auto1080p: true,
         autoSubtitles: true,
@@ -59,6 +60,9 @@
         merged.ytOptimizer = ytOptEnabled;
         merged.dearrowThumbnails = raw && typeof raw === 'object' && 'dearrowThumbnails' in raw
             ? raw.dearrowThumbnails !== false
+            : true;
+        merged.dearrowShiftPeek = raw && typeof raw === 'object' && 'dearrowShiftPeek' in raw
+            ? raw.dearrowShiftPeek !== false
             : true;
         if (document.documentElement) {
             document.documentElement.dataset.supratubeBridge = '1';

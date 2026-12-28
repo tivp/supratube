@@ -13,7 +13,10 @@ import {
     extractLangFromAudioTrackId,
     readCookie,
     buildCookieString,
-    gmRequest
+    gmRequest,
+    isTrustedYouTubeHost,
+    sanitizeTimedTextUrl,
+    mapLimited
 } from '../modules/utils.js';
 
 test('ORDEN_MODULOS lists all 11 runtime modules ending with main.js', () => {
@@ -35,6 +38,7 @@ test('ORDEN_MODULOS lists all 11 runtime modules ending with main.js', () => {
     assert.equal(DEFAULT_SETTINGS.ytOptimizer, true);
     assert.equal(DEFAULT_SETTINGS.sponsorBlock, true);
     assert.equal(DEFAULT_SETTINGS.dearrowThumbnails, true);
+    assert.equal(DEFAULT_SETTINGS.dearrowShiftPeek, true);
     assert.equal(DEFAULT_SETTINGS.greenBar, true);
     assert.equal(DEFAULT_SETTINGS.auto1080p, true);
     assert.equal(DEFAULT_SETTINGS.autoSubtitles, true);
@@ -141,6 +145,54 @@ test('gmRequest forwards POST body to both GM_xmlhttpRequest and fetch', async (
         assert.equal(fetchRes.status, 200);
         assert.equal(seenFetch.url, 'https://translate.googleapis.com/translate_a/single');
         assert.equal(seenFetch.init.body, 'q=hola');
+    } finally {
+        if (prevGm === undefined) delete globalThis.GM_xmlhttpRequest;
+        else globalThis.GM_xmlhttpRequest = prevGm;
+        globalThis.fetch = prevFetch;
+    }
+});
+
+test('isTrustedYouTubeHost, sanitizeTimedTextUrl, mapLimited, and gmRequest maxBytes behave cleanly', async () => {
+    assert.equal(isTrustedYouTubeHost('www.youtube.com'), true);
+    assert.equal(isTrustedYouTubeHost('rr1---sn.googlevideo.com'), true);
+    assert.equal(isTrustedYouTubeHost('i.ytimg.com'), true);
+    assert.equal(isTrustedYouTubeHost('evil-youtube.com'), false);
+    assert.equal(isTrustedYouTubeHost('localhost'), false);
+    assert.equal(isTrustedYouTubeHost('127.0.0.1'), false);
+
+    assert.equal(
+        sanitizeTimedTextUrl('/api/timedtext?v=abc&lang=es', 'vtt'),
+        'https://www.youtube.com/api/timedtext?v=abc&lang=es&fmt=vtt'
+    );
+    assert.equal(sanitizeTimedTextUrl('https://evil.example/api/timedtext?v=abc', 'vtt'), null);
+    assert.equal(sanitizeTimedTextUrl('http://www.youtube.com/api/timedtext?v=abc', 'vtt'), null);
+    assert.equal(sanitizeTimedTextUrl('https://www.youtube.com/watch?v=abc', 'vtt'), null);
+
+    let active = 0;
+    let maxSeen = 0;
+    const out = await mapLimited([10, 20, 30, 40, 50], 2, async v => {
+        active++;
+        if (active > maxSeen) maxSeen = active;
+        await new Promise(r => setTimeout(r, 5));
+        active--;
+        return v * 2;
+    });
+    assert.deepEqual(out, [20, 40, 60, 80, 100]);
+    assert.equal(maxSeen, 2);
+
+    const prevFetch = globalThis.fetch;
+    const prevGm = globalThis.GM_xmlhttpRequest;
+    try {
+        delete globalThis.GM_xmlhttpRequest;
+        globalThis.fetch = async () => ({
+            status: 200,
+            headers: { get: () => '100' },
+            text: async () => 'x'.repeat(100)
+        });
+        await assert.rejects(
+            () => gmRequest('https://sponsor.ajay.app/test', { maxBytes: 50, anonymous: true }),
+            /maxBytes/
+        );
     } finally {
         if (prevGm === undefined) delete globalThis.GM_xmlhttpRequest;
         else globalThis.GM_xmlhttpRequest = prevGm;
