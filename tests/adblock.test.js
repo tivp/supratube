@@ -134,24 +134,24 @@ test('stripEnforcementPayload removes modern bkaEnforcement and enforcement acti
     assert.equal(isAntiAdblockText('Guardar en lista de reproducción'), false);
 });
 
-test('installLayer0AdPrune traps ytInitialData, JSON.parse enforcement payloads, and Promise onAbnormalityDetected', async () => {
+test('installLayer0AdPrune traps ytInitialPlayerResponse and JSON.parse enforcement payloads without patching ytInitialData or Promise.prototype.then', async () => {
     class FakePromise {
         constructor(v) { this.v = v; }
     }
-    FakePromise.prototype.then = function (onFulfilled) {
+    const origThen = function (onFulfilled) {
         return typeof onFulfilled === 'function' ? onFulfilled(this.v) : this.v;
     };
+    FakePromise.prototype.then = origThen;
     const fakeJson = { parse: JSON.parse };
+    const initialDataObj = { auxiliaryUi: { messageRenderers: { bkaEnforcementMessageViewModel: { isVisible: true } } } };
     const fakeWin = {
-        ytInitialData: { auxiliaryUi: { messageRenderers: { bkaEnforcementMessageViewModel: { isVisible: true } } } },
+        ytInitialData: initialDataObj,
         ytInitialPlayerResponse: { adPlacements: [{ id: 1 }] },
         JSON: fakeJson,
         Promise: FakePromise
     };
 
     installLayer0AdPrune(fakeWin);
-    // Reset module guard is not exposed, so test directly on a fresh window object if needed:
-    // Verify via stripEnforcementPayload on parsed JSON as well when already installed in same process.
     const raw = JSON.stringify({
         pad: 'x'.repeat(180),
         actions: [{ openPopupAction: { popup: { enforcementMessageViewModel: { message: 'Ad blocker detected' } } } }],
@@ -160,25 +160,9 @@ test('installLayer0AdPrune traps ytInitialData, JSON.parse enforcement payloads,
     const parsed = fakeWin.JSON.parse(raw);
     assert.equal(parsed.keep, true);
     assert.equal(fakeWin.__supratubeLayer0Pruned, true);
-    assert.equal('bkaEnforcementMessageViewModel' in fakeWin.ytInitialData.auxiliaryUi.messageRenderers, false);
     assert.equal('adPlacements' in fakeWin.ytInitialPlayerResponse, false);
-
-    fakeWin.ytInitialData = {
-        auxiliaryUi: { messageRenderers: { enforcementMessageViewModel: { blocked: true } } },
-        keep: 1
-    };
-    assert.equal('enforcementMessageViewModel' in fakeWin.ytInitialData.auxiliaryUi.messageRenderers, false);
-    assert.equal(fakeWin.ytInitialData.keep, 1);
-
-    let abnormalTriggered = false;
-    let normalValue = 0;
-    fakeWin.Promise.prototype.then.call(new FakePromise(1), function () {
-        const onAbnormalityDetected = () => { abnormalTriggered = true; };
-        onAbnormalityDetected();
-    });
-    fakeWin.Promise.prototype.then.call(new FakePromise(7), v => { normalValue = v; });
-    assert.equal(abnormalTriggered, false);
-    assert.equal(normalValue, 7);
+    assert.equal(fakeWin.ytInitialData, initialDataObj);
+    assert.equal(fakeWin.Promise.prototype.then, origThen);
 });
 
 test('dismissEnforcement kills allowlist wizard modal without clicking unsafe buttons, keeps ytd-popup-container, and resumes video', () => {
@@ -475,13 +459,14 @@ test('dismissEnforcement rotates out of 3037019 error screen natively and caps a
     };
     const win = {
         setTimeout: () => 0,
-        ytcfg: { data_: { EXPERIMENT_FLAGS: { web_streaming_watch: true } } }
+        ytcfg: { data_: { EXPERIMENT_FLAGS: { web_streaming_watch: true, web_enable_ad_enforcement: true } } }
     };
 
     const rot = getAntiAdblockRotator(win);
     assert.equal(rot.state, 'param_first');
     assert.equal(dismissEnforcement(doc, win, { player, video }), true);
-    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_enable_ad_enforcement, false);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, true);
     assert.equal(rot.state, 'param_first');
     assert.equal(errScreen.style.display, 'none');
     assert.deepEqual(loads, [{ vid: 'UZKQAIE1-Zs', sec: 23 }]);
@@ -528,9 +513,8 @@ test('isAntiAdblockText and dismissEnforcement remove "¿El video se interrumpe?
     assert.equal(toastRemoved, true);
 });
 
-test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send (string & array), and JSON.parse fixes', () => {
+test('installLayer0AdPrune hooks TextEncoder, JSON.stringify, XHR.send (string & array), and JSON.parse fixes without wrapping Request or web_streaming_watch', () => {
     const seenEncoded = [];
-    const seenReqBodies = [];
     const seenXhrBodies = [];
     class FakeTE {
         encode(str) {
@@ -542,7 +526,6 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
         constructor(url, init) {
             this.url = url;
             this.body = init?.body;
-            seenReqBodies.push(init?.body || '');
         }
     }
     class FakeXHR {
@@ -572,7 +555,8 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
     // Re-run via a fresh module import query string to bypass process-wide _layer0Installed flag:
     return import('../modules/adblock.js?ch4=1').then(({ installLayer0AdPrune: installFresh, getAntiAdblockRotator: getRot }) => {
         installFresh(fakeWin);
-        assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
+        assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, true);
+        assert.equal(fakeWin.Request, FakeRequest);
 
         // 1. TextEncoder.prototype.encode
         new fakeWin.TextEncoder().encode(samplePayload());
@@ -580,12 +564,7 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
         assert.equal(teParsed.params, 'eAFgAQ');
         assert.equal(teParsed.playbackContext.params, 'eAFgAQ');
 
-        // 2. Request constructor
-        new fakeWin.Request('https://www.youtube.com/youtubei/v1/player', { method: 'POST', body: samplePayload() });
-        const reqParsed = JSON.parse(seenReqBodies[0]);
-        assert.equal(reqParsed.params, 'eAFgAQ');
-
-        // 3. JSON.stringify
+        // 2. JSON.stringify
         const obj = {
             context: { client: { clientName: 'WEB' } },
             playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=UZKQAIE1-Zs' } }
@@ -593,7 +572,7 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
         const outObj = JSON.parse(fakeWin.JSON.stringify(obj));
         assert.equal(outObj.params, 'eAFgAQ');
 
-        // 4. XHR.send (string and array)
+        // 3. XHR.send (string and array)
         const x1 = new fakeWin.XMLHttpRequest();
         x1.open('POST', 'https://www.youtube.com/youtubei/v1/player');
         x1.send(samplePayload());
@@ -604,7 +583,7 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
         x2.send([samplePayload()]);
         assert.equal(JSON.parse(seenXhrBodies[1][0]).params, 'eAFgAQ');
 
-        // 5. JSON.parse param_first muteOnStart/youThereRenderer cleanup
+        // 4. JSON.parse param_first muteOnStart/youThereRenderer cleanup
         const parsed1 = fakeWin.JSON.parse(JSON.stringify({
             responseContext: {},
             playabilityStatus: { status: 'OK' },
@@ -614,7 +593,7 @@ test('installLayer0AdPrune hooks TextEncoder, Request, JSON.stringify, XHR.send 
         assert.equal('muteOnStart' in parsed1.playerConfig.audioConfig, false);
         assert.equal('youThereRenderer' in parsed1.messages[0], false);
 
-        // 6. JSON.parse ad_type granularVariableSpeedConfig unlock
+        // 5. JSON.parse ad_type granularVariableSpeedConfig unlock
         getRot(fakeWin).state = 'ad_type';
         const parsed2 = fakeWin.JSON.parse(JSON.stringify({
             responseContext: {},
@@ -691,18 +670,19 @@ test('installLayer0AdPrune fast-skips clean reel_item_watch JSON without re-seri
     assert.deepEqual(parsed.entries.map(e => e.command.reelWatchEndpoint.videoId), ['keepMe']);
 });
 
-test('page-hook.js ytcfg.set wrapper keeps web_streaming_watch disabled after late ytcfg.set calls', async () => {
+test('page-hook.js leaves ytcfg, Promise.prototype.then, and Request untouched while applying cosmetic perf flags', async () => {
     const fs = await import('node:fs');
     const vm = await import('node:vm');
     const code = fs.readFileSync(new URL('../page-hook.js', import.meta.url), 'utf8');
     const ytcfgObj = {
-        data_: { EXPERIMENT_FLAGS: { web_streaming_watch: true } },
+        data_: { EXPERIMENT_FLAGS: { web_streaming_watch: true, web_animated_actions: true } },
         set(patch) {
             if (patch?.EXPERIMENT_FLAGS) {
                 Object.assign(this.data_.EXPERIMENT_FLAGS, patch.EXPERIMENT_FLAGS);
             }
         }
     };
+    const origThen = Promise.prototype.then;
     const fakeWin = {
         top: null,
         self: null,
@@ -744,10 +724,10 @@ test('page-hook.js ytcfg.set wrapper keeps web_streaming_watch disabled after la
         Function
     }), { filename: 'page-hook.js' });
 
-    assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
-    fakeWin.ytcfg.set({ EXPERIMENT_FLAGS: { web_streaming_watch: true, web_animated_actions: true } });
-    assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false);
+    assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, true);
     assert.equal(fakeWin.ytcfg.data_.EXPERIMENT_FLAGS.web_animated_actions, false);
+    assert.equal(fakeWin.Promise.prototype.then, origThen);
+    assert.equal(fakeWin.__supratubeBlankIframeCleaner, undefined);
 });
 
 test('dismissEnforcement never removes yt-confirm-dialog-renderer or kicks loadVideoById during ¿Sigues ahí? prompt', () => {

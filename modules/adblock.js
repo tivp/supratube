@@ -1,7 +1,7 @@
 import { AD_PRUNE_KEYS, AD_RENDERER_KEYS, SKIP_SELECTORS, ENFORCEMENT_SELS, ENFORCEMENT_OBJ_KEYS } from './config.js';
 
-const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|reel\/reel_watch_sequence|browse|search|guide)/;
-const API_FAST_SKIP_RE = /\/youtubei\/v1\/(reel\/reel_item_watch|reel\/reel_watch_sequence|next|browse|search|guide)/;
+const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|reel\/reel_watch_sequence)/;
+const API_FAST_SKIP_RE = /\/youtubei\/v1\/(reel\/reel_item_watch|reel\/reel_watch_sequence|next)/;
 const AD_PAYLOAD_FAST_RE = /adPlacements|playerAds|adSlots|adBreakHeartbeatParams|adSlotRenderer|displayAdRenderer|promotedSparkles|inFeedAdLayout|actionCompanionAdRenderer|videoMastheadAdV3Renderer|promotedVideoRenderer|searchPyvRenderer|bannerPromoRenderer|mealbarPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|enforcementMessageViewModel|upsellDialogRenderer|adClientParams|openPopupAction|showDialogCommand|modalWithTitleAndButtonRenderer|enforcement|interstitial|youThereRenderer/;
 const ANTI_ADBLOCK_TEXT_RE = /bloqueador(?:es)?\s+de\s+anuncios|infringen\s+las\s+condiciones|cu[aá]l\s+de\s+estas\s+extensiones\s+tiene|no\s+ejecutar\s+en\s+p[aá]ginas\s+de\s+este\s+sitio|permitir\s+anuncios\s+de\s+youtube|reproductor\s+de\s+video\s+se\s+bloquear[aá]|el\s+v[ií]deo\s+se\s+interrumpe|v[ií]deo\s+se\s+interrumpe|ad\s*blocker|which\s+of\s+these\s+extensions\s+do\s+you\s+have|allow\s+youtube\s+ads|violates?\s+youtube'?s\s+terms|video\s+player\s+will\s+be\s+blocked|experiencing\s+interruptions|ublock\s+origin[\s\S]{0,80}adblock|adblock\s+plus[\s\S]{0,80}ublock|блокировщик|广告拦截|help\.youtube\.com\/answer\/14746816|support\.google\.com\/youtube\/answer\/3037019|hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
 const YOU_THERE_TEXT_RE = /sigues\s+ah[ií]|seguir\s+viendo|continue\s+watching|video\s+paused|v[ií]deo\s+en\s+pausa|still\s+watching|are\s+you\s+still\s+there|вы\s+ещ[её]\s+здесь|还在观看|視聴を続けますか/i;
@@ -504,7 +504,6 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
         } catch {}
     };
     trapInitialObj('ytInitialPlayerResponse');
-    trapInitialObj('ytInitialData');
 
     try {
         const respProto = win.Response?.prototype;
@@ -541,28 +540,6 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             };
             wrappedEncode.__supratubeTextEncoderTrapped = true;
             teProto.encode = wrappedEncode;
-        }
-    } catch {}
-
-    // Request constructor outbound hook
-    try {
-        const NativeRequest = win.Request;
-        if (NativeRequest && !NativeRequest.__supratubeRequestTrapped && typeof Proxy === 'function') {
-            const wrappedRequest = new Proxy(NativeRequest, {
-                construct(Target, args, newTarget) {
-                    try {
-                        const url = args[0];
-                        const init = args[1];
-                        if (typeof url === 'string' && url.includes('youtubei') && init && typeof init.body === 'string') {
-                            const nb = rewriteOutboundBody(init.body);
-                            if (nb) args[1] = { ...init, body: nb };
-                        }
-                    } catch {}
-                    return Reflect.construct(Target, args, newTarget);
-                }
-            });
-            wrappedRequest.__supratubeRequestTrapped = true;
-            win.Request = wrappedRequest;
         }
     } catch {}
 
@@ -643,35 +620,6 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
     } catch {}
 
     try {
-        if (win.Promise?.prototype?.then && !win.Promise.prototype.then.__supratubeAbnTrap && !win.__supratubeAbnTrap) {
-            win.__supratubeAbnTrap = true;
-            const origThen = win.Promise.prototype.then;
-            const checkedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
-            const blockedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
-            const noop = function () {};
-            const wrappedThen = function (onFulfilled, onRejected) {
-                if (typeof onFulfilled === 'function') {
-                    if (blockedFns?.has(onFulfilled)) {
-                        return origThen.call(this, noop, onRejected);
-                    }
-                    if (!checkedFns?.has(onFulfilled)) {
-                        checkedFns?.add(onFulfilled);
-                        try {
-                            if (Function.prototype.toString.call(onFulfilled).includes('onAbnormalityDetected')) {
-                                blockedFns?.add(onFulfilled);
-                                return origThen.call(this, noop, onRejected);
-                            }
-                        } catch {}
-                    }
-                }
-                return origThen.apply(this, arguments);
-            };
-            wrappedThen.__supratubeAbnTrap = true;
-            win.Promise.prototype.then = wrappedThen;
-        }
-    } catch {}
-
-    try {
         if (typeof win.setTimeout === 'function' && !win.setTimeout.__supratubeTimeoutTrap && !win.__supratubeTimeoutTrap) {
             win.__supratubeTimeoutTrap = true;
             const origSetTimeout = win.setTimeout;
@@ -689,33 +637,6 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
             };
             wrappedTimeout.__supratubeTimeoutTrap = true;
             win.setTimeout = wrappedTimeout;
-        }
-    } catch {}
-
-    try {
-        const nodeProto = win.Node?.prototype;
-        if (nodeProto && typeof nodeProto.appendChild === 'function' && !nodeProto.appendChild.__supratubeIframeGuard && !nodeProto.__supratubeIframeGuard) {
-            nodeProto.__supratubeIframeGuard = true;
-            const origAppend = nodeProto.appendChild;
-            const wrappedAppend = function (node) {
-                const out = origAppend.apply(this, arguments);
-                if (out && out.tagName === 'IFRAME' && out.src === 'about:blank' && out.contentWindow) {
-                    try {
-                        if (typeof win.fetch === 'function') out.contentWindow.fetch = win.fetch;
-                        if (win.Request) out.contentWindow.Request = win.Request;
-                    } catch {}
-                }
-                return out;
-            };
-            wrappedAppend.__supratubeIframeGuard = true;
-            nodeProto.appendChild = wrappedAppend;
-        }
-    } catch {}
-
-    try {
-        const flags = win.ytcfg?.data_?.EXPERIMENT_FLAGS;
-        if (flags && typeof flags === 'object' && isAdBlockActive(win)) {
-            flags.web_streaming_watch = false;
         }
     } catch {}
 
@@ -747,6 +668,7 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                                 pruneByMode(parsed);
                                 const headers = new Headers(resp.headers);
                                 headers.delete('content-length');
+                                headers.delete('content-encoding');
                                 const outResp = new Response(nativeStringify(parsed), {
                                     status: resp.status,
                                     statusText: resp.statusText,
@@ -985,7 +907,6 @@ export function dismissEnforcement(
         if (flags && typeof flags === 'object') {
             if ('web_enable_ad_enforcement' in flags) flags.web_enable_ad_enforcement = false;
             if ('kevlar_adblock_enforcement' in flags) flags.kevlar_adblock_enforcement = false;
-            flags.web_streaming_watch = false;
         }
     } catch {}
 

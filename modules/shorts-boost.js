@@ -10,12 +10,7 @@ export const YT_OPT_FLAGS = Object.freeze({
     kevlar_watch_cinematics_invisible: false,
     web_cinematic_theater_mode: false,
     web_cinematic_fullscreen: false,
-    web_cinematic_masthead: false,
-    enable_cinematic_blur_desktop_loading: false,
-    kevlar_refresh_on_theme_change: false,
-    web_enable_ab_rsp_cl: false,
-    web_ensure_monotonic_history_timestamps: true,
-    live_chat_web_debounce_context_menu_requests: false
+    web_cinematic_masthead: false
 });
 
 const YT_OPT_CSS_ID = 'supratube-yt-opt-css';
@@ -69,11 +64,7 @@ const YT_OPT_CSS = `
     html[data-supratube-yt-opt="1"] tp-yt-paper-ripple,
     html[data-supratube-yt-opt="1"] .yt-spec-touch-feedback-shape,
     html[data-supratube-yt-opt="1"] lottie-player,
-    html[data-supratube-yt-opt="1"] .smartimation__border,
-    html[data-supratube-yt-opt="1"] .ytd-ghost-grid-renderer,
-    html[data-supratube-yt-opt="1"] #ghost-cards,
-    html[data-supratube-yt-opt="1"] #ghost-comment-section,
-    html[data-supratube-yt-opt="1"] #related-skeleton {
+    html[data-supratube-yt-opt="1"] .smartimation__border {
         display: none !important;
         animation: none !important;
     }
@@ -92,30 +83,17 @@ const YT_OPT_CSS = `
     html[data-supratube-yt-opt="1"] ytd-comment-thread-renderer {
         content-visibility: auto !important;
         contain: layout style !important;
-        contain-intrinsic-size: 1px 110px !important;
+        contain-intrinsic-size: auto 110px !important;
     }
-    html[data-supratube-yt-opt="1"] ytd-compact-video-renderer,
-    html[data-supratube-yt-opt="1"] ytd-watch-next-secondary-results-renderer ytd-lockup-view-model,
-    html[data-supratube-yt-opt="1"] ytd-rich-item-renderer,
-    html[data-supratube-yt-opt="1"] ytd-video-renderer {
+    html[data-supratube-yt-opt="1"] ytd-compact-video-renderer {
         content-visibility: auto !important;
         contain: layout style !important;
-        contain-intrinsic-size: 1px 104px !important;
+        contain-intrinsic-size: auto 104px !important;
     }
     html[data-supratube-yt-opt="1"] ytd-playlist-panel-video-renderer {
         content-visibility: auto !important;
         contain: layout style !important;
-        contain-intrinsic-size: 1px 64px !important;
-    }
-    html[data-supratube-yt-opt="1"] ytd-rich-grid-row,
-    html[data-supratube-yt-opt="1"] ytd-rich-section-renderer,
-    html[data-supratube-yt-opt="1"] ytd-shelf-renderer,
-    html[data-supratube-yt-opt="1"] ytd-item-section-renderer,
-    html[data-supratube-yt-opt="1"] ytd-channel-renderer,
-    html[data-supratube-yt-opt="1"] ytd-grid-video-renderer {
-        content-visibility: auto !important;
-        contain: layout style !important;
-        contain-intrinsic-size: 1px 260px !important;
+        contain-intrinsic-size: auto 64px !important;
     }
 `;
 
@@ -403,30 +381,9 @@ export function installHiddenTabTimerThrottle({
     return true;
 }
 
-// Elimina iframes dummy sandbox="allow-same-origin" con about:blank que deja YouTube tras cargar.
-export function installBlankIframeCleaner({
-    win = typeof window !== 'undefined' ? window : null,
-    doc = typeof document !== 'undefined' ? document : null,
-    isEnabled
-} = {}) {
-    if (!win || !doc || typeof doc.addEventListener !== 'function') return false;
-    const isOn = bindOptFlag(win, isEnabled);
-    if (win.__supratubeBlankIframeCleaner) return false;
-
-    const onIframeEvent = ev => {
-        if (!isOn()) return;
-        const target = ev?.target;
-        if (!target || target.nodeName !== 'IFRAME') return;
-        if (target.getAttribute?.('sandbox') !== 'allow-same-origin') return;
-        const src = String(target.getAttribute?.('src') || '');
-        if (src.includes('about:blank') && !src.includes('://')) {
-            try { target.remove?.(); } catch {}
-        }
-    };
-    doc.addEventListener('load', onIframeEvent, { capture: true, passive: true });
-    doc.addEventListener('error', onIframeEvent, { capture: true, passive: true });
-    win.__supratubeBlankIframeCleaner = true;
-    return true;
+// Desactivado para no eliminar iframes internos que YouTube necesita durante el arranque.
+export function installBlankIframeCleaner() {
+    return false;
 }
 
 export function injectFastPreconnect(doc = typeof document !== 'undefined' ? document : null) {
@@ -1011,26 +968,9 @@ export function ensureWatchPlayerReady({
             }
             return;
         }
-
-        if (isBlankOrStuck) {
-            if (hasVisibleConfirmOrYouThereDialog(doc)) return;
-            const shellLoaded = Boolean(doc.querySelector?.('ytd-watch-flexy:not([hidden]) h1, ytd-watch-flexy:not([hidden]) #secondary, #title h1'));
-            if (!shellLoaded) return;
-            const key = `st_spa_blank_${vid}`;
-            let alreadyReloaded = false;
-            try { alreadyReloaded = win.sessionStorage?.getItem?.(key) === '1'; } catch {}
-            if (!alreadyReloaded) {
-                try { win.sessionStorage?.setItem?.(key, '1'); } catch {}
-                try {
-                    if (typeof win.location?.replace === 'function') {
-                        win.location.replace(win.location.href);
-                    }
-                } catch {}
-            }
-        }
     };
 
-    const stages = [650, 1400, 2200, 3400];
+    const stages = [650, 1400, 2200];
     for (let i = 0; i < stages.length; i++) {
         const ms = stages[i];
         const tid = setT(() => runCheck(ms), ms);

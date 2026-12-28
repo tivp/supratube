@@ -226,37 +226,11 @@ test('installHiddenTabTimerThrottle only throttles <16ms timers while tab is hid
     assert.equal(scheduled[4].ms, 4);
 });
 
-test('installBlankIframeCleaner removes leaked sandboxed about:blank iframes and ignores real frames', () => {
-    const handlers = {};
-    const doc = {
-        addEventListener(type, fn) { handlers[type] = fn; }
-    };
+test('installBlankIframeCleaner is a safe no-op so YouTube boot iframes are never removed', () => {
+    const doc = { addEventListener() { throw new Error('must not bind iframe listeners'); } };
     const win = {};
-    let enabled = true;
-    assert.equal(installBlankIframeCleaner({ win, doc, isEnabled: () => enabled }), true);
-    assert.equal(installBlankIframeCleaner({ win, doc, isEnabled: () => enabled }), false);
-
-    let dummyRemoved = 0;
-    const dummyIframe = {
-        nodeName: 'IFRAME',
-        getAttribute: k => (k === 'sandbox' ? 'allow-same-origin' : 'about:blank'),
-        remove() { dummyRemoved++; }
-    };
-    handlers.load({ target: dummyIframe });
-    assert.equal(dummyRemoved, 1);
-
-    let realRemoved = 0;
-    const realIframe = {
-        nodeName: 'IFRAME',
-        getAttribute: k => (k === 'sandbox' ? 'allow-same-origin' : 'https://www.youtube.com/embed/abc'),
-        remove() { realRemoved++; }
-    };
-    handlers.load({ target: realIframe });
-    assert.equal(realRemoved, 0);
-
-    enabled = false;
-    handlers.error({ target: dummyIframe });
-    assert.equal(dummyRemoved, 1);
+    assert.equal(installBlankIframeCleaner({ win, doc, isEnabled: () => true }), false);
+    assert.equal(win.__supratubeBlankIframeCleaner, undefined);
 });
 
 test('reclaimOffscreenShorts keeps adjacent reels hot (maxDistance=2, evict>4) and restores cleanly', () => {
@@ -453,7 +427,7 @@ test('createYouTubeOptimizerController unifies CSS, flags, codec guard, telemetr
     };
     const win = {
         location: { pathname: '/' },
-        ytcfg: { data_: { EXPERIMENT_FLAGS: { kevlar_refresh_on_theme_change: true } } },
+        ytcfg: { data_: { EXPERIMENT_FLAGS: { web_animated_actions: true, kevlar_watch_cinematics: true } } },
         MediaSource: { isTypeSupported: () => true },
         navigator: { sendBeacon: () => true },
         fetch: async () => ({ ok: true, status: 200 }),
@@ -467,15 +441,18 @@ test('createYouTubeOptimizerController unifies CSS, flags, codec guard, telemetr
     const css = styles.get('supratube-yt-opt-css')?.textContent || '';
     assert.match(css, /will-change:\s*auto/);
     assert.match(css, /content-visibility:\s*auto/);
+    assert.match(css, /contain-intrinsic-size:\s*auto\s+110px/);
+    assert.equal(/ytd-item-section-renderer|ytd-rich-grid-row|#ghost-cards/.test(css), false);
     assert.match(css, /ytd-moving-thumbnail-renderer/);
     assert.equal(/ytd-reel-video-renderer:not\(\[is-active\]\)/.test(css), false);
     assert.equal(/scroll-behavior:\s*auto/.test(css), false);
     assert.match(css, /overscroll-behavior-y:\s*contain/);
-    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_refresh_on_theme_change, false);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.web_animated_actions, false);
+    assert.equal(win.ytcfg.data_.EXPERIMENT_FLAGS.kevlar_watch_cinematics, false);
     assert.equal(win.__supratubeFastCodecGuard, true);
     assert.equal(win.__supratubeTelemetrySilencer, true);
     assert.equal(win.__supratubeHiddenTimerThrottle, true);
-    assert.equal(win.__supratubeBlankIframeCleaner, true);
+    assert.equal(win.__supratubeBlankIframeCleaner, undefined);
     assert.equal(win.MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'), false);
     assert.equal(headNodes.filter(n => n.rel === 'preconnect').length, 2);
 
@@ -524,18 +501,16 @@ test('injectFastPreconnect is idempotent and ensureWatchPlayerReady recovers bla
         sessionStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
     };
     ensureWatchPlayerReady({ doc: doc1, win: win1, videoId: 'YL3AFK4j6RQ' });
-    assert.equal(timers.length, 4);
+    assert.equal(timers.length, 3);
 
     // Case 2: duplicate call for same videoId does NOT wipe or add timers
     ensureWatchPlayerReady({ doc: doc1, win: win1, videoId: 'YL3AFK4j6RQ' });
-    assert.equal(timers.length, 4);
+    assert.equal(timers.length, 3);
 
     timers.find(t => t.ms === 650).fn();
     assert.deepEqual(kicked, ['YL3AFK4j6RQ']);
-    timers.find(t => t.ms === 3400).fn();
-    assert.equal(reloaded, 1);
-    timers.find(t => t.ms === 3400).fn();
-    assert.equal(reloaded, 1);
+    timers.find(t => t.ms === 2200).fn();
+    assert.equal(reloaded, 0);
 
     // Case 3: cued thumbnail with controls in unstarted-mode cancels cleanly
     const cuedTimers = [];

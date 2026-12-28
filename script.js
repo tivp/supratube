@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.65',
+    version: '1.0.66',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -62,8 +62,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Restaura el checkbox nativo en el tema día con check blanco',
-    'Mantiene el mismo estilo y tamaño de casillas en ambos temas'
+    'Corrige la pantalla en blanco al cargar YouTube',
+    'Cambia el color del checkbox en tema día a verde menta'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -520,8 +520,8 @@ function subscribeSettings(win, doc, onChange) {
 }
 
 // --- adblock.js ---
-const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|reel\/reel_watch_sequence|browse|search|guide)/;
-const API_FAST_SKIP_RE = /\/youtubei\/v1\/(reel\/reel_item_watch|reel\/reel_watch_sequence|next|browse|search|guide)/;
+const API_PRUNE_RE = /\/youtubei\/v1\/(player|next|get_watch|reel\/reel_item_watch|reel\/reel_watch_sequence)/;
+const API_FAST_SKIP_RE = /\/youtubei\/v1\/(reel\/reel_item_watch|reel\/reel_watch_sequence|next)/;
 const AD_PAYLOAD_FAST_RE = /adPlacements|playerAds|adSlots|adBreakHeartbeatParams|adSlotRenderer|displayAdRenderer|promotedSparkles|inFeedAdLayout|actionCompanionAdRenderer|videoMastheadAdV3Renderer|promotedVideoRenderer|searchPyvRenderer|bannerPromoRenderer|mealbarPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|enforcementMessageViewModel|upsellDialogRenderer|adClientParams|openPopupAction|showDialogCommand|modalWithTitleAndButtonRenderer|enforcement|interstitial|youThereRenderer/;
 const ANTI_ADBLOCK_TEXT_RE = /bloqueador(?:es)?\s+de\s+anuncios|infringen\s+las\s+condiciones|cu[aá]l\s+de\s+estas\s+extensiones\s+tiene|no\s+ejecutar\s+en\s+p[aá]ginas\s+de\s+este\s+sitio|permitir\s+anuncios\s+de\s+youtube|reproductor\s+de\s+video\s+se\s+bloquear[aá]|el\s+v[ií]deo\s+se\s+interrumpe|v[ií]deo\s+se\s+interrumpe|ad\s*blocker|which\s+of\s+these\s+extensions\s+do\s+you\s+have|allow\s+youtube\s+ads|violates?\s+youtube'?s\s+terms|video\s+player\s+will\s+be\s+blocked|experiencing\s+interruptions|ublock\s+origin[\s\S]{0,80}adblock|adblock\s+plus[\s\S]{0,80}ublock|блокировщик|广告拦截|help\.youtube\.com\/answer\/14746816|support\.google\.com\/youtube\/answer\/3037019|hubo\s+un\s+problema[\s\S]{0,40}vuelve\s+a\s+intentarlo|something\s+went\s+wrong[\s\S]{0,40}try\s+again\s+later|answer\/3037019/i;
 const YOU_THERE_TEXT_RE = /sigues\s+ah[ií]|seguir\s+viendo|continue\s+watching|video\s+paused|v[ií]deo\s+en\s+pausa|still\s+watching|are\s+you\s+still\s+there|вы\s+ещ[её]\s+здесь|还在观看|視聴を続けますか/i;
@@ -1024,7 +1024,6 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
         } catch {}
     };
     trapInitialObj('ytInitialPlayerResponse');
-    trapInitialObj('ytInitialData');
 
     try {
         const respProto = win.Response?.prototype;
@@ -1061,28 +1060,6 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
             };
             wrappedEncode.__supratubeTextEncoderTrapped = true;
             teProto.encode = wrappedEncode;
-        }
-    } catch {}
-
-    // Request constructor outbound hook
-    try {
-        const NativeRequest = win.Request;
-        if (NativeRequest && !NativeRequest.__supratubeRequestTrapped && typeof Proxy === 'function') {
-            const wrappedRequest = new Proxy(NativeRequest, {
-                construct(Target, args, newTarget) {
-                    try {
-                        const url = args[0];
-                        const init = args[1];
-                        if (typeof url === 'string' && url.includes('youtubei') && init && typeof init.body === 'string') {
-                            const nb = rewriteOutboundBody(init.body);
-                            if (nb) args[1] = { ...init, body: nb };
-                        }
-                    } catch {}
-                    return Reflect.construct(Target, args, newTarget);
-                }
-            });
-            wrappedRequest.__supratubeRequestTrapped = true;
-            win.Request = wrappedRequest;
         }
     } catch {}
 
@@ -1163,35 +1140,6 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
     } catch {}
 
     try {
-        if (win.Promise?.prototype?.then && !win.Promise.prototype.then.__supratubeAbnTrap && !win.__supratubeAbnTrap) {
-            win.__supratubeAbnTrap = true;
-            const origThen = win.Promise.prototype.then;
-            const checkedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
-            const blockedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
-            const noop = function () {};
-            const wrappedThen = function (onFulfilled, onRejected) {
-                if (typeof onFulfilled === 'function') {
-                    if (blockedFns?.has(onFulfilled)) {
-                        return origThen.call(this, noop, onRejected);
-                    }
-                    if (!checkedFns?.has(onFulfilled)) {
-                        checkedFns?.add(onFulfilled);
-                        try {
-                            if (Function.prototype.toString.call(onFulfilled).includes('onAbnormalityDetected')) {
-                                blockedFns?.add(onFulfilled);
-                                return origThen.call(this, noop, onRejected);
-                            }
-                        } catch {}
-                    }
-                }
-                return origThen.apply(this, arguments);
-            };
-            wrappedThen.__supratubeAbnTrap = true;
-            win.Promise.prototype.then = wrappedThen;
-        }
-    } catch {}
-
-    try {
         if (typeof win.setTimeout === 'function' && !win.setTimeout.__supratubeTimeoutTrap && !win.__supratubeTimeoutTrap) {
             win.__supratubeTimeoutTrap = true;
             const origSetTimeout = win.setTimeout;
@@ -1209,33 +1157,6 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
             };
             wrappedTimeout.__supratubeTimeoutTrap = true;
             win.setTimeout = wrappedTimeout;
-        }
-    } catch {}
-
-    try {
-        const nodeProto = win.Node?.prototype;
-        if (nodeProto && typeof nodeProto.appendChild === 'function' && !nodeProto.appendChild.__supratubeIframeGuard && !nodeProto.__supratubeIframeGuard) {
-            nodeProto.__supratubeIframeGuard = true;
-            const origAppend = nodeProto.appendChild;
-            const wrappedAppend = function (node) {
-                const out = origAppend.apply(this, arguments);
-                if (out && out.tagName === 'IFRAME' && out.src === 'about:blank' && out.contentWindow) {
-                    try {
-                        if (typeof win.fetch === 'function') out.contentWindow.fetch = win.fetch;
-                        if (win.Request) out.contentWindow.Request = win.Request;
-                    } catch {}
-                }
-                return out;
-            };
-            wrappedAppend.__supratubeIframeGuard = true;
-            nodeProto.appendChild = wrappedAppend;
-        }
-    } catch {}
-
-    try {
-        const flags = win.ytcfg?.data_?.EXPERIMENT_FLAGS;
-        if (flags && typeof flags === 'object' && isAdBlockActive(win)) {
-            flags.web_streaming_watch = false;
         }
     } catch {}
 
@@ -1267,6 +1188,7 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
                                 pruneByMode(parsed);
                                 const headers = new Headers(resp.headers);
                                 headers.delete('content-length');
+                                headers.delete('content-encoding');
                                 const outResp = new Response(nativeStringify(parsed), {
                                     status: resp.status,
                                     statusText: resp.statusText,
@@ -1505,7 +1427,6 @@ function dismissEnforcement(
         if (flags && typeof flags === 'object') {
             if ('web_enable_ad_enforcement' in flags) flags.web_enable_ad_enforcement = false;
             if ('kevlar_adblock_enforcement' in flags) flags.kevlar_adblock_enforcement = false;
-            flags.web_streaming_watch = false;
         }
     } catch {}
 
@@ -13406,12 +13327,7 @@ const YT_OPT_FLAGS = Object.freeze({
     kevlar_watch_cinematics_invisible: false,
     web_cinematic_theater_mode: false,
     web_cinematic_fullscreen: false,
-    web_cinematic_masthead: false,
-    enable_cinematic_blur_desktop_loading: false,
-    kevlar_refresh_on_theme_change: false,
-    web_enable_ab_rsp_cl: false,
-    web_ensure_monotonic_history_timestamps: true,
-    live_chat_web_debounce_context_menu_requests: false
+    web_cinematic_masthead: false
 });
 
 const YT_OPT_CSS_ID = 'supratube-yt-opt-css';
@@ -13465,11 +13381,7 @@ const YT_OPT_CSS = `
     html[data-supratube-yt-opt="1"] tp-yt-paper-ripple,
     html[data-supratube-yt-opt="1"] .yt-spec-touch-feedback-shape,
     html[data-supratube-yt-opt="1"] lottie-player,
-    html[data-supratube-yt-opt="1"] .smartimation__border,
-    html[data-supratube-yt-opt="1"] .ytd-ghost-grid-renderer,
-    html[data-supratube-yt-opt="1"] #ghost-cards,
-    html[data-supratube-yt-opt="1"] #ghost-comment-section,
-    html[data-supratube-yt-opt="1"] #related-skeleton {
+    html[data-supratube-yt-opt="1"] .smartimation__border {
         display: none !important;
         animation: none !important;
     }
@@ -13488,30 +13400,17 @@ const YT_OPT_CSS = `
     html[data-supratube-yt-opt="1"] ytd-comment-thread-renderer {
         content-visibility: auto !important;
         contain: layout style !important;
-        contain-intrinsic-size: 1px 110px !important;
+        contain-intrinsic-size: auto 110px !important;
     }
-    html[data-supratube-yt-opt="1"] ytd-compact-video-renderer,
-    html[data-supratube-yt-opt="1"] ytd-watch-next-secondary-results-renderer ytd-lockup-view-model,
-    html[data-supratube-yt-opt="1"] ytd-rich-item-renderer,
-    html[data-supratube-yt-opt="1"] ytd-video-renderer {
+    html[data-supratube-yt-opt="1"] ytd-compact-video-renderer {
         content-visibility: auto !important;
         contain: layout style !important;
-        contain-intrinsic-size: 1px 104px !important;
+        contain-intrinsic-size: auto 104px !important;
     }
     html[data-supratube-yt-opt="1"] ytd-playlist-panel-video-renderer {
         content-visibility: auto !important;
         contain: layout style !important;
-        contain-intrinsic-size: 1px 64px !important;
-    }
-    html[data-supratube-yt-opt="1"] ytd-rich-grid-row,
-    html[data-supratube-yt-opt="1"] ytd-rich-section-renderer,
-    html[data-supratube-yt-opt="1"] ytd-shelf-renderer,
-    html[data-supratube-yt-opt="1"] ytd-item-section-renderer,
-    html[data-supratube-yt-opt="1"] ytd-channel-renderer,
-    html[data-supratube-yt-opt="1"] ytd-grid-video-renderer {
-        content-visibility: auto !important;
-        contain: layout style !important;
-        contain-intrinsic-size: 1px 260px !important;
+        contain-intrinsic-size: auto 64px !important;
     }
 `;
 
@@ -13799,30 +13698,9 @@ function installHiddenTabTimerThrottle({
     return true;
 }
 
-// Elimina iframes dummy sandbox="allow-same-origin" con about:blank que deja YouTube tras cargar.
-function installBlankIframeCleaner({
-    win = typeof window !== 'undefined' ? window : null,
-    doc = typeof document !== 'undefined' ? document : null,
-    isEnabled
-} = {}) {
-    if (!win || !doc || typeof doc.addEventListener !== 'function') return false;
-    const isOn = bindOptFlag(win, isEnabled);
-    if (win.__supratubeBlankIframeCleaner) return false;
-
-    const onIframeEvent = ev => {
-        if (!isOn()) return;
-        const target = ev?.target;
-        if (!target || target.nodeName !== 'IFRAME') return;
-        if (target.getAttribute?.('sandbox') !== 'allow-same-origin') return;
-        const src = String(target.getAttribute?.('src') || '');
-        if (src.includes('about:blank') && !src.includes('://')) {
-            try { target.remove?.(); } catch {}
-        }
-    };
-    doc.addEventListener('load', onIframeEvent, { capture: true, passive: true });
-    doc.addEventListener('error', onIframeEvent, { capture: true, passive: true });
-    win.__supratubeBlankIframeCleaner = true;
-    return true;
+// Desactivado para no eliminar iframes internos que YouTube necesita durante el arranque.
+function installBlankIframeCleaner() {
+    return false;
 }
 
 function injectFastPreconnect(doc = typeof document !== 'undefined' ? document : null) {
@@ -14407,26 +14285,9 @@ function ensureWatchPlayerReady({
             }
             return;
         }
-
-        if (isBlankOrStuck) {
-            if (hasVisibleConfirmOrYouThereDialog(doc)) return;
-            const shellLoaded = Boolean(doc.querySelector?.('ytd-watch-flexy:not([hidden]) h1, ytd-watch-flexy:not([hidden]) #secondary, #title h1'));
-            if (!shellLoaded) return;
-            const key = `st_spa_blank_${vid}`;
-            let alreadyReloaded = false;
-            try { alreadyReloaded = win.sessionStorage?.getItem?.(key) === '1'; } catch {}
-            if (!alreadyReloaded) {
-                try { win.sessionStorage?.setItem?.(key, '1'); } catch {}
-                try {
-                    if (typeof win.location?.replace === 'function') {
-                        win.location.replace(win.location.href);
-                    }
-                } catch {}
-            }
-        }
     };
 
-    const stages = [650, 1400, 2200, 3400];
+    const stages = [650, 1400, 2200];
     for (let i = 0; i < stages.length; i++) {
         const ms = stages[i];
         const tid = setT(() => runCheck(ms), ms);
