@@ -323,28 +323,36 @@
         try {
             if (window.JSON && typeof window.JSON.stringify === 'function' && !window.JSON.stringify.__supratubeJsonStringifyTrapped) {
                 const origStringifyFn = window.JSON.stringify;
+                let inWrappedStringify = false;
                 const wrappedStringify = function (value) {
+                    if (inWrappedStringify) {
+                        return origStringifyFn.apply(this, arguments);
+                    }
                     if (
                         value &&
                         typeof value === 'object' &&
                         value.context &&
                         value.context.client &&
-                        isAdBlockEnabled() &&
                         !isExcludedPath() &&
                         rot.state !== 'none' &&
                         rot.state !== 'idle'
                     ) {
+                        inWrappedStringify = true;
                         try {
-                            const pcs = [value.playbackContext, value.playerRequest?.playbackContext];
-                            for (let i = 0; i < pcs.length; i++) {
-                                const pc = pcs[i];
-                                if (!pc || typeof pc !== 'object') continue;
-                                const apc = pc.adPlaybackContext;
-                                if (!apc || apc.pyv === true || apc.adType === 'AD_TYPE_INSTREAM') {
-                                    transformPlaybackContext(value, pc, rot.state);
+                            if (isAdBlockEnabled()) {
+                                const pcs = [value.playbackContext, value.playerRequest?.playbackContext];
+                                for (let i = 0; i < pcs.length; i++) {
+                                    const pc = pcs[i];
+                                    if (!pc || typeof pc !== 'object') continue;
+                                    const apc = pc.adPlaybackContext;
+                                    if (!apc || apc.pyv === true || apc.adType === 'AD_TYPE_INSTREAM') {
+                                        transformPlaybackContext(value, pc, rot.state);
+                                    }
                                 }
                             }
-                        } catch {}
+                        } catch {} finally {
+                            inWrappedStringify = false;
+                        }
                     }
                     return origStringifyFn.apply(this, arguments);
                 };
@@ -409,36 +417,43 @@
         try {
             if (window.JSON && typeof window.JSON.parse === 'function' && !window.JSON.parse.__supratubeJsonParseTrapped) {
                 const origParseFn = window.JSON.parse;
+                let inWrappedParse = false;
                 const wrappedParse = function (text) {
                     const result = origParseFn.apply(this, arguments);
-                    if (typeof text === 'string' && text.length >= 40 && result && typeof result === 'object' && isMasterEnabled() && !isExcludedPath()) {
-                        try {
-                            const pr = result.playerResponse || result;
-                            if (Array.isArray(pr.messages) && pr.messages.length) {
+                    if (inWrappedParse || typeof text !== 'string' || text.length < 40 || !result || typeof result !== 'object') {
+                        return result;
+                    }
+                    inWrappedParse = true;
+                    try {
+                        const pr = result.playerResponse || result;
+                        const hasMsgs = Array.isArray(pr.messages) && pr.messages.length > 0;
+                        const ps = pr.playabilityStatus;
+                        const hasPlayerShape = Boolean(pr.responseContext || ps);
+                        if ((hasMsgs || hasPlayerShape) && isMasterEnabled() && !isExcludedPath()) {
+                            if (hasMsgs) {
                                 pr.messages = pr.messages.filter(m => !(m && (m.youThereRenderer || m.youThereData)));
                             }
-                            if (isAdBlockEnabled()) {
-                                const ps = pr.playabilityStatus;
-                                if (pr.responseContext || ps) {
-                                    const vid = pr.videoDetails?.videoId || '';
-                                    if (vid) rot.trackVideo(vid);
-                                    if (ps?.status === 'OK') {
-                                        rot.markPlayable(vid);
-                                    } else if (ps && isRecoverableJsonBlock(ps, origJsonStringify ? origJsonStringify(ps) : '')) {
-                                        rot.advanceState();
+                            if (hasPlayerShape && isAdBlockEnabled()) {
+                                const vid = pr.videoDetails?.videoId || '';
+                                if (vid) rot.trackVideo(vid);
+                                if (ps?.status === 'OK') {
+                                    rot.markPlayable(vid);
+                                } else if (ps && isRecoverableJsonBlock(ps, origJsonStringify ? origJsonStringify(ps) : '')) {
+                                    rot.advanceState();
+                                }
+                                if (rot.state === 'param_first') {
+                                    const href = String(window.location?.href || '');
+                                    if (pr.playerConfig?.audioConfig?.muteOnStart && (href.includes('/watch') || (pr.cards && !ps?.miniplayer))) {
+                                        try { delete pr.playerConfig.audioConfig.muteOnStart; } catch {}
                                     }
-                                    if (rot.state === 'param_first') {
-                                        const href = String(window.location?.href || '');
-                                        if (pr.playerConfig?.audioConfig?.muteOnStart && (href.includes('/watch') || (pr.cards && !ps?.miniplayer))) {
-                                            try { delete pr.playerConfig.audioConfig.muteOnStart; } catch {}
-                                        }
-                                    } else if (rot.state === 'ad_type' && pr.playerConfig?.granularVariableSpeedConfig) {
-                                        pr.playerConfig.granularVariableSpeedConfig.minimumPlaybackRate = 25;
-                                        pr.playerConfig.granularVariableSpeedConfig.maximumPlaybackRate = 200;
-                                    }
+                                } else if (rot.state === 'ad_type' && pr.playerConfig?.granularVariableSpeedConfig) {
+                                    pr.playerConfig.granularVariableSpeedConfig.minimumPlaybackRate = 25;
+                                    pr.playerConfig.granularVariableSpeedConfig.maximumPlaybackRate = 200;
                                 }
                             }
-                        } catch {}
+                        }
+                    } catch {} finally {
+                        inWrappedParse = false;
                     }
                     return result;
                 };
@@ -453,16 +468,17 @@
             if (typeof window.setTimeout === 'function' && !window.setTimeout.__supratubeTimeoutTrap) {
                 const origSetTimeout = window.setTimeout;
                 const wrappedTimeout = function (cb, delay) {
+                    const ctx = this == null ? window : this;
                     if (delay === 17000 && typeof cb === 'function') {
                         try {
                             if (Function.prototype.toString.call(cb).includes('[native code]') && isAdBlockEnabled()) {
                                 const nextArgs = Array.prototype.slice.call(arguments);
                                 nextArgs[1] = 17;
-                                return origSetTimeout.apply(this, nextArgs);
+                                return origSetTimeout.apply(ctx, nextArgs);
                             }
                         } catch {}
                     }
-                    return origSetTimeout.apply(this, arguments);
+                    return origSetTimeout.apply(ctx, arguments);
                 };
                 wrappedTimeout.__supratubeTimeoutTrap = true;
                 window.setTimeout = wrappedTimeout;

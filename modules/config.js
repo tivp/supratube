@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.67',
+    version: '1.0.68',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -52,8 +52,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Corrige el vistazo instantáneo con Shift Izquierdo en DeArrow',
-    'Mantiene la miniatura original cargada debajo para cambiar al instante'
+    'Corrige la pantalla blanca y la carga infinita en YouTube',
+    'Evita bloqueos al iniciar los módulos con la extensión activa'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

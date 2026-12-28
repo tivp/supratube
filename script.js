@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.67',
+    version: '1.0.68',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -62,8 +62,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Corrige el vistazo instantáneo con Shift Izquierdo en DeArrow',
-    'Mantiene la miniatura original cargada debajo para cambiar al instante'
+    'Corrige la pantalla blanca y la carga infinita en YouTube',
+    'Evita bloqueos al iniciar los módulos con la extensión activa'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -535,6 +535,8 @@ const EXCLUDED_PLAYABILITY_STATUSES = new Set([
 const ROT_STATES = Object.freeze(['param_first', 'oaeb', 'param_second', 'pyv', 'client_screen', 'ad_type', 'none']);
 const ROT_PARAMS = new Set(['eAFgAQ', 'oAEBogYBLg', '8AUB']);
 const FINAL_RELOAD_COOLDOWN_MS = 2600;
+const NATIVE_JSON_PARSE = typeof JSON?.parse === 'function' ? JSON.parse.bind(JSON) : null;
+const NATIVE_JSON_STRINGIFY = typeof JSON?.stringify === 'function' ? JSON.stringify.bind(JSON) : null;
 
 let _origVisibilityDesc = null;
 function captureVisibilityDesc(win) {
@@ -772,14 +774,15 @@ function isRecoverablePlayabilityBlock(playabilityStatus, errText = '') {
     return SOFT_BLOCK_ERROR_RE.test(raw) || ANTI_ADBLOCK_TEXT_RE.test(raw);
 }
 
-function isAdBlockActive(win) {
+function isAdBlockActive(win, parseFn = NATIVE_JSON_PARSE) {
     try {
         const raw = win?.document?.documentElement?.dataset?.supratubeSettings;
-        if (raw) {
-            return resolveAdBlockEnabled(JSON.parse(raw));
+        if (raw && typeof parseFn === 'function') {
+            return resolveAdBlockEnabled(parseFn(raw));
         }
     } catch {}
     try {
+        if (win?.localStorage?.getItem?.('supratube_enabled') === '0') return false;
         return win?.localStorage?.getItem?.('supratube_ad_skip_enabled') !== '0';
     } catch {
         return true;
@@ -811,7 +814,7 @@ function isAntiAdblockText(rawText) {
     return ANTI_ADBLOCK_TEXT_RE.test(String(rawText || ''));
 }
 
-function isEnforcementAction(action) {
+function isEnforcementAction(action, stringifyFn = NATIVE_JSON_STRINGIFY) {
     if (!action || typeof action !== 'object') return false;
     const popup = action.openPopupAction?.popup || action.showDialogCommand?.dialog || action.modalWithTitleAndButtonRenderer;
     if (!popup || typeof popup !== 'object') return false;
@@ -820,7 +823,8 @@ function isEnforcementAction(action) {
     }
     if (popup.confirmDialogRenderer || popup.dialogViewModel || popup.enforcementMessageViewModel) {
         try {
-            const s = JSON.stringify(popup).slice(0, 2500);
+            const fn = stringifyFn || NATIVE_JSON_STRINGIFY;
+            const s = typeof fn === 'function' ? fn(popup).slice(0, 2500) : '';
             if (ENFORCE_HINT_RE.test(s) || ANTI_ADBLOCK_TEXT_RE.test(s)) return true;
         } catch {}
     }
@@ -963,15 +967,18 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
     const rot = getAntiAdblockRotator(win);
     const nativeParse = (typeof win.JSON?.parse === 'function' ? win.JSON.parse : JSON.parse).bind(win.JSON || JSON);
     const nativeStringify = (typeof win.JSON?.stringify === 'function' ? win.JSON.stringify : JSON.stringify).bind(win.JSON || JSON);
+    const isActive = () => isAdBlockActive(win, nativeParse);
+    let inWrappedParse = false;
+    let inWrappedStringify = false;
     const pruneByMode = obj => {
-        if (!obj || typeof obj !== 'object' || !isAdBlockActive(win)) return;
+        if (!obj || typeof obj !== 'object' || !isActive()) return;
         pruneAdObject(obj, 0);
     };
     const rewriteOutboundBody = bodyStr => {
         try {
             if (typeof bodyStr !== 'string') return null;
             if (!bodyStr.includes('"contentPlaybackContext"') && !bodyStr.includes('"adSignalsInfo"')) return null;
-            if (!isAdBlockActive(win) || isRotationExcludedPath(win)) return null;
+            if (!isActive() || isRotationExcludedPath(win)) return null;
             const state = rot.state;
             if (!state || state === 'none') {
                 if (state === 'none') restoreVisibility(win);
@@ -1069,11 +1076,20 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
             const origJsonParse = jsonObj.parse;
             const wrappedParse = function (text, reviver) {
                 const result = origJsonParse.apply(this, arguments);
+                if (inWrappedParse || typeof text !== 'string' || text.length < 40 || !result || typeof result !== 'object') {
+                    return result;
+                }
+                inWrappedParse = true;
                 try {
-                    if (result && typeof result === 'object') {
-                        const pr = result.playerResponse || result;
-                        const ps = pr.playabilityStatus;
-                        if (isAdBlockActive(win) && !isRotationExcludedPath(win) && (pr.responseContext || ps)) {
+                    const pr = result.playerResponse || result;
+                    if (Array.isArray(pr.messages) && pr.messages.length && !isRotationExcludedPath(win)) {
+                        pr.messages = pr.messages.filter(m => !(m && (m.youThereRenderer || m.youThereData)));
+                    }
+                    const ps = pr.playabilityStatus;
+                    const hasPlayerShape = Boolean(pr.responseContext || ps);
+                    const hasEnforceHint = text.length > 150 && ENFORCE_JSON_FAST_RE.test(text);
+                    if ((hasPlayerShape || hasEnforceHint) && isActive()) {
+                        if (hasPlayerShape && !isRotationExcludedPath(win)) {
                             const vid = pr.videoDetails?.videoId || '';
                             if (vid) rot.trackVideo(vid);
                             if (ps?.status === 'OK') {
@@ -1086,20 +1102,19 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
                                 const href = String(win?.location?.href || '');
                                 if (pr.playerConfig?.audioConfig?.muteOnStart && (href.includes('/watch') || (pr.cards && !ps?.miniplayer))) {
                                     try { delete pr.playerConfig.audioConfig.muteOnStart; } catch {}
-                                    if (Array.isArray(pr.messages) && pr.messages[0]?.youThereRenderer) {
-                                        try { delete pr.messages[0].youThereRenderer; } catch {}
-                                    }
                                 }
                             } else if (curState === 'ad_type' && pr.playerConfig?.granularVariableSpeedConfig) {
                                 pr.playerConfig.granularVariableSpeedConfig.minimumPlaybackRate = 25;
                                 pr.playerConfig.granularVariableSpeedConfig.maximumPlaybackRate = 200;
                             }
                         }
-                        if (isAdBlockActive(win) && typeof text === 'string' && text.length > 150 && ENFORCE_JSON_FAST_RE.test(text)) {
+                        if (hasEnforceHint) {
                             stripEnforcementPayload(result, 0);
                         }
                     }
-                } catch {}
+                } catch {} finally {
+                    inWrappedParse = false;
+                }
                 return result;
             };
             wrappedParse.__supratubeJsonParseTrapped = true;
@@ -1110,17 +1125,21 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
         if (jsonObj && typeof jsonObj.stringify === 'function' && !jsonObj.stringify.__supratubeJsonStringifyTrapped) {
             const origJsonStringify = jsonObj.stringify;
             const wrappedStringify = function (value) {
+                if (inWrappedStringify) {
+                    return origJsonStringify.apply(this, arguments);
+                }
+                inWrappedStringify = true;
                 try {
                     const state = rot.state;
                     if (
                         value &&
                         typeof value === 'object' &&
                         value.context?.client &&
-                        isAdBlockActive(win) &&
                         !isRotationExcludedPath(win) &&
                         state &&
                         state !== 'none' &&
-                        (value.playbackContext || value.playerRequest?.playbackContext)
+                        (value.playbackContext || value.playerRequest?.playbackContext) &&
+                        isActive()
                     ) {
                         const apc = (value.playerRequest?.playbackContext || value.playbackContext)?.adPlaybackContext;
                         if (!apc || apc.pyv === true || apc.adType === 'AD_TYPE_INSTREAM') {
@@ -1129,7 +1148,9 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
                             }
                         }
                     }
-                } catch {}
+                } catch {} finally {
+                    inWrappedStringify = false;
+                }
                 return origJsonStringify.apply(this, arguments);
             };
             wrappedStringify.__supratubeJsonStringifyTrapped = true;
@@ -1144,16 +1165,17 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
             win.__supratubeTimeoutTrap = true;
             const origSetTimeout = win.setTimeout;
             const wrappedTimeout = function (cb, delay) {
+                const ctx = this == null ? win : this;
                 if (delay === 17000 && typeof cb === 'function') {
                     try {
-                        if (Function.prototype.toString.call(cb).includes('[native code]') && isAdBlockActive(win)) {
+                        if (Function.prototype.toString.call(cb).includes('[native code]') && isActive()) {
                             const nextArgs = Array.prototype.slice.call(arguments);
                             nextArgs[1] = 17;
-                            return origSetTimeout.apply(this, nextArgs);
+                            return origSetTimeout.apply(ctx, nextArgs);
                         }
                     } catch {}
                 }
-                return origSetTimeout.apply(this, arguments);
+                return origSetTimeout.apply(ctx, arguments);
             };
             wrappedTimeout.__supratubeTimeoutTrap = true;
             win.setTimeout = wrappedTimeout;
@@ -1172,7 +1194,7 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
                         if (nb) init = { ...init, body: nb };
                     }
                 } catch {}
-                const p = origFetch.call(this, input, init);
+                const p = origFetch.call(this == null ? win : this, input, init);
                 if (!API_PRUNE_RE.test(url)) return p;
                 return p.then(resp => {
                     try {
@@ -1181,6 +1203,10 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
                         if (!ct.includes('json')) return resp;
                         return resp.clone().text().then(txt => {
                             try {
+                                const trimmed = txt.trimStart();
+                                if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) {
+                                    return resp;
+                                }
                                 if (API_FAST_SKIP_RE.test(url) && !AD_PAYLOAD_FAST_RE.test(txt)) {
                                     return resp;
                                 }
@@ -1269,8 +1295,11 @@ function installLayer0AdPrune(win = typeof window !== 'undefined' ? window : nul
     } catch {}
 }
 
-function origJsonStringifySafe(obj, stringifyFn = JSON.stringify) {
-    try { return stringifyFn(obj || {}); } catch { return ''; }
+function origJsonStringifySafe(obj, stringifyFn = NATIVE_JSON_STRINGIFY) {
+    try {
+        const fn = stringifyFn || NATIVE_JSON_STRINGIFY || JSON.stringify;
+        return fn(obj || {});
+    } catch { return ''; }
 }
 
 function syncAdStylesState(doc = typeof document !== 'undefined' ? document : null, enabled = true) {
@@ -1521,7 +1550,7 @@ function dismissEnforcement(
         } catch {}
         if (activeVideo && activeVideo.paused && !activeVideo.ended) {
             try { activeVideo.play?.()?.catch?.(() => {}); } catch {}
-            const schedule = win?.setTimeout || (typeof setTimeout === 'function' ? setTimeout : null);
+            const schedule = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : (typeof setTimeout === 'function' ? setTimeout : null);
             if (schedule) {
                 schedule(() => {
                     try {
@@ -3453,7 +3482,7 @@ function installTimedtextMonitor(win = typeof window !== 'undefined' ? window : 
         win.fetch = function (input, init) {
             let url = '';
             try { url = typeof input === 'string' ? input : (input?.url || ''); } catch {}
-            const p = origFetch.apply(this, arguments);
+            const p = origFetch.apply(this == null ? win : this, arguments);
             if (!TIMEDTEXT_URL_RE.test(url)) return p;
             return p.then(resp => {
                 try {
@@ -13835,13 +13864,14 @@ function installHiddenTabTimerThrottle({
 
     const wrapTimer = origFn => {
         const wrapped = function (fn, delay) {
+            const ctx = this == null ? win : this;
             const ms = Number(delay) || 0;
             if (doc?.hidden && typeof fn === 'function' && ms > 0 && ms < 16 && ms !== 17000 && isOn()) {
                 const nextArgs = Array.prototype.slice.call(arguments);
                 nextArgs[1] = 100;
-                return origFn.apply(this, nextArgs);
+                return origFn.apply(ctx, nextArgs);
             }
-            return origFn.apply(this, arguments);
+            return origFn.apply(ctx, arguments);
         };
         try { wrapped.toString = origFn.toString.bind(origFn); } catch {}
         return wrapped;

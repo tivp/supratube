@@ -591,7 +591,7 @@ test('installLayer0AdPrune hooks TextEncoder, JSON.stringify, XHR.send (string &
             messages: [{ youThereRenderer: { items: [] } }]
         }));
         assert.equal('muteOnStart' in parsed1.playerConfig.audioConfig, false);
-        assert.equal('youThereRenderer' in parsed1.messages[0], false);
+        assert.equal(parsed1.messages.length, 0);
 
         // 5. JSON.parse ad_type granularVariableSpeedConfig unlock
         getRot(fakeWin).state = 'ad_type';
@@ -763,4 +763,54 @@ test('dismissEnforcement never removes yt-confirm-dialog-renderer or kicks loadV
     assert.equal(res, false);
     assert.equal(removed, 0);
     assert.equal(loadCalled, 0);
+});
+
+test('installLayer0AdPrune wrapped JSON.parse never recurses when dataset.supratubeSettings is set and page-hook did not run first', () => {
+    let parseCalls = 0;
+    const realParse = JSON.parse.bind(JSON);
+    const realStringify = JSON.stringify.bind(JSON);
+    const spyParse = function (text, reviver) {
+        parseCalls++;
+        return realParse(text, reviver);
+    };
+    const spyStringify = function (value, replacer, space) {
+        return realStringify(value, replacer, space);
+    };
+    const fakeWin = {
+        document: {
+            documentElement: {
+                dataset: {
+                    supratubeSettings: JSON.stringify({ enabled: true, adSkip: true })
+                }
+            }
+        },
+        JSON: { parse: spyParse, stringify: spyStringify },
+        location: {
+            pathname: '/watch',
+            href: 'https://www.youtube.com/watch?v=aCMZ2qKP0tk',
+            search: '?v=aCMZ2qKP0tk'
+        }
+    };
+
+    installLayer0AdPrune(fakeWin);
+
+    parseCalls = 0;
+    const plain = fakeWin.JSON.parse('{"hello":"world","nested":{"ok":true,"count":42}}');
+    assert.deepEqual(plain, { hello: 'world', nested: { ok: true, count: 42 } });
+    assert.equal(parseCalls, 1);
+
+    parseCalls = 0;
+    const playerData = fakeWin.JSON.parse(
+        '{"responseContext":{"serviceTrackingParams":[]},"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"aCMZ2qKP0tk"}}'
+    );
+    assert.equal(playerData.playabilityStatus.status, 'OK');
+    assert.ok(parseCalls <= 2);
+    assert.equal(fakeWin.__supratubeAntiAdblockRot.stickyState, 'param_first');
+
+    const serialized = fakeWin.JSON.stringify({
+        context: { client: { clientName: 'WEB' } },
+        playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=aCMZ2qKP0tk' } }
+    });
+    assert.equal(typeof serialized, 'string');
+    assert.ok(serialized.includes('eAFgAQ'));
 });

@@ -363,13 +363,14 @@ export function installHiddenTabTimerThrottle({
 
     const wrapTimer = origFn => {
         const wrapped = function (fn, delay) {
+            const ctx = this == null ? win : this;
             const ms = Number(delay) || 0;
             if (doc?.hidden && typeof fn === 'function' && ms > 0 && ms < 16 && ms !== 17000 && isOn()) {
                 const nextArgs = Array.prototype.slice.call(arguments);
                 nextArgs[1] = 100;
-                return origFn.apply(this, nextArgs);
+                return origFn.apply(ctx, nextArgs);
             }
-            return origFn.apply(this, arguments);
+            return origFn.apply(ctx, arguments);
         };
         try { wrapped.toString = origFn.toString.bind(origFn); } catch {}
         return wrapped;

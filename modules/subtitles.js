@@ -730,7 +730,7 @@ export function installTimedtextMonitor(win = typeof window !== 'undefined' ? wi
         win.fetch = function (input, init) {
             let url = '';
             try { url = typeof input === 'string' ? input : (input?.url || ''); } catch {}
-            const p = origFetch.apply(this, arguments);
+            const p = origFetch.apply(this == null ? win : this, arguments);
             if (!TIMEDTEXT_URL_RE.test(url)) return p;
             return p.then(resp => {
                 try {
