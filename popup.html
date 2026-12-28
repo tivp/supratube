@@ -613,6 +613,39 @@
         body.tema-dia .toggle-group .toggle-row.sub-setting:hover {
             background: transparent;
         }
+        body.tema-dia .toggle-row input[type="checkbox"] {
+            appearance: none;
+            -webkit-appearance: none;
+            margin: 0;
+            width: 14px;
+            height: 14px;
+            border: 1.5px solid #94a3b8;
+            border-radius: 3.5px;
+            background: #ffffff;
+            display: inline-grid;
+            place-content: center;
+            flex-shrink: 0;
+            transition: background-color 0.14s, border-color 0.14s;
+        }
+        body.tema-dia .toggle-row input[type="checkbox"]:hover {
+            border-color: #64748b;
+        }
+        body.tema-dia .toggle-row input[type="checkbox"]:checked {
+            background: #2563eb;
+            border-color: #2563eb;
+        }
+        body.tema-dia .toggle-row input[type="checkbox"]:checked::after {
+            content: "";
+            width: 8px;
+            height: 5px;
+            border-left: 2px solid #ffffff;
+            border-bottom: 2px solid #ffffff;
+            transform: translateY(-1px) rotate(-45deg);
+        }
+        body.tema-dia .toggle-row input[type="checkbox"]:focus-visible {
+            outline: 2px solid #2563eb;
+            outline-offset: 1px;
+        }
         body.tema-dia .toggle-row select,
         body.tema-dia .lang-picker-btn {
             background: #ffffff;
@@ -690,7 +723,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.63 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.64 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

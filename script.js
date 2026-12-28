@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.63',
+    version: '1.0.64',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -62,8 +62,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Agrega subopción de Shift Izquierdo para ver miniaturas originales',
-    'Mejora fluidez y recuperación de video con núcleos de Lumtub'
+    'Cambia a blanco el ícono de check en las casillas del tema día',
+    'Mejora el contraste de las casillas marcadas en modo claro'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
