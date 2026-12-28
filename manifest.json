@@ -1,8 +1,8 @@
 {
     "manifest_version": 3,
     "name": "SupraTube",
-    "version": "1.0.61",
-    "description": "Equilibra YouTube conservando lo vanilla: SponsorBlock, calidad 1080p, subtítulos automáticos e IA local.",
+    "version": "1.0.62",
+    "description": "Equilibra YouTube conservando lo vanilla: sin anuncios, optimizado, SponsorBlock, DeArrow, 1080p e IA local.",
     "author": "tivp",
     "icons": {
         "16": "icons/icon-16.png",
@@ -28,6 +28,7 @@
         "https://youtube.com/*",
         "https://*.googlevideo.com/*",
         "https://sponsor.ajay.app/*",
+        "https://dearrow-thumb.ajay.app/*",
         "https://ipapi.co/*",
         "https://freeipapi.com/*",
         "https://ipwho.is/*",

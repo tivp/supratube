@@ -4,7 +4,11 @@ import {
     parseSponsorSegments,
     computeSegmentLayout,
     findSegmentToActOn,
-    tickSponsorBlock
+    tickSponsorBlock,
+    parseDearrowBranding,
+    buildDearrowThumbnailUrl,
+    extractVideoIdFromThumbnail,
+    createDearrowController
 } from '../modules/sponsorblock.js';
 
 test('parseSponsorSegments filters by videoId and sorts segments by start time', () => {
@@ -74,4 +78,156 @@ test('tickSponsorBlock seeks video past skip segment and mutes/unmutes mute segm
     tickSponsorBlock({ video, segments: segs, state, enabled: true });
     assert.equal(video.muted, false);
     assert.equal(state.mutedSegUuid, null);
+});
+
+test('parseSponsorSegments merges overlapping skip segments and ignores unknown categories', () => {
+    const raw = JSON.stringify([
+        {
+            videoID: 'vid2',
+            segments: [
+                { segment: [10, 20], category: 'sponsor', actionType: 'skip', UUID: 's1' },
+                { segment: [18, 28], category: 'sponsor', actionType: 'skip', UUID: 's2' },
+                { segment: [40, 50], category: 'unknown_cat', actionType: 'skip', UUID: 's3' },
+                { segment: [60, 70], category: 'outro', actionType: 'skip', UUID: 's4' },
+                { segment: [20, 25], category: 'music_offtopic', actionType: 'mute', UUID: 'm1' }
+            ]
+        }
+    ]);
+    const parsed = parseSponsorSegments(raw, 'vid2');
+    assert.equal(parsed.length, 3);
+    assert.equal(parsed[0].start, 10);
+    assert.equal(parsed[0].end, 28);
+    assert.equal(parsed[1].uuid, 'm1');
+    assert.equal(parsed[2].uuid, 's4');
+});
+
+test('findSegmentToActOn enforces 0.5s end margin and tickSponsorBlock clamps outro near video duration and unmutes when disabled', () => {
+    const segs = [
+        { start: 10, end: 20, cat: 'sponsor', actionType: 'skip', uuid: 's1' },
+        { start: 90, end: 105, cat: 'outro', actionType: 'skip', uuid: 's2' },
+        { start: 30, end: 40, cat: 'music_offtopic', actionType: 'mute', uuid: 'm1' }
+    ];
+    const state = { lastSkippedUuid: null, mutedSegUuid: null, prevVolume: 0.7 };
+    assert.equal(findSegmentToActOn(segs, 19.6, state), null);
+    assert.equal(findSegmentToActOn(segs, 19.4, state).uuid, 's1');
+
+    const video = { paused: false, duration: 100, currentTime: 91, muted: false, volume: 0.7 };
+    tickSponsorBlock({ video, segments: segs, state, enabled: true });
+    assert.equal(video.currentTime, 99.85);
+    assert.equal(state.lastSkippedUuid, 's2');
+
+    video.currentTime = 32;
+    tickSponsorBlock({ video, segments: segs, state, enabled: true });
+    assert.equal(video.muted, true);
+    assert.equal(state.mutedSegUuid, 'm1');
+
+    tickSponsorBlock({ video, segments: segs, state, enabled: false });
+    assert.equal(video.muted, false);
+    assert.equal(video.volume, 0.7);
+    assert.equal(state.mutedSegUuid, null);
+});
+
+test('parseDearrowBranding picks non-original locked/non-negative entries and cleans title prefix', () => {
+    const id = 'dQw4w9WgXcQ';
+    const raw = JSON.stringify({
+        other: { titles: [{ title: 'Other', votes: 10, original: false }] },
+        [id]: {
+            titles: [
+                { title: 'Downvoted', votes: -2, locked: false, original: false },
+                { title: '> Rick Astley - Never Gonna Give You Up', votes: 0, locked: false, original: false }
+            ],
+            thumbnails: [
+                { timestamp: 12, votes: 5, original: true },
+                { timestamp: 42.5, votes: 1, locked: false, original: false }
+            ]
+        }
+    });
+    const branding = parseDearrowBranding(raw, id);
+    assert.equal(branding.title, 'Rick Astley - Never Gonna Give You Up');
+    assert.equal(branding.thumbnailTime, 42.5);
+    assert.equal(
+        buildDearrowThumbnailUrl(id, 42.5),
+        'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=42.5'
+    );
+});
+
+test('extractVideoIdFromThumbnail handles links, img fallback, and ignores player/avatars', () => {
+    const imgFromLink = {
+        dataset: {},
+        src: 'https://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg',
+        getAttribute: k => (k === 'src' ? 'https://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg' : null),
+        closest: sel => (sel === 'a[href]' ? { getAttribute: () => '/watch?v=dQw4w9WgXcQ&list=PL1' } : null)
+    };
+    assert.equal(extractVideoIdFromThumbnail(imgFromLink), 'dQw4w9WgXcQ');
+
+    const imgFromSrc = {
+        dataset: {},
+        src: 'https://i.ytimg.com/vi_webp/abc123DEF45/mqdefault.webp',
+        getAttribute: k => (k === 'src' ? 'https://i.ytimg.com/vi_webp/abc123DEF45/mqdefault.webp' : null),
+        closest: () => null
+    };
+    assert.equal(extractVideoIdFromThumbnail(imgFromSrc), 'abc123DEF45');
+
+    const avatarImg = {
+        dataset: {},
+        src: 'https://yt3.ggpht.com/avatar',
+        getAttribute: k => (k === 'src' ? 'https://yt3.ggpht.com/avatar' : null),
+        closest: () => null
+    };
+    assert.equal(extractVideoIdFromThumbnail(avatarImg), '');
+});
+
+test('createDearrowController fetches by SHA-256 prefix, swaps img, restores on error, and restores all when disabled', async () => {
+    const listeners = new Map();
+    const img = {
+        dataset: {},
+        src: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        addEventListener(ev, fn) { listeners.set(ev, fn); },
+        closest: sel => (sel === 'a[href]' ? { getAttribute: () => '/watch?v=dQw4w9WgXcQ' } : null)
+    };
+    const doc = {
+        querySelectorAll: sel => {
+            if (sel === 'img[data-st-dearrow-applied="1"]') {
+                return img.dataset.stDearrowApplied === '1' ? [img] : [];
+            }
+            return [img];
+        }
+    };
+    const requestedUrls = [];
+    const ctrl = createDearrowController({
+        doc,
+        win: { setTimeout, clearTimeout },
+        requestFn: async url => {
+            requestedUrls.push(url);
+            return {
+                status: 200,
+                text: JSON.stringify({
+                    dQw4w9WgXcQ: {
+                        thumbnails: [{ timestamp: 33.25, votes: 2, locked: false, original: false }]
+                    }
+                })
+            };
+        }
+    });
+
+    ctrl.tick({ enabled: true });
+    await new Promise(r => setTimeout(r, 220));
+    assert.equal(requestedUrls.length, 1);
+    assert.match(requestedUrls[0], /sponsor\.ajay\.app\/api\/branding\/[0-9a-f]{4}$/);
+    assert.equal(img.src, 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=33.25');
+    assert.equal(img.dataset.stDearrowApplied, '1');
+
+    // Disabling restores original thumbnail immediately
+    ctrl.tick({ enabled: false });
+    assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    assert.equal(img.dataset.stDearrowApplied, undefined);
+
+    // Re-enabling hits cache without extra network call, and error event restores original
+    ctrl.tick({ enabled: true });
+    assert.equal(requestedUrls.length, 1);
+    assert.equal(img.src, 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=33.25');
+    listeners.get('error')?.();
+    assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    assert.equal(img.dataset.stDearrowFailed, '1');
 });

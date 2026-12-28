@@ -1,7 +1,10 @@
 export const CFG = Object.freeze({
-    version: '1.0.61',
+    version: '1.0.62',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
+    dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
+    dearrowThumbApi: 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail',
+    dearrowCacheTTL: 30 * 60 * 1000,
     geoRefreshMs: 24 * 60 * 60 * 1000,
     geoCookieMaxAgeSec: 7 * 24 * 60 * 60,
     targetHeight: 1080
@@ -23,7 +26,9 @@ export const ORDEN_MODULOS = Object.freeze([
 
 export const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
+    adSkip: true,
     sponsorBlock: true,
+    dearrowThumbnails: true,
     greenBar: true,
     auto1080p: true,
     autoSubtitles: true,
@@ -33,7 +38,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     aiTranslateLang: 'auto',
     aiSummary: true,
     transcriptDownload: true,
-    thumbnailDownload: true
+    thumbnailDownload: true,
+    ytOptimizer: true
 });
 
 /*
@@ -45,8 +51,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Agrega un brillo diagonal animado en el ícono rubí',
-    'El brillo se detiene al pausar SupraTube en modo gris'
+    'Vuelve a activar el bloqueador de anuncios y el optimizador',
+    'Corrige el bloqueo del aviso ¿Sigues ahí? en listas',
+    'Agrega cambio de miniaturas (DeArrow) y mejoras de SponsorBlock'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({
@@ -108,6 +115,62 @@ export const SPONSOR_COLORS = Object.freeze({
     music_offtopic: '#16a34a',
     filler: '#22c55e'
 });
+
+export const SKIP_SELECTORS = Object.freeze([
+    '.ytp-skip-ad-button',
+    '.ytp-ad-skip-button',
+    '.ytp-ad-skip-button-modern',
+    '.ytp-ad-skip-button-slot button',
+    'button[class*="skip-ad"]',
+    '[id*="skip-button"] button'
+]);
+
+export const ENFORCEMENT_SELS = Object.freeze([
+    'ytd-enforcement-message-view-model',
+    '.ytd-enforcement-message-view-model',
+    'yt-playability-error-supported-renderers',
+    '[id="enforcement-message"]',
+    'yt-player-error-message-renderer'
+]);
+
+export const ENFORCEMENT_OBJ_KEYS = Object.freeze([
+    'enforcementMessageViewModel',
+    'bkaEnforcementMessageViewModel',
+    'adBlockMessageViewModel',
+    'enforcementMessage',
+    'adBlockerOverlay',
+    'adBlockDetected'
+]);
+
+export const AD_PRUNE_KEYS = Object.freeze([
+    'adPlacements',
+    'playerAds',
+    'adSlots',
+    'adBreakHeartbeatParams',
+    'adServingData',
+    'adParams',
+    'adSafetyReason',
+    'adsState',
+    'playerAdParams',
+    'adBreakRenderer',
+    'adBreakServiceRenderer'
+]);
+
+export const AD_RENDERER_KEYS = Object.freeze([
+    'adSlotRenderer',
+    'displayAdRenderer',
+    'promotedSparklesWebRenderer',
+    'promotedSparklesTextSearchRenderer',
+    'compactPromotedItemRenderer',
+    'promotedVideoRenderer',
+    'searchPyvRenderer',
+    'adsEngagementPanelRenderer',
+    'inFeedAdLayoutRenderer',
+    'bannerPromoRenderer',
+    'statementBannerRenderer',
+    'brandVideoShelfRenderer',
+    'brandVideoSingletonRenderer'
+]);
 
 export const COUNTRY_TO_LANG = Object.freeze({
     AR: 'es', BO: 'es', CL: 'es', CO: 'es', CR: 'es', CU: 'es', DO: 'es',

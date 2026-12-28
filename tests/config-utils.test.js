@@ -31,9 +31,10 @@ test('ORDEN_MODULOS lists all 11 runtime modules ending with main.js', () => {
         'main.js'
     ]);
     assert.equal(DEFAULT_SETTINGS.enabled, true);
-    assert.equal('adSkip' in DEFAULT_SETTINGS, false);
-    assert.equal('ytOptimizer' in DEFAULT_SETTINGS, false);
+    assert.equal(DEFAULT_SETTINGS.adSkip, true);
+    assert.equal(DEFAULT_SETTINGS.ytOptimizer, true);
     assert.equal(DEFAULT_SETTINGS.sponsorBlock, true);
+    assert.equal(DEFAULT_SETTINGS.dearrowThumbnails, true);
     assert.equal(DEFAULT_SETTINGS.greenBar, true);
     assert.equal(DEFAULT_SETTINGS.auto1080p, true);
     assert.equal(DEFAULT_SETTINGS.autoSubtitles, true);

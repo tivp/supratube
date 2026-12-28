@@ -1,5 +1,12 @@
 import { CFG, SPONSOR_CATEGORIES, SPONSOR_ACTION_TYPES, SPONSOR_COLORS } from './config.js';
-import { gmRequest } from './utils.js';
+import { gmRequest, getVideoId } from './utils.js';
+
+const SPONSOR_CATEGORY_SET = new Set(SPONSOR_CATEGORIES);
+const DEARROWS_MAX_CACHE = 2000;
+const DEARROWS_MAX_CONCURRENT = 4;
+const DEARROW_THUMB_IMG_SELECTOR = 'ytd-thumbnail img, yt-thumbnail-view-model img, a#thumbnail img, a.yt-lockup-view-model__content-image img';
+const DEARROW_THUMB_ID_RE = /\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})\//;
+const DEARROW_TITLE_LEAD_RE = /^>\s*/;
 
 export function parseSponsorSegments(rawText, videoId) {
     try {
@@ -11,16 +18,44 @@ export function parseSponsorSegments(rawText, videoId) {
         } else if (Array.isArray(data) && data[0]?.segment) {
             segs = data;
         }
-        return segs
-            .filter(s => Array.isArray(s?.segment) && s.segment.length >= 2 && s.segment[1] > s.segment[0])
-            .map(s => ({
-                start: Number(s.segment[0]),
-                end: Number(s.segment[1]),
-                cat: s.category || 'sponsor',
+        const normalized = [];
+        for (let i = 0; i < segs.length; i++) {
+            const s = segs[i];
+            if (!Array.isArray(s?.segment) || s.segment.length < 2) continue;
+            const start = Number(s.segment[0]);
+            const end = Number(s.segment[1]);
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) continue;
+            const rawCat = s.category ? String(s.category) : 'sponsor';
+            if (!SPONSOR_CATEGORY_SET.has(rawCat)) continue;
+            normalized.push({
+                start,
+                end,
+                cat: rawCat,
                 actionType: s.actionType || 'skip',
-                uuid: s.UUID || `${s.segment[0]}-${s.segment[1]}`
-            }))
-            .sort((a, b) => a.start - b.start);
+                uuid: s.UUID || `${start}-${end}`
+            });
+        }
+        normalized.sort((a, b) => a.start - b.start);
+
+        const merged = [];
+        for (let i = 0; i < normalized.length; i++) {
+            const cur = normalized[i];
+            if (cur.actionType === 'skip') {
+                let prevSkipIdx = -1;
+                for (let j = merged.length - 1; j >= 0; j--) {
+                    if (merged[j].actionType === 'skip') {
+                        prevSkipIdx = j;
+                        break;
+                    }
+                }
+                if (prevSkipIdx >= 0 && cur.start <= merged[prevSkipIdx].end) {
+                    merged[prevSkipIdx].end = Math.max(merged[prevSkipIdx].end, cur.end);
+                    continue;
+                }
+            }
+            merged.push(cur);
+        }
+        return merged;
     } catch {
         return [];
     }
@@ -44,7 +79,7 @@ export function findSegmentToActOn(segments, currentTime, state) {
     let activeSkipMatch = null;
     for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
-        if (seg.actionType === 'skip' && currentTime >= seg.start && currentTime < seg.end - 0.15) {
+        if (seg.actionType === 'skip' && currentTime >= seg.start && currentTime < seg.end - 0.5) {
             activeSkipMatch = seg;
             break;
         }
@@ -206,7 +241,16 @@ export function renderGreenProgressBar(segments, duration, doc = typeof document
 }
 
 export function tickSponsorBlock({ video, segments, state, enabled }) {
-    if (!enabled || !video || video.paused || !Array.isArray(segments) || !segments.length) return;
+    if (!video || !state) return;
+    if (!enabled) {
+        if (state.mutedSegUuid) {
+            video.muted = false;
+            video.volume = state.prevVolume;
+            state.mutedSegUuid = null;
+        }
+        return;
+    }
+    if (video.paused || !Array.isArray(segments) || !segments.length) return;
     const t = video.currentTime;
 
     const muteSeg = segments.find(s => s.actionType === 'mute' && t >= s.start && t < s.end - 0.1);
@@ -225,6 +269,292 @@ export function tickSponsorBlock({ video, segments, state, enabled }) {
     const skipSeg = findSegmentToActOn(segments, t, state);
     if (skipSeg) {
         state.lastSkippedUuid = skipSeg.uuid;
-        video.currentTime = skipSeg.end;
+        const dur = Number(video.duration);
+        const targetTime = Number.isFinite(dur) && dur > 0 && skipSeg.end >= dur - 0.15
+            ? Math.max(0, dur - 0.15)
+            : skipSeg.end;
+        video.currentTime = targetTime;
     }
+}
+
+export function parseDearrowBranding(rawText, videoId) {
+    const empty = { title: null, thumbnailTime: null };
+    if (!rawText || !videoId) return empty;
+    try {
+        const data = JSON.parse(rawText);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return empty;
+        const entry = data[videoId];
+        if (!entry || typeof entry !== 'object') return empty;
+
+        let title = null;
+        if (Array.isArray(entry.titles)) {
+            for (let i = 0; i < entry.titles.length; i++) {
+                const t = entry.titles[i];
+                if (!t || typeof t !== 'object' || t.original === true) continue;
+                const locked = t.locked === true;
+                const votes = Number(t.votes ?? 0);
+                if (!locked && votes < 0) continue;
+                const text = String(t.title || '').replace(DEARROW_TITLE_LEAD_RE, '').trim();
+                if (text) {
+                    title = text;
+                    break;
+                }
+            }
+        }
+
+        let thumbnailTime = null;
+        if (Array.isArray(entry.thumbnails)) {
+            for (let i = 0; i < entry.thumbnails.length; i++) {
+                const th = entry.thumbnails[i];
+                if (!th || typeof th !== 'object' || th.original === true) continue;
+                const locked = th.locked === true;
+                const votes = Number(th.votes ?? 0);
+                if (!locked && votes < 0) continue;
+                const ts = Number(th.timestamp);
+                if (Number.isFinite(ts) && ts >= 0) {
+                    thumbnailTime = ts;
+                    break;
+                }
+            }
+        }
+
+        return { title, thumbnailTime };
+    } catch {
+        return empty;
+    }
+}
+
+export function buildDearrowThumbnailUrl(videoId, timestamp) {
+    const vid = String(videoId || '').trim();
+    const ts = Number(timestamp);
+    if (!vid || !Number.isFinite(ts) || ts < 0) return '';
+    return `${CFG.dearrowThumbApi}?videoID=${encodeURIComponent(vid)}&time=${encodeURIComponent(String(ts))}`;
+}
+
+export function extractVideoIdFromThumbnail(img) {
+    if (!img) return '';
+    if (img.closest?.('#movie_player, #shorts-player, ytd-moving-thumbnail-renderer')) return '';
+    const origOrSrc = String(img.dataset?.stDearrowOrigSrc || img.getAttribute?.('src') || img.src || '');
+    if (origOrSrc.includes('yt3.ggpht.com')) return '';
+
+    const link = img.closest?.('a[href]');
+    const href = link?.getAttribute?.('href') || link?.href || '';
+    if (href) {
+        const fromHref = getVideoId(href.startsWith('http') ? href : `https://www.youtube.com${href.startsWith('/') ? '' : '/'}${href}`);
+        if (fromHref) return fromHref;
+    }
+
+    const match = origOrSrc.match(DEARROW_THUMB_ID_RE);
+    return match ? match[1] : '';
+}
+
+export function createDearrowController({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    requestFn = gmRequest
+} = {}) {
+    const cache = new Map();
+    const pending = new Set();
+    const queue = [];
+    const boundErrorEls = typeof WeakSet === 'function' ? new WeakSet() : null;
+    let running = 0;
+    let activeEnabled = false;
+    let rescanTimer = null;
+    let destroyed = false;
+
+    const clearRescanTimer = () => {
+        if (!rescanTimer) return;
+        const clearT = typeof win?.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+        try { clearT(rescanTimer); } catch {}
+        rescanTimer = null;
+    };
+
+    const setCacheEntry = (vid, branding) => {
+        if (cache.size >= DEARROWS_MAX_CACHE && !cache.has(vid)) {
+            const firstKey = cache.keys().next().value;
+            if (firstKey !== undefined) cache.delete(firstKey);
+        }
+        cache.set(vid, { ts: Date.now(), branding });
+    };
+
+    const getCacheEntry = vid => {
+        const item = cache.get(vid);
+        if (!item) return null;
+        if (Date.now() - item.ts >= (CFG.dearrowCacheTTL || 30 * 60 * 1000)) {
+            cache.delete(vid);
+            return null;
+        }
+        return item.branding;
+    };
+
+    const scheduleRescan = () => {
+        if (destroyed || !activeEnabled || rescanTimer) return;
+        const setT = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+        rescanTimer = setT(() => {
+            rescanTimer = null;
+            if (!destroyed && activeEnabled) scan();
+        }, 150);
+        if (typeof rescanTimer?.unref === 'function') rescanTimer.unref();
+    };
+
+    const applyToImg = (img, vid, branding) => {
+        if (!img || !branding || branding.thumbnailTime === null || branding.thumbnailTime === undefined) return;
+        const targetUrl = buildDearrowThumbnailUrl(vid, branding.thumbnailTime);
+        if (!targetUrl) return;
+        if (img.dataset?.stDearrowFailed === '1' && img.dataset?.stDearrowVid === vid) return;
+        const currentSrc = String(img.getAttribute?.('src') || img.src || '');
+        if (!currentSrc || currentSrc === targetUrl) return;
+        if (!currentSrc.includes('dearrow-thumb.ajay.app') && img.dataset) {
+            img.dataset.stDearrowOrigSrc = currentSrc;
+        }
+        const origSrc = img.dataset?.stDearrowOrigSrc || currentSrc;
+        if (!origSrc || origSrc.includes('dearrow-thumb.ajay.app')) return;
+        if (img.dataset) {
+            img.dataset.stDearrowVid = vid;
+            img.dataset.stDearrowApplied = '1';
+        }
+        if (boundErrorEls && !boundErrorEls.has(img) && typeof img.addEventListener === 'function') {
+            boundErrorEls.add(img);
+            img.addEventListener('error', () => {
+                const orig = img.dataset?.stDearrowOrigSrc || '';
+                if (orig && img.src !== orig) {
+                    img.src = orig;
+                }
+                if (img.dataset) {
+                    delete img.dataset.stDearrowApplied;
+                    img.dataset.stDearrowFailed = '1';
+                }
+            }, { passive: true });
+        }
+        img.src = targetUrl;
+    };
+
+    const fetchBranding = async vid => {
+        const prefix = await sha256Prefix(vid);
+        if (!prefix || destroyed) {
+            pending.delete(vid);
+            return;
+        }
+        let found = { title: null, thumbnailTime: null };
+        let gotUseful = false;
+        try {
+            const url = `${CFG.dearrowBrandingApi}/${prefix}`;
+            const res = await requestFn(url, { anonymous: true, timeout: 8000 });
+            if (res?.status === 200 && res.text) {
+                let parsed = null;
+                try { parsed = JSON.parse(res.text); } catch {}
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    const keys = Object.keys(parsed);
+                    for (let i = 0; i < keys.length; i++) {
+                        const k = keys[i];
+                        const entryBranding = parseDearrowBranding(res.text, k);
+                        setCacheEntry(k, entryBranding);
+                        if (k === vid) found = entryBranding;
+                    }
+                    if (!cache.has(vid)) {
+                        setCacheEntry(vid, found);
+                    }
+                } else {
+                    setCacheEntry(vid, found);
+                }
+                gotUseful = found.thumbnailTime !== null;
+            } else if (res?.status === 404) {
+                setCacheEntry(vid, found);
+            }
+        } catch {
+            // Keep YouTube thumbnail on transient network failure.
+        } finally {
+            pending.delete(vid);
+            if (gotUseful) scheduleRescan();
+        }
+    };
+
+    const pump = () => {
+        while (!destroyed && activeEnabled && running < DEARROWS_MAX_CONCURRENT && queue.length > 0) {
+            const vid = queue.pop();
+            running++;
+            Promise.resolve(fetchBranding(vid)).finally(() => {
+                running--;
+                pump();
+            });
+        }
+    };
+
+    const restoreAll = () => {
+        if (!doc?.querySelectorAll) return 0;
+        const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
+        let restored = 0;
+        for (let i = 0; i < applied.length; i++) {
+            const img = applied[i];
+            if (!img) continue;
+            const orig = img.dataset?.stDearrowOrigSrc || '';
+            if (orig) img.src = orig;
+            if (img.dataset) {
+                delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowVid;
+                delete img.dataset.stDearrowOrigSrc;
+                delete img.dataset.stDearrowFailed;
+            }
+            restored++;
+        }
+        return restored;
+    };
+
+    const scan = () => {
+        if (destroyed || !activeEnabled || !doc?.querySelectorAll) return;
+        const imgs = doc.querySelectorAll(DEARROW_THUMB_IMG_SELECTOR) || [];
+        for (let i = 0; i < imgs.length; i++) {
+            const img = imgs[i];
+            if (!img) continue;
+            const vid = extractVideoIdFromThumbnail(img);
+            if (!vid) continue;
+            const prevVid = img.dataset?.stDearrowVid || '';
+            if (prevVid && prevVid !== vid && img.dataset) {
+                delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowFailed;
+                delete img.dataset.stDearrowOrigSrc;
+                img.dataset.stDearrowVid = vid;
+                const curSrc = String(img.getAttribute?.('src') || img.src || '');
+                if (curSrc && !curSrc.includes('dearrow-thumb.ajay.app')) {
+                    img.dataset.stDearrowOrigSrc = curSrc;
+                }
+            }
+            const cached = getCacheEntry(vid);
+            if (cached) {
+                applyToImg(img, vid, cached);
+                continue;
+            }
+            if (!pending.has(vid)) {
+                pending.add(vid);
+                queue.push(vid);
+            }
+        }
+        pump();
+    };
+
+    return {
+        tick({ enabled = false } = {}) {
+            if (destroyed) return false;
+            const nextOn = Boolean(enabled);
+            if (!nextOn) {
+                activeEnabled = false;
+                queue.length = 0;
+                clearRescanTimer();
+                restoreAll();
+                return false;
+            }
+            activeEnabled = true;
+            scan();
+            return true;
+        },
+        restoreAll,
+        destroy() {
+            destroyed = true;
+            activeEnabled = false;
+            queue.length = 0;
+            pending.clear();
+            clearRescanTimer();
+            restoreAll();
+        }
+    };
 }

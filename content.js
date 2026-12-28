@@ -24,7 +24,9 @@
     const SETTINGS_KEY = 'supratube_settings';
     const DEFAULT_SETTINGS = {
         enabled: true,
+        adSkip: true,
         sponsorBlock: true,
+        dearrowThumbnails: true,
         greenBar: true,
         auto1080p: true,
         autoSubtitles: true,
@@ -34,7 +36,8 @@
         aiTranslateLang: 'auto',
         aiSummary: true,
         transcriptDownload: true,
-        thumbnailDownload: true
+        thumbnailDownload: true,
+        ytOptimizer: true
     };
 
     const syncSettingsToPage = (raw, dispatchEvent) => {
@@ -46,12 +49,17 @@
             ? raw.enabled !== false
             : true;
         merged.enabled = masterEnabled;
-        delete merged.adSkip;
-        delete merged.antiAdblock;
-        delete merged.ytOptimizer;
-        delete merged.shortsBoost;
-        delete merged.watchBoost;
-        delete merged.platformLite;
+        const adBlockEnabled = raw && typeof raw === 'object' && 'adSkip' in raw
+            ? raw.adSkip !== false
+            : raw?.antiAdblock !== false;
+        merged.adSkip = adBlockEnabled;
+        const ytOptEnabled = raw && typeof raw === 'object' && 'ytOptimizer' in raw
+            ? raw.ytOptimizer !== false
+            : !(raw && raw.platformLite === false && raw.shortsBoost === false && raw.watchBoost === false);
+        merged.ytOptimizer = ytOptEnabled;
+        merged.dearrowThumbnails = raw && typeof raw === 'object' && 'dearrowThumbnails' in raw
+            ? raw.dearrowThumbnails !== false
+            : true;
         if (document.documentElement) {
             document.documentElement.dataset.supratubeBridge = '1';
             document.documentElement.dataset.supratubeWhisperBridge = '1';
@@ -59,9 +67,9 @@
         }
         try {
             localStorage.setItem('supratube_enabled', masterEnabled ? '1' : '0');
-            localStorage.removeItem('supratube_ad_skip_enabled');
+            localStorage.setItem('supratube_ad_skip_enabled', adBlockEnabled ? '1' : '0');
             localStorage.removeItem('supratube_anti_adblock_enabled');
-            localStorage.removeItem('supratube_yt_optimizer_enabled');
+            localStorage.setItem('supratube_yt_optimizer_enabled', ytOptEnabled ? '1' : '0');
             localStorage.removeItem('supratube_shorts_boost_enabled');
             localStorage.removeItem('supratube_watch_boost_enabled');
             localStorage.removeItem('supratube_platform_lite_enabled');
