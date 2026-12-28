@@ -232,7 +232,7 @@ test('createDearrowController fetches by SHA-256 prefix, swaps img, restores on 
     assert.equal(img.dataset.stDearrowFailed, '1');
 });
 
-test('createDearrowController restores original thumbnails while holding ShiftLeft and reverts on release/blur/hidden', async () => {
+test('createDearrowController toggles original thumbnails with Ctrl + Q and ignores unrelated keys/inputs', async () => {
     const winListeners = new Map();
     const docListeners = new Map();
     const img = {
@@ -278,38 +278,53 @@ test('createDearrowController restores original thumbnails while holding ShiftLe
     const daUrl = 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=15';
     assert.equal(img.src, daUrl);
 
-    // ShiftRight and editable inputs must not trigger peek
-    winListeners.get('keydown')({ code: 'ShiftRight', repeat: false, target: { tagName: 'BODY' } });
+    // Unrelated shortcuts, repeats, extra modifiers, and editable inputs must not toggle
+    winListeners.get('keydown')({ code: 'ShiftLeft', key: 'Shift', repeat: false, target: { tagName: 'BODY' } });
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: false, repeat: false, target: { tagName: 'BODY' } });
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, shiftKey: true, repeat: false, target: { tagName: 'BODY' } });
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, altKey: true, repeat: false, target: { tagName: 'BODY' } });
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, repeat: true, target: { tagName: 'BODY' } });
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, repeat: false, target: { tagName: 'INPUT' } });
     assert.equal(ctrl.isPeeking(), false);
-    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'INPUT' } });
-    assert.equal(ctrl.isPeeking(), false);
+    assert.equal(img.src, daUrl);
 
-    // Holding ShiftLeft restores originals; releasing restores DeArrow
-    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
+    // First Ctrl + Q toggles ON even if the same event fires on both window and document
+    let prevented = 0;
+    const toggleOnEv = {
+        code: 'KeyQ',
+        key: 'q',
+        ctrlKey: true,
+        repeat: false,
+        target: { tagName: 'BODY' },
+        preventDefault() { prevented++; }
+    };
+    winListeners.get('keydown')(toggleOnEv);
+    docListeners.get('keydown')(toggleOnEv);
+    assert.equal(prevented, 1);
     assert.equal(ctrl.isPeeking(), true);
     assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
-    winListeners.get('keyup')({ code: 'ShiftLeft', key: 'Shift' });
+
+    // Second Ctrl + Q toggles OFF and restores DeArrow
+    const toggleOffEv = {
+        code: 'KeyQ',
+        key: 'q',
+        ctrlKey: true,
+        repeat: false,
+        target: { tagName: 'BODY' },
+        preventDefault() { prevented++; }
+    };
+    winListeners.get('keydown')(toggleOffEv);
+    assert.equal(prevented, 2);
     assert.equal(ctrl.isPeeking(), false);
     assert.equal(img.src, daUrl);
 
-    // Window blur exits peek
-    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
+    // Turning shiftPeek off exits peek and ignores subsequent Ctrl + Q
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, repeat: false, target: { tagName: 'BODY' } });
     assert.equal(ctrl.isPeeking(), true);
-    winListeners.get('blur')();
-    assert.equal(ctrl.isPeeking(), false);
-    assert.equal(img.src, daUrl);
-
-    // visibilitychange (hidden) exits peek
-    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
-    assert.equal(ctrl.isPeeking(), true);
-    doc.hidden = true;
-    docListeners.get('visibilitychange')();
-    assert.equal(ctrl.isPeeking(), false);
-    assert.equal(img.src, daUrl);
-
-    // Turning shiftPeek off disables ShiftLeft peek cleanly
     ctrl.tick({ enabled: true, shiftPeek: false });
-    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: false, target: { tagName: 'BODY' } });
+    assert.equal(ctrl.isPeeking(), false);
+    assert.equal(img.src, daUrl);
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, repeat: false, target: { tagName: 'BODY' } });
     assert.equal(ctrl.isPeeking(), false);
     assert.equal(img.src, daUrl);
 
@@ -397,23 +412,25 @@ test('createDearrowController mounts instant overlay preserving original img and
     const css = styles.get('supratube-dearrow-css')?.textContent || '';
     assert.match(css, /html\[data-supratube-dearrow-peek="1"\] img\.supratube-dearrow-overlay/);
 
-    // ShiftLeft (repeat or key+location) toggles dataset instantly; ShiftRight and inputs are ignored
-    winListeners.get('keydown')({ key: 'Shift', location: 2, target: { tagName: 'BODY' } });
+    // Unrelated keys and inputs are ignored; Ctrl + Q toggles dataset cleanly without double-toggling
+    winListeners.get('keydown')({ key: 'Shift', location: 1, target: { tagName: 'BODY' } });
     assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
-    winListeners.get('keydown')({ code: 'ShiftLeft', target: { tagName: 'INPUT' } });
+    winListeners.get('keydown')({ code: 'KeyQ', key: 'q', ctrlKey: true, target: { tagName: 'INPUT' } });
     assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
 
-    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: true, target: { tagName: 'BODY' } });
+    let prevented = 0;
+    const evOn = { code: 'KeyQ', key: 'q', ctrlKey: true, repeat: false, target: { tagName: 'BODY' }, preventDefault() { prevented++; } };
+    winListeners.get('keydown')(evOn);
+    docListeners.get('keydown')(evOn);
+    assert.equal(prevented, 1);
     assert.equal(ctrl.isPeeking(), true);
     assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, '1');
-    winListeners.get('keyup')({ code: 'ShiftLeft', key: 'Shift', shiftKey: false });
-    assert.equal(ctrl.isPeeking(), false);
-    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
 
-    // key: Shift + location: 1 fallback works too, and blur clears it
-    winListeners.get('keydown')({ key: 'Shift', location: 1, target: doc });
-    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, '1');
-    winListeners.get('blur')();
+    // Second Ctrl + Q (even via uppercase key fallback) clears dataset back to DeArrow
+    const evOff = { key: 'Q', ctrlKey: true, repeat: false, target: doc, preventDefault() { prevented++; } };
+    winListeners.get('keydown')(evOff);
+    assert.equal(prevented, 2);
+    assert.equal(ctrl.isPeeking(), false);
     assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
 
     // Overlay error removes overlay cleanly without touching original img

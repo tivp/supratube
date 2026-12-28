@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.69',
+    version: '1.0.70',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -62,8 +62,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Corrige el reemplazo de miniaturas DeArrow en YouTube',
-    'Repara el vistazo instantáneo con Shift Izquierdo'
+    'Cambia el atajo de miniaturas DeArrow a Ctrl + Q',
+    'Presiona Ctrl + Q para alternar entre originales y DeArrow'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
@@ -2101,11 +2101,11 @@ function isEditableEventTarget(target) {
     return false;
 }
 
-function isLeftShiftKey(ev) {
-    if (!ev) return false;
-    if (ev.code === 'ShiftLeft') return true;
-    if (ev.key === 'Shift' && ev.location === 1) return true;
-    return false;
+function isDearrowToggleShortcut(ev) {
+    if (!ev || ev.repeat) return false;
+    if (!ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return false;
+    if (ev.code === 'KeyQ') return true;
+    return String(ev.key || '').toLowerCase() === 'q';
 }
 
 function buildDearrowThumbnailUrl(videoId, timestamp) {
@@ -2159,6 +2159,7 @@ function createDearrowController({
     let activeEnabled = false;
     let shiftPeekEnabled = true;
     let peeking = false;
+    let lastHandledKeyEv = null;
     let listenersBound = false;
     let rescanTimer = null;
     let destroyed = false;
@@ -2205,51 +2206,32 @@ function createDearrowController({
 
     const onKeyDown = ev => {
         if (destroyed || !activeEnabled || !shiftPeekEnabled) return;
-        if (!isLeftShiftKey(ev)) return;
+        if (ev && ev === lastHandledKeyEv) return;
+        if (!isDearrowToggleShortcut(ev)) return;
         const target = (ev?.target === doc || ev?.target === win) ? doc?.activeElement : ev?.target;
         if (isEditableEventTarget(target)) return;
-        setPeekMode(true);
-    };
-
-    const onKeyUp = ev => {
-        if (!peeking) return;
-        if (ev?.code === 'ShiftLeft' || ev?.key === 'Shift' || ev?.shiftKey === false) {
-            setPeekMode(false);
-        }
-    };
-
-    const onResetPeek = () => {
-        if (peeking) setPeekMode(false);
-    };
-
-    const onVisChange = () => {
-        if (peeking && doc?.hidden) setPeekMode(false);
+        lastHandledKeyEv = ev;
+        try { ev.preventDefault?.(); } catch {}
+        try { ev.stopPropagation?.(); } catch {}
+        setPeekMode(!peeking);
     };
 
     const bindListeners = () => {
         if (listenersBound) return;
         listenersBound = true;
         try { win?.addEventListener?.('keydown', onKeyDown, true); } catch {}
-        try { win?.addEventListener?.('keyup', onKeyUp, true); } catch {}
         if (doc && doc !== win) {
             try { doc.addEventListener?.('keydown', onKeyDown, true); } catch {}
-            try { doc.addEventListener?.('keyup', onKeyUp, true); } catch {}
         }
-        try { win?.addEventListener?.('blur', onResetPeek, { passive: true }); } catch {}
-        try { doc?.addEventListener?.('visibilitychange', onVisChange, { passive: true }); } catch {}
     };
 
     const unbindListeners = () => {
         if (!listenersBound) return;
         listenersBound = false;
         try { win?.removeEventListener?.('keydown', onKeyDown, true); } catch {}
-        try { win?.removeEventListener?.('keyup', onKeyUp, true); } catch {}
         if (doc && doc !== win) {
             try { doc.removeEventListener?.('keydown', onKeyDown, true); } catch {}
-            try { doc.removeEventListener?.('keyup', onKeyUp, true); } catch {}
         }
-        try { win?.removeEventListener?.('blur', onResetPeek); } catch {}
-        try { doc?.removeEventListener?.('visibilitychange', onVisChange); } catch {}
     };
 
     const clearRescanTimer = () => {

@@ -403,7 +403,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.69'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.70'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -451,7 +451,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
     const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
     assert.equal(rlRes.ok, true);
-    assert.equal(rlRes.cache?.shaCorto, 'v1.0.69');
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.70');
     assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
     assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });
@@ -474,7 +474,7 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /data-setting="dearrowThumbnails"/);
     assert.match(popupHtml, /data-setting="dearrowShiftPeek"/);
     assert.match(popupHtml, /id="fila-dearrow-shift-peek"/);
-    assert.match(popupHtml, /Ver originales con Shift Izquierdo/);
+    assert.match(popupHtml, /Ver originales con Ctrl \+ Q/);
     assert.match(popupHtml, /<div class="toggle-group">[\s\S]*data-setting="dearrowThumbnails"[\s\S]*data-setting="dearrowShiftPeek"[\s\S]*<\/div>/);
     assert.match(popupJs, /syncDearrowControls/);
     assert.doesNotMatch(popupHtml, /data-setting="shortsBoost"/);

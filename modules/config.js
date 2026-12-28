@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.69',
+    version: '1.0.70',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -52,8 +52,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Corrige el reemplazo de miniaturas DeArrow en YouTube',
-    'Repara el vistazo instantáneo con Shift Izquierdo'
+    'Cambia el atajo de miniaturas DeArrow a Ctrl + Q',
+    'Presiona Ctrl + Q para alternar entre originales y DeArrow'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({
