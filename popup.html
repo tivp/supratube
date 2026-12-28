@@ -105,20 +105,25 @@
         }
         .btn-power {
             position: relative;
-            width: 50px;
-            height: 28px;
+            width: 56px;
+            height: 32px;
             padding: 3px;
-            border: none;
+            border: 1px solid rgba(136, 19, 55, 0.75);
             border-radius: 999px;
             background: #e11d48;
+            background-image: linear-gradient(180deg, #be123c 0%, #e11d48 52%, #f43f5e 100%);
             display: inline-flex;
             align-items: center;
             justify-content: flex-start;
             cursor: pointer;
-            transition: background-color 0.16s ease;
+            box-shadow: inset 0 2px 4px rgba(76, 5, 25, 0.55), inset 0 -1px 1px rgba(255, 255, 255, 0.22), 0 1px 0 rgba(255, 255, 255, 0.08);
+            transition: background-color 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
         }
         .btn-power:hover {
-            background: #f43f5e;
+            background-image: linear-gradient(180deg, #cd1544 0%, #f43f5e 55%, #fb7185 100%);
+        }
+        .btn-power:active {
+            transform: scale(0.97);
         }
         .btn-power:focus {
             outline: none;
@@ -128,14 +133,28 @@
             outline-offset: 3px;
         }
         .power-thumb {
-            width: 22px;
-            height: 22px;
+            position: relative;
+            width: 24px;
+            height: 24px;
             border-radius: 50%;
-            background: #ffffff;
-            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-            transform: translateX(22px);
-            transition: transform 0.16s ease;
+            background: radial-gradient(circle at 35% 28%, #ffffff 0%, #f8fafc 58%, #dde3ea 100%);
+            box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.95), inset 0 -1.5px 2px rgba(15, 23, 42, 0.14), 0 3px 6px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(0, 0, 0, 0.28);
+            transform: translateX(24px);
+            transition: transform 0.22s cubic-bezier(0.32, 1.25, 0.56, 1), width 0.14s ease;
             pointer-events: none;
+        }
+        .power-thumb::after {
+            content: "";
+            position: absolute;
+            inset: 5px;
+            border-radius: 50%;
+            background: linear-gradient(180deg, rgba(148, 163, 184, 0.2) 0%, rgba(255, 255, 255, 0.65) 100%);
+        }
+        .btn-power:active .power-thumb {
+            width: 27px;
+        }
+        body:not(.supratube-off) .btn-power:active .power-thumb {
+            transform: translateX(21px);
         }
         .power-label {
             font-size: 11px;
@@ -143,16 +162,19 @@
             letter-spacing: 0.01em;
             color: #fb7185;
             user-select: none;
-            transition: color 0.16s ease;
+            transition: color 0.18s ease;
         }
         .power-label::before {
             content: "Activo";
         }
         body.supratube-off .btn-power {
-            background: #464b54;
+            background: #353a43;
+            background-image: linear-gradient(180deg, #272b32 0%, #3d434e 100%);
+            border-color: rgba(15, 17, 21, 0.78);
+            box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.62), inset 0 -1px 1px rgba(255, 255, 255, 0.08), 0 1px 0 rgba(255, 255, 255, 0.06);
         }
         body.supratube-off .btn-power:hover {
-            background: #555b66;
+            background-image: linear-gradient(180deg, #30353e 0%, #484f5c 100%);
         }
         body.supratube-off .power-thumb {
             transform: translateX(0);
@@ -539,21 +561,27 @@
         }
         body.tema-dia .btn-power {
             background: #e11d48;
+            background-image: linear-gradient(180deg, #be123c 0%, #e11d48 55%, #f43f5e 100%);
+            border-color: rgba(136, 19, 55, 0.55);
+            box-shadow: inset 0 2px 4px rgba(76, 5, 25, 0.42), inset 0 -1px 1px rgba(255, 255, 255, 0.25), 0 1px 1px rgba(15, 23, 42, 0.08);
         }
         body.tema-dia .btn-power:hover {
-            background: #be123c;
+            background-image: linear-gradient(180deg, #9f1239 0%, #be123c 55%, #e11d48 100%);
         }
         body.tema-dia .power-thumb {
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+            box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.98), inset 0 -1.5px 2px rgba(15, 23, 42, 0.12), 0 2px 5px rgba(15, 23, 42, 0.28), 0 1px 2px rgba(15, 23, 42, 0.18);
         }
         body.tema-dia .power-label {
             color: #e11d48;
         }
         body.tema-dia.supratube-off .btn-power {
             background: #cbd5e1;
+            background-image: linear-gradient(180deg, #aeb9c7 0%, #d5dde7 100%);
+            border-color: rgba(100, 116, 139, 0.45);
+            box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.24), inset 0 -1px 1px rgba(255, 255, 255, 0.6), 0 1px 0 rgba(255, 255, 255, 0.8);
         }
         body.tema-dia.supratube-off .btn-power:hover {
-            background: #b6c2d1;
+            background-image: linear-gradient(180deg, #9aa7b8 0%, #c4cedb 100%);
         }
         body.tema-dia.supratube-off .power-label {
             color: #64748b;
@@ -681,7 +709,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.72 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.73 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
