@@ -88,7 +88,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.64' }),
+                getManifest: () => ({ version: '1.0.65' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -137,7 +137,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
     const storeData = {
         supratube_last_sync_check: Date.now() - (20 * 60 * 1000),
         supratube_github_cache: {
-            extVersion: '1.0.64',
+            extVersion: '1.0.65',
             sha: 'sha_old',
             modulos: modMap,
             codigoCompilado: compileBundle(modMap)
@@ -147,7 +147,7 @@ test('background.js targets tivp/supratube, keeps ORDEN_MODULOS parity, and comp
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.64' }),
+                getManifest: () => ({ version: '1.0.65' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -222,7 +222,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
         chrome: {
             runtime: {
                 id: 'test-ext',
-                getManifest: () => ({ version: '1.0.64' }),
+                getManifest: () => ({ version: '1.0.65' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener() {} }
@@ -399,7 +399,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.64'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.65'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -447,7 +447,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
     const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
     assert.equal(rlRes.ok, true);
-    assert.equal(rlRes.cache?.shaCorto, 'v1.0.64');
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.65');
     assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
     assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });
@@ -542,8 +542,9 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /class="icono-luna"/);
     assert.match(popupHtml, /\.btn-tema\s+\.icono-luna\s*\{[^}]*display:\s*none;/s);
     assert.match(popupHtml, /body\.tema-dia\s+\.btn-tema\s+\.icono-sol\s*\{[^}]*display:\s*none;/s);
-    assert.match(popupHtml, /body\.tema-dia\s*\{/);
-    assert.match(popupHtml, /body\.tema-dia\s+\.toggle-row\s+input\[type="checkbox"\]:checked::after\s*\{[^}]*border-left:\s*2px solid #ffffff;[^}]*border-bottom:\s*2px solid #ffffff;/s);
+    assert.match(popupHtml, /body\.tema-dia\s*\{[^}]*color-scheme:\s*light;/s);
+    assert.match(popupHtml, /body\.tema-dia\s+\.toggle-row\s+input\[type="checkbox"\]\s*\{\s*accent-color:\s*#2563eb;/s);
+    assert.doesNotMatch(popupHtml, /input\[type="checkbox"\]\s*\{[^}]*appearance:\s*none;/s);
     assert.match(popupJs, /POPUP_THEME_KEY/);
     assert.match(popupJs, /tema-dia/);
     assert.match(popupJs, /iconoSol\.style\.display/);
@@ -680,7 +681,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.64' }),
+                getManifest: () => ({ version: '1.0.65' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -729,7 +730,7 @@ test('background.js retries transient offscreen startup connection errors and ex
         msgListener({ action: 'SUPRATUBE_GET_STATUS' }, {}, resolve);
     });
     assert.equal(statusRes?.ok, true);
-    assert.equal(statusRes?.swVersion, '1.0.64');
+    assert.equal(statusRes?.swVersion, '1.0.65');
 
     // Silent background pretranscribe from Tab B must NOT preempt manual foreground session on Tab 9:
     const bgRes = await new Promise(resolve => {
@@ -813,7 +814,7 @@ test('background.js routes SUPRATUBE_WHISPER_EVENT via tabId and rebinds SUPRATU
         chrome: {
             runtime: {
                 id: 'ext_test',
-                getManifest: () => ({ version: '1.0.64' }),
+                getManifest: () => ({ version: '1.0.65' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -880,9 +881,9 @@ test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon s
     const storeData = {
         supratube_settings: { enabled: true, adSkip: true },
         supratube_github_cache: {
-            extVersion: '1.0.64',
+            extVersion: '1.0.65',
             sha: 'abc',
-            modulos: Object.fromEntries(ORDEN_MODULOS.map(m => [m, m === 'config.js' ? "export const CFG = { version: '1.0.64' };" : '/*ok*/'])),
+            modulos: Object.fromEntries(ORDEN_MODULOS.map(m => [m, m === 'config.js' ? "export const CFG = { version: '1.0.65' };" : '/*ok*/'])),
             codigoCompilado: '(() => { window.__supratubeEjecutado = true; })();'
         }
     };
@@ -892,7 +893,7 @@ test('background.js handles SUPRATUBE_SET_ENABLED power switch, grayscale icon s
         chrome: {
             runtime: {
                 id: 'ext_power',
-                getManifest: () => ({ version: '1.0.64' }),
+                getManifest: () => ({ version: '1.0.65' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } },
@@ -1027,7 +1028,7 @@ test('background.js builds 10 diagonal ruby shine frames, restores base icon, an
             runtime: {
                 id: 'ext_shine',
                 getURL: rel => `chrome-extension://ext_shine/${rel}`,
-                getManifest: () => ({ version: '1.0.64' }),
+                getManifest: () => ({ version: '1.0.65' }),
                 onInstalled: { addListener() {} },
                 onStartup: { addListener() {} },
                 onMessage: { addListener: fn => { msgListener = fn; } }

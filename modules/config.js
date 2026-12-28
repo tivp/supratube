@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.64',
+    version: '1.0.65',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -52,8 +52,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Cambia a blanco el ícono de check en las casillas del tema día',
-    'Mejora el contraste de las casillas marcadas en modo claro'
+    'Restaura el checkbox nativo en el tema día con check blanco',
+    'Mantiene el mismo estilo y tamaño de casillas en ambos temas'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({
