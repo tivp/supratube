@@ -317,3 +317,112 @@ test('createDearrowController restores original thumbnails while holding ShiftLe
     assert.equal(winListeners.size, 0);
     assert.equal(docListeners.size, 0);
 });
+
+test('createDearrowController mounts instant overlay preserving original img and toggles peek via dataset in one frame', async () => {
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const styles = new Map();
+    const hostClasses = new Set();
+    let mountedOverlay = null;
+    const overlayListeners = new Map();
+
+    const host = {
+        classList: {
+            add: c => hostClasses.add(c),
+            remove: c => hostClasses.delete(c)
+        },
+        querySelector: sel => (sel === 'img.supratube-dearrow-overlay' ? mountedOverlay : null),
+        appendChild(el) { mountedOverlay = el; }
+    };
+    const img = {
+        dataset: {},
+        parentElement: host,
+        src: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        closest: sel => (sel === 'a[href]' ? { getAttribute: () => '/watch?v=dQw4w9WgXcQ' } : null)
+    };
+    const doc = {
+        hidden: false,
+        activeElement: { tagName: 'BODY' },
+        documentElement: { dataset: {} },
+        head: { appendChild: el => styles.set(el.id, el) },
+        getElementById: id => styles.get(id) || null,
+        createElement: tag => ({
+            tagName: String(tag).toUpperCase(),
+            className: '',
+            alt: '',
+            decoding: '',
+            src: '',
+            dataset: {},
+            setAttribute() {},
+            addEventListener(ev, fn) { overlayListeners.set(ev, fn); },
+            remove() { mountedOverlay = null; }
+        }),
+        addEventListener(ev, fn) { docListeners.set(ev, fn); },
+        removeEventListener(ev) { docListeners.delete(ev); },
+        querySelectorAll: sel => {
+            if (sel === 'img.supratube-dearrow-overlay') return mountedOverlay ? [mountedOverlay] : [];
+            if (sel === '.supratube-dearrow-host') return hostClasses.has('supratube-dearrow-host') ? [host] : [];
+            if (sel === 'img[data-st-dearrow-applied="1"]') return img.dataset.stDearrowApplied === '1' ? [img] : [];
+            if (sel === 'img[data-st-dearrow-peeking="1"]') return [];
+            return [img];
+        }
+    };
+    const win = {
+        setTimeout,
+        clearTimeout,
+        addEventListener(ev, fn) { winListeners.set(ev, fn); },
+        removeEventListener(ev) { winListeners.delete(ev); }
+    };
+    const ctrl = createDearrowController({
+        doc,
+        win,
+        requestFn: async () => ({
+            status: 200,
+            text: JSON.stringify({
+                dQw4w9WgXcQ: { thumbnails: [{ timestamp: 22.5, votes: 2, original: false }] }
+            })
+        })
+    });
+
+    ctrl.tick({ enabled: true, shiftPeek: true });
+    await new Promise(r => setTimeout(r, 220));
+    assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    assert.ok(mountedOverlay);
+    assert.equal(mountedOverlay.className, 'supratube-dearrow-overlay');
+    assert.equal(mountedOverlay.src, 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=22.5');
+    assert.equal(mountedOverlay.dataset.stDearrowReady, '0');
+    overlayListeners.get('load')?.();
+    assert.equal(mountedOverlay.dataset.stDearrowReady, '1');
+    const css = styles.get('supratube-dearrow-css')?.textContent || '';
+    assert.match(css, /html\[data-supratube-dearrow-peek="1"\] img\.supratube-dearrow-overlay/);
+
+    // ShiftLeft (repeat or key+location) toggles dataset instantly; ShiftRight and inputs are ignored
+    winListeners.get('keydown')({ key: 'Shift', location: 2, target: { tagName: 'BODY' } });
+    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
+    winListeners.get('keydown')({ code: 'ShiftLeft', target: { tagName: 'INPUT' } });
+    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
+
+    winListeners.get('keydown')({ code: 'ShiftLeft', repeat: true, target: { tagName: 'BODY' } });
+    assert.equal(ctrl.isPeeking(), true);
+    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, '1');
+    winListeners.get('keyup')({ code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+    assert.equal(ctrl.isPeeking(), false);
+    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
+
+    // key: Shift + location: 1 fallback works too, and blur clears it
+    winListeners.get('keydown')({ key: 'Shift', location: 1, target: doc });
+    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, '1');
+    winListeners.get('blur')();
+    assert.equal(doc.documentElement.dataset.supratubeDearrowPeek, undefined);
+
+    // Overlay error removes overlay cleanly without touching original img
+    overlayListeners.get('error')?.();
+    assert.equal(mountedOverlay, null);
+    assert.equal(img.src, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    assert.equal(img.dataset.stDearrowFailed, '1');
+
+    ctrl.destroy();
+    assert.equal(winListeners.size, 0);
+    assert.equal(docListeners.size, 0);
+});

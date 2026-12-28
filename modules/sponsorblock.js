@@ -4,7 +4,51 @@ import { gmRequest, getVideoId } from './utils.js';
 const SPONSOR_CATEGORY_SET = new Set(SPONSOR_CATEGORIES);
 const DEARROWS_MAX_CACHE = 2000;
 const DEARROWS_MAX_CONCURRENT = 4;
-const DEARROW_THUMB_IMG_SELECTOR = 'ytd-thumbnail img, yt-thumbnail-view-model img, a#thumbnail img, a.yt-lockup-view-model__content-image img';
+const DEARROW_THUMB_IMG_SELECTOR = 'ytd-thumbnail img, yt-thumbnail-view-model img, yt-lockup-view-model img, ytd-playlist-thumbnail img, yt-collection-thumbnail-view-model img, a#thumbnail img, a.yt-lockup-view-model__content-image img';
+const DEARROW_CARD_SELECTOR = 'yt-lockup-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer';
+const DEARROW_CSS_ID = 'supratube-dearrow-css';
+let _dearrowCssInjected = false;
+
+export function injectDearrowStyles(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc || typeof doc.createElement !== 'function') return false;
+    if (_dearrowCssInjected && doc.getElementById?.(DEARROW_CSS_ID)) return false;
+    if (doc.getElementById?.(DEARROW_CSS_ID)) {
+        _dearrowCssInjected = true;
+        return false;
+    }
+    const target = doc.head || doc.documentElement;
+    if (!target) return false;
+    const css = `
+        .supratube-dearrow-host {
+            position: relative !important;
+        }
+        img.supratube-dearrow-overlay {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            object-fit: cover !important;
+            pointer-events: none !important;
+            z-index: 2 !important;
+            border-radius: inherit !important;
+            opacity: 0;
+            visibility: visible;
+        }
+        img.supratube-dearrow-overlay[data-st-dearrow-ready="1"] {
+            opacity: 1;
+        }
+        html[data-supratube-dearrow-peek="1"] img.supratube-dearrow-overlay {
+            opacity: 0 !important;
+            visibility: hidden !important;
+        }
+    `;
+    const style = doc.createElement('style');
+    style.id = DEARROW_CSS_ID;
+    style.textContent = css;
+    target.appendChild?.(style);
+    _dearrowCssInjected = true;
+    return true;
+}
 const DEARROW_THUMB_ID_RE = /\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})\//;
 const DEARROW_TITLE_LEAD_RE = /^>\s*/;
 
@@ -339,6 +383,13 @@ function isEditableEventTarget(target) {
     return false;
 }
 
+function isLeftShiftKey(ev) {
+    if (!ev) return false;
+    if (ev.code === 'ShiftLeft') return true;
+    if (ev.key === 'Shift' && ev.location === 1) return true;
+    return false;
+}
+
 export function buildDearrowThumbnailUrl(videoId, timestamp) {
     const vid = String(videoId || '').trim();
     const ts = Number(timestamp);
@@ -348,7 +399,9 @@ export function buildDearrowThumbnailUrl(videoId, timestamp) {
 
 export function extractVideoIdFromThumbnail(img) {
     if (!img) return '';
+    if (img.classList?.contains?.('supratube-dearrow-overlay')) return '';
     if (img.closest?.('#movie_player, #shorts-player, ytd-moving-thumbnail-renderer')) return '';
+    if (img.closest?.('yt-avatar-shape, yt-decorated-avatar-view-model, #avatar, ytd-channel-name')) return '';
     const origOrSrc = String(img.dataset?.stDearrowOrigSrc || img.getAttribute?.('src') || img.src || '');
     if (origOrSrc.includes('yt3.ggpht.com')) return '';
 
@@ -357,6 +410,14 @@ export function extractVideoIdFromThumbnail(img) {
     if (href) {
         const fromHref = getVideoId(href.startsWith('http') ? href : `https://www.youtube.com${href.startsWith('/') ? '' : '/'}${href}`);
         if (fromHref) return fromHref;
+    }
+
+    const card = img.closest?.(DEARROW_CARD_SELECTOR);
+    const cardLink = card?.querySelector?.('a[href*="/watch?v="], a[href*="/shorts/"]');
+    const cardHref = cardLink?.getAttribute?.('href') || cardLink?.href || '';
+    if (cardHref) {
+        const fromCard = getVideoId(cardHref.startsWith('http') ? cardHref : `https://www.youtube.com${cardHref.startsWith('/') ? '' : '/'}${cardHref}`);
+        if (fromCard) return fromCard;
     }
 
     const match = origOrSrc.match(DEARROW_THUMB_ID_RE);
@@ -384,12 +445,19 @@ export function createDearrowController({
         const target = Boolean(nextPeek);
         if (target === peeking) return;
         peeking = target;
+        try {
+            const ds = doc?.documentElement?.dataset;
+            if (ds) {
+                if (peeking) ds.supratubeDearrowPeek = '1';
+                else delete ds.supratubeDearrowPeek;
+            }
+        } catch {}
         if (!doc?.querySelectorAll) return;
         if (peeking) {
             const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
             for (let i = 0; i < applied.length; i++) {
                 const img = applied[i];
-                if (!img) continue;
+                if (!img || img.dataset?.stDearrowMode === 'overlay') continue;
                 const orig = img.dataset?.stDearrowOrigSrc || '';
                 if (orig) img.src = orig;
                 if (img.dataset) img.dataset.stDearrowPeeking = '1';
@@ -400,6 +468,7 @@ export function createDearrowController({
                 const img = peeked[i];
                 if (!img) continue;
                 if (
+                    img.dataset?.stDearrowMode !== 'overlay' &&
                     activeEnabled &&
                     img.dataset?.stDearrowApplied === '1' &&
                     img.dataset?.stDearrowUrl &&
@@ -414,14 +483,15 @@ export function createDearrowController({
 
     const onKeyDown = ev => {
         if (destroyed || !activeEnabled || !shiftPeekEnabled) return;
-        if (ev?.code !== 'ShiftLeft' || ev.repeat) return;
-        if (isEditableEventTarget(ev.target)) return;
+        if (!isLeftShiftKey(ev)) return;
+        const target = (ev?.target === doc || ev?.target === win) ? doc?.activeElement : ev?.target;
+        if (isEditableEventTarget(target)) return;
         setPeekMode(true);
     };
 
     const onKeyUp = ev => {
         if (!peeking) return;
-        if (ev?.code === 'ShiftLeft' || ev?.key === 'Shift') {
+        if (ev?.code === 'ShiftLeft' || ev?.key === 'Shift' || ev?.shiftKey === false) {
             setPeekMode(false);
         }
     };
@@ -439,6 +509,10 @@ export function createDearrowController({
         listenersBound = true;
         try { win?.addEventListener?.('keydown', onKeyDown, true); } catch {}
         try { win?.addEventListener?.('keyup', onKeyUp, true); } catch {}
+        if (doc && doc !== win) {
+            try { doc.addEventListener?.('keydown', onKeyDown, true); } catch {}
+            try { doc.addEventListener?.('keyup', onKeyUp, true); } catch {}
+        }
         try { win?.addEventListener?.('blur', onResetPeek, { passive: true }); } catch {}
         try { doc?.addEventListener?.('visibilitychange', onVisChange, { passive: true }); } catch {}
     };
@@ -448,6 +522,10 @@ export function createDearrowController({
         listenersBound = false;
         try { win?.removeEventListener?.('keydown', onKeyDown, true); } catch {}
         try { win?.removeEventListener?.('keyup', onKeyUp, true); } catch {}
+        if (doc && doc !== win) {
+            try { doc.removeEventListener?.('keydown', onKeyDown, true); } catch {}
+            try { doc.removeEventListener?.('keyup', onKeyUp, true); } catch {}
+        }
         try { win?.removeEventListener?.('blur', onResetPeek); } catch {}
         try { doc?.removeEventListener?.('visibilitychange', onVisChange); } catch {}
     };
@@ -494,6 +572,60 @@ export function createDearrowController({
         if (img.dataset?.stDearrowFailed === '1' && img.dataset?.stDearrowVid === vid) return;
         const currentSrc = String(img.getAttribute?.('src') || img.src || '');
         if (!currentSrc) return;
+
+        const host = img.parentElement;
+        if (host && typeof doc?.createElement === 'function' && typeof host.appendChild === 'function') {
+            injectDearrowStyles(doc);
+            try { host.classList?.add?.('supratube-dearrow-host'); } catch {}
+            const existingOverlay = host.querySelector?.('img.supratube-dearrow-overlay') || null;
+            if (
+                existingOverlay &&
+                existingOverlay.dataset?.stDearrowVid === vid &&
+                existingOverlay.dataset?.stDearrowUrl === targetUrl
+            ) {
+                return;
+            }
+            if (existingOverlay) {
+                try { existingOverlay.remove?.(); } catch {}
+            }
+            const overlay = doc.createElement('img');
+            overlay.className = 'supratube-dearrow-overlay';
+            overlay.alt = '';
+            overlay.setAttribute?.('aria-hidden', 'true');
+            overlay.decoding = 'async';
+            if (overlay.dataset) {
+                overlay.dataset.stDearrowVid = vid;
+                overlay.dataset.stDearrowUrl = targetUrl;
+                overlay.dataset.stDearrowReady = '0';
+            }
+            if (typeof overlay.addEventListener === 'function') {
+                overlay.addEventListener('load', () => {
+                    if (overlay.dataset) overlay.dataset.stDearrowReady = '1';
+                }, { passive: true });
+                overlay.addEventListener('error', () => {
+                    try { overlay.remove?.(); } catch {}
+                    if (img.dataset) {
+                        delete img.dataset.stDearrowApplied;
+                        delete img.dataset.stDearrowMode;
+                        delete img.dataset.stDearrowUrl;
+                        img.dataset.stDearrowFailed = '1';
+                    }
+                }, { passive: true });
+            }
+            overlay.src = targetUrl;
+            if (overlay.complete && Number(overlay.naturalWidth) > 0 && overlay.dataset) {
+                overlay.dataset.stDearrowReady = '1';
+            }
+            host.appendChild(overlay);
+            if (img.dataset) {
+                img.dataset.stDearrowVid = vid;
+                img.dataset.stDearrowUrl = targetUrl;
+                img.dataset.stDearrowMode = 'overlay';
+                img.dataset.stDearrowApplied = '1';
+            }
+            return;
+        }
+
         if (!currentSrc.includes('dearrow-thumb.ajay.app') && img.dataset) {
             img.dataset.stDearrowOrigSrc = currentSrc;
         }
@@ -502,6 +634,7 @@ export function createDearrowController({
         if (img.dataset) {
             img.dataset.stDearrowVid = vid;
             img.dataset.stDearrowUrl = targetUrl;
+            img.dataset.stDearrowMode = 'src';
             img.dataset.stDearrowApplied = '1';
         }
         if (boundErrorEls && !boundErrorEls.has(img) && typeof img.addEventListener === 'function') {
@@ -513,6 +646,7 @@ export function createDearrowController({
                 }
                 if (img.dataset) {
                     delete img.dataset.stDearrowApplied;
+                    delete img.dataset.stDearrowMode;
                     delete img.dataset.stDearrowPeeking;
                     delete img.dataset.stDearrowUrl;
                     img.dataset.stDearrowFailed = '1';
@@ -579,16 +713,32 @@ export function createDearrowController({
     };
 
     const restoreAll = () => {
+        try {
+            if (doc?.documentElement?.dataset) {
+                delete doc.documentElement.dataset.supratubeDearrowPeek;
+            }
+        } catch {}
         if (!doc?.querySelectorAll) return 0;
-        const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
         let restored = 0;
+        const overlays = doc.querySelectorAll('img.supratube-dearrow-overlay') || [];
+        for (let i = 0; i < overlays.length; i++) {
+            try { overlays[i]?.remove?.(); } catch {}
+        }
+        const hosts = doc.querySelectorAll('.supratube-dearrow-host') || [];
+        for (let i = 0; i < hosts.length; i++) {
+            try { hosts[i]?.classList?.remove?.('supratube-dearrow-host'); } catch {}
+        }
+        const applied = doc.querySelectorAll('img[data-st-dearrow-applied="1"]') || [];
         for (let i = 0; i < applied.length; i++) {
             const img = applied[i];
             if (!img) continue;
-            const orig = img.dataset?.stDearrowOrigSrc || '';
-            if (orig) img.src = orig;
+            if (img.dataset?.stDearrowMode !== 'overlay') {
+                const orig = img.dataset?.stDearrowOrigSrc || '';
+                if (orig) img.src = orig;
+            }
             if (img.dataset) {
                 delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowMode;
                 delete img.dataset.stDearrowPeeking;
                 delete img.dataset.stDearrowUrl;
                 delete img.dataset.stDearrowVid;
@@ -610,7 +760,12 @@ export function createDearrowController({
             if (!vid) continue;
             const prevVid = img.dataset?.stDearrowVid || '';
             if (prevVid && prevVid !== vid && img.dataset) {
+                const oldOverlay = img.parentElement?.querySelector?.('img.supratube-dearrow-overlay');
+                if (oldOverlay) {
+                    try { oldOverlay.remove?.(); } catch {}
+                }
                 delete img.dataset.stDearrowApplied;
+                delete img.dataset.stDearrowMode;
                 delete img.dataset.stDearrowPeeking;
                 delete img.dataset.stDearrowUrl;
                 delete img.dataset.stDearrowFailed;
