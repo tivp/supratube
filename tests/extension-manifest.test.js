@@ -403,7 +403,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.77'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.78'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -451,7 +451,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
     const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
     assert.equal(rlRes.ok, true);
-    assert.equal(rlRes.cache?.shaCorto, 'v1.0.77');
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.78');
     assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
     assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });
@@ -538,7 +538,7 @@ test('SupraTube branding, simple humane copy, and transparent credits stay consi
     assert.match(popupHtml, /\.power-bar\s*\{[^}]*border-right:\s*1px solid #35383d;/s);
     assert.doesNotMatch(popupHtml, /power-status-label/);
     assert.doesNotMatch(popupHtml, /position:\s*sticky/);
-    assert.match(popupHtml, /\.power-thumb\s*\{[^}]*background:\s*#944b5d;/s);
+    assert.match(popupHtml, /\.power-thumb\s*\{[^}]*background:\s*#1a7a5e;/s);
     assert.match(popupHtml, /\.power-label::before\s*\{\s*content:\s*"Activo";/s);
     assert.match(popupHtml, /body\.supratube-off\s+\.power-label::before\s*\{\s*content:\s*"Pausado";/s);
     assert.match(popupJs, /SUPRATUBE_SET_ENABLED/);
