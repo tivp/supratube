@@ -9,7 +9,7 @@ window.__supratubeEjecutado = true;
 
 // --- config.js ---
 const CFG = Object.freeze({
-    version: '1.0.79',
+    version: '1.0.80',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -63,8 +63,8 @@ const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 const UPDATE_NOTES = Object.freeze([
-    'Pone el switch principal encendido en tono azul en tema noche',
-    'Conserva el tono verde encendido en tema día a juego con el panel'
+    'Corrige el marco negro del switch en tema noche a gris metálico',
+    'Mantiene el contraste del interruptor encendido y pausado'
 ]);
 
 const ASR_BENCH_SCORES = Object.freeze({
