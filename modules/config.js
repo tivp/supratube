@@ -1,5 +1,5 @@
 export const CFG = Object.freeze({
-    version: '1.0.78',
+    version: '1.0.79',
     sbApi: 'https://sponsor.ajay.app/api/skipSegments',
     sbCacheTTL: 5 * 60 * 1000,
     dearrowBrandingApi: 'https://sponsor.ajay.app/api/branding',
@@ -53,8 +53,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * - Se implementó en los tres puntitos "Ver miniatura HD"
  */
 export const UPDATE_NOTES = Object.freeze([
-    'Cambia el switch principal encendido a color verde',
-    'Ajusta la luz LED y la etiqueta Activo a tono verde en ambos temas'
+    'Pone el switch principal encendido en tono azul en tema noche',
+    'Conserva el tono verde encendido en tema día a juego con el panel'
 ]);
 
 export const ASR_BENCH_SCORES = Object.freeze({

@@ -120,7 +120,7 @@
             transition: border-color 0.16s ease, box-shadow 0.16s ease;
         }
         .btn-power:hover .power-thumb {
-            background-image: linear-gradient(180deg, #15664e 0%, #1e8769 38%, #28a07e 76%, #145b46 100%);
+            background-image: linear-gradient(180deg, #245a94 0%, #3278c2 38%, #4791e0 76%, #204f82 100%);
         }
         .btn-power:active .power-thumb {
             transform: perspective(120px) rotateX(0deg) scale(0.97);
@@ -142,9 +142,9 @@
             align-items: center;
             justify-content: space-between;
             padding: 9px 0 8px;
-            background: #1a7a5e;
-            background-image: linear-gradient(180deg, #115743 0%, #19745a 38%, #228e6f 76%, #104e3c 100%);
-            box-shadow: inset 0 3px 5px rgba(5, 24, 18, 0.55), inset 0 -2px 2px rgba(185, 252, 228, 0.28), 0 5px 7px -2px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.14);
+            background: #2b6cb0;
+            background-image: linear-gradient(180deg, #1e4d80 0%, #2a69ac 38%, #3b82ce 76%, #1b4370 100%);
+            box-shadow: inset 0 3px 5px rgba(7, 20, 38, 0.55), inset 0 -2px 2px rgba(191, 224, 255, 0.3), 0 5px 7px -2px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.14);
             transform: perspective(120px) rotateX(8deg);
             transition: transform 0.16s cubic-bezier(0.25, 0.9, 0.35, 1), background-image 0.16s ease, box-shadow 0.16s ease;
             pointer-events: none;
@@ -154,8 +154,8 @@
             width: 16px;
             height: 3.5px;
             border-radius: 999px;
-            background: #d1fae5;
-            box-shadow: 0 0 6px rgba(110, 231, 183, 0.95), 0 0 11px rgba(16, 185, 129, 0.72);
+            background: #dbeafe;
+            box-shadow: 0 0 6px rgba(147, 197, 253, 0.95), 0 0 11px rgba(59, 130, 246, 0.72);
             transition: background-color 0.16s ease, box-shadow 0.16s ease;
         }
         .power-thumb::after {
@@ -169,7 +169,7 @@
             font-size: 11px;
             font-weight: 600;
             letter-spacing: 0.01em;
-            color: #6ee7b7;
+            color: #7cc0ff;
             user-select: none;
             transition: color 0.18s ease;
         }
@@ -591,6 +591,10 @@
         body.tema-dia .btn-power:hover .power-thumb {
             background-image: linear-gradient(180deg, #0b6d56 0%, #108f71 38%, #1aad8a 76%, #0c6953 100%);
         }
+        body.tema-dia .power-thumb::before {
+            background: #d1fae5;
+            box-shadow: 0 0 6px rgba(110, 231, 183, 0.95), 0 0 11px rgba(16, 185, 129, 0.72);
+        }
         body.tema-dia .power-label {
             color: #0d8267;
         }
@@ -740,7 +744,7 @@
         <div class="cabecera">
             <div>
                 <div class="titulo">SupraTube</div>
-                <div class="version">v1.0.78 · Equilibrio simple y transparente</div>
+                <div class="version">v1.0.79 · Equilibrio simple y transparente</div>
             </div>
             <button id="btn-tema-popup" class="btn-tema" type="button" title="Cambiar a tema día" aria-label="Cambiar a tema día" aria-pressed="false">
                 <svg class="icono-sol" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
