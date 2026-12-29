@@ -908,3 +908,143 @@ test('createDearrowController prioritizes visible viewport cards FIFO, skips hid
     ctrl.destroy();
     assert.equal(winListeners.has('scroll'), false);
 });
+
+test('createDearrowController promotes inline yt-image host to parent thumbnail anchor and reads playlist #video-title before generic [title]', async () => {
+    const styles = new Map();
+    const ytImgClasses = new Set();
+    const anchorChildren = [];
+    const ytImgChildren = [];
+    let photoListeners = new Map();
+    let mountedEl = null;
+
+    const overlaysNode = { tagName: 'DIV', id: 'overlays' };
+    const anchor = {
+        tagName: 'A',
+        id: 'thumbnail',
+        classList: { add() {}, remove() {} },
+        querySelector: sel => {
+            if (!mountedEl) return null;
+            if (sel === 'img.supratube-dearrow-overlay') return mountedEl.tagName === 'IMG' ? mountedEl : null;
+            if (sel === '.supratube-dearrow-simple') return mountedEl.className.includes('supratube-dearrow-simple') ? mountedEl : null;
+            if (sel === '.supratube-dearrow-overlay') return mountedEl.className.includes('supratube-dearrow-overlay') ? mountedEl : null;
+            return null;
+        },
+        appendChild(el) {
+            mountedEl = el;
+            anchorChildren.push(el);
+        },
+        insertBefore(el, ref) {
+            mountedEl = el;
+            const idx = anchorChildren.indexOf(ref);
+            if (idx >= 0) anchorChildren.splice(idx, 0, el);
+            else anchorChildren.push(el);
+        }
+    };
+    const ytImage = {
+        tagName: 'YT-IMAGE',
+        parentElement: anchor,
+        nextSibling: overlaysNode,
+        classList: {
+            add: c => ytImgClasses.add(c),
+            remove: c => ytImgClasses.delete(c)
+        },
+        appendChild(el) { ytImgChildren.push(el); }
+    };
+    anchorChildren.push(ytImage, overlaysNode);
+
+    const card = {
+        querySelector: sel => {
+            if (sel.includes('#video-title')) {
+                return {
+                    getAttribute: () => null,
+                    textContent: 'Roblox Break In OST - Scary Larry Boss Fight Extended'
+                };
+            }
+            if (sel === '[title]') {
+                return { getAttribute: () => 'true', textContent: '' };
+            }
+            return null;
+        }
+    };
+    const img = {
+        dataset: {},
+        parentElement: ytImage,
+        src: 'https://i.ytimg.com/vi/plItem00001/hqdefault.jpg',
+        getAttribute(k) { return k === 'src' ? this.src : null; },
+        closest: sel => {
+            if (sel === 'a[href]') return { getAttribute: () => '/watch?v=plItem00001&list=PL123' };
+            if (sel.includes('ytd-playlist-panel-video-renderer')) return card;
+            if (sel.includes('ytd-thumbnail')) return anchor;
+            return null;
+        }
+    };
+    const doc = {
+        documentElement: { dataset: {} },
+        head: { appendChild: el => styles.set(el.id, el) },
+        getElementById: id => styles.get(id) || null,
+        createElement: tag => {
+            const el = {
+                tagName: String(tag).toUpperCase(),
+                className: '',
+                alt: '',
+                decoding: '',
+                src: '',
+                textContent: '',
+                style: {},
+                dataset: {},
+                children: [],
+                setAttribute() {},
+                appendChild(child) { el.children.push(child); },
+                addEventListener(ev, fn) {
+                    if (el.tagName === 'IMG') photoListeners.set(ev, fn);
+                },
+                remove() {
+                    const idx = anchorChildren.indexOf(el);
+                    if (idx >= 0) anchorChildren.splice(idx, 1);
+                    if (mountedEl === el) mountedEl = null;
+                }
+            };
+            return el;
+        },
+        querySelectorAll: sel => {
+            if (sel === '.supratube-dearrow-simple') return mountedEl && mountedEl.className.includes('supratube-dearrow-simple') ? [mountedEl] : [];
+            if (sel === '.supratube-dearrow-overlay') return mountedEl ? [mountedEl] : [];
+            if (sel === '.supratube-dearrow-host') return [];
+            if (sel === 'img[data-st-dearrow-applied="1"]') return img.dataset.stDearrowApplied === '1' ? [img] : [];
+            return [img];
+        }
+    };
+    const win = {
+        setTimeout,
+        clearTimeout,
+        getComputedStyle: el => {
+            if (el === ytImage) return { display: 'inline', position: 'relative' };
+            if (el === anchor) return { display: 'block', position: 'absolute' };
+            return { display: 'block', position: 'static' };
+        }
+    };
+
+    const ctrl = createDearrowController({
+        doc,
+        win,
+        requestFn: async () => ({ status: 200, text: '{}' })
+    });
+
+    ctrl.tick({ enabled: true, shiftPeek: true, simpleFallback: true });
+    await new Promise(r => setTimeout(r, 220));
+
+    // Photo overlay must mount into <A> right after <YT-IMAGE> (before #overlays), never inside <YT-IMAGE>
+    assert.equal(ytImgChildren.length, 0);
+    assert.equal(ytImgClasses.has('supratube-dearrow-host'), false);
+    assert.equal(anchorChildren[1]?.tagName, 'IMG');
+    assert.equal(anchorChildren[2], overlaysNode);
+
+    // On HTTP 204 / error, simple card must also mount into <A> before #overlays with word ROBLOX (not TRUE)
+    photoListeners.get('error')?.();
+    assert.equal(ytImgChildren.length, 0);
+    assert.equal(anchorChildren[1]?.tagName, 'DIV');
+    assert.equal(anchorChildren[1]?.dataset?.stDearrowWord, 'ROBLOX');
+    assert.equal(anchorChildren[2], overlaysNode);
+
+    ctrl.destroy();
+});
