@@ -22,6 +22,12 @@
         ]);
         const origJsonParse = safeJsonParse;
         const origJsonStringify = typeof JSON?.stringify === 'function' ? JSON.stringify.bind(JSON) : null;
+        if (!window.__supratubeNativeJsonParse && origJsonParse) {
+            window.__supratubeNativeJsonParse = origJsonParse;
+        }
+        if (!window.__supratubeNativeJsonStringify && origJsonStringify) {
+            window.__supratubeNativeJsonStringify = origJsonStringify;
+        }
         const origVisibilityDesc = (() => {
             try { return Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState') || null; }
             catch { return null; }
@@ -108,6 +114,8 @@
                 lastReloadAt: 0,
                 reloadCountForVid: 0,
                 stallDetected: false,
+                zeroBufVid: '',
+                zeroBufSince: 0,
                 finalReloadedVids: new Set(),
                 confirmKey: '',
                 confirmCount: 0,
@@ -119,6 +127,8 @@
                     r.lastAdvanceAt = 0;
                     r.lastReloadAt = 0;
                     r.stallDetected = false;
+                    r.zeroBufVid = '';
+                    r.zeroBufSince = 0;
                     r.confirmKey = '';
                     r.confirmCount = 0;
                     r.state = r.stickyState || 'param_first';
@@ -127,16 +137,20 @@
                     if (r.state === 'none') return r.state;
                     if (now - r.lastAdvanceAt < 1400) return r.state;
                     r.lastAdvanceAt = now;
+                    const prev = r.state;
                     const idx = ROT_STATES.indexOf(r.state);
                     const nextIdx = idx < 0 ? 0 : Math.min(ROT_STATES.length - 1, idx + 1);
                     r.state = ROT_STATES[nextIdx];
+                    if (r.stickyState === prev) r.stickyState = '';
                     if (r.state === 'none') restoreVisibility();
                     return r.state;
                 },
                 markPlayable(vid = '') {
                     if (vid && r.lastVideoId && vid !== r.lastVideoId) return;
                     r.stallDetected = false;
-                    if (r.state && r.state !== 'none' && r.state !== 'idle') {
+                    r.zeroBufVid = '';
+                    r.zeroBufSince = 0;
+                    if (r.state && r.state !== 'none' && r.state !== 'idle' && r.state !== 'ad_type') {
                         r.stickyState = r.state;
                     }
                 },
@@ -433,13 +447,27 @@
                             if (hasMsgs) {
                                 pr.messages = pr.messages.filter(m => !(m && (m.youThereRenderer || m.youThereData)));
                             }
-                            if (hasPlayerShape && isAdBlockEnabled()) {
+                            if (hasPlayerShape && isAdBlockEnabled() && !window.__supratubeInternalApiDepth) {
                                 const vid = pr.videoDetails?.videoId || '';
-                                if (vid) rot.trackVideo(vid);
-                                if (ps?.status === 'OK') {
-                                    rot.markPlayable(vid);
-                                } else if (ps && isRecoverableJsonBlock(ps, origJsonStringify ? origJsonStringify(ps) : '')) {
-                                    rot.advanceState();
+                                const curUrlVid = (() => {
+                                    try {
+                                        const m = String(window.location?.search || '').match(/[?&]v=([^&#]+)/);
+                                        return m ? decodeURIComponent(m[1]) : '';
+                                    } catch {
+                                        return '';
+                                    }
+                                })();
+                                if (!vid || !curUrlVid || vid === curUrlVid) {
+                                    if (vid) rot.trackVideo(vid);
+                                    if (ps?.status === 'OK') {
+                                        rot.markPlayable(vid);
+                                    } else if (ps && isRecoverableJsonBlock(ps, origJsonStringify ? origJsonStringify(ps) : '')) {
+                                        const activeVidEl = document.querySelector?.('#movie_player video, video.html5-main-video');
+                                        const healthyPlaying = Boolean(activeVidEl && !activeVidEl.paused && activeVidEl.readyState >= 3 && activeVidEl.currentTime > 0.5);
+                                        if (!healthyPlaying) {
+                                            rot.advanceState();
+                                        }
+                                    }
                                 }
                                 if (rot.state === 'param_first') {
                                     const href = String(window.location?.href || '');

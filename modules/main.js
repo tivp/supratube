@@ -283,7 +283,8 @@ function runAdPass() {
         video: getVideo(),
         state: S.adState,
         doc: document,
-        win: window
+        win: window,
+        videoId: getVideoId() || S.videoId
     });
     if (wasAdActive && !S.adState.adSpeedActive && !p?.classList?.contains?.('ad-showing') && !p?.classList?.contains?.('ad-interrupting')) {
         apply1080pQuality(p, S.qualityState, S.settings.auto1080p, { isShorts: isShortsUrl(location.pathname) });
@@ -662,6 +663,20 @@ function onNavigate() {
     clearSubTimers();
     const immediateVid = getVideoId();
     if (immediateVid !== S.videoId) {
+        if (S.sbState.mutedSegUuid) {
+            const oldVid = S._video || getVideo();
+            if (oldVid) {
+                try {
+                    oldVid.muted = false;
+                    oldVid.volume = S.sbState.prevVolume;
+                } catch {}
+            }
+            S.sbState.mutedSegUuid = null;
+        }
+        S.sbSegments = [];
+        S.sbVideoId = null;
+        S.sbState.lastSkippedUuid = null;
+        refreshProgressBar();
         stopBackgroundAiPretranscribe(window);
         clearFallbackCaptions(document, window);
         clearVideoCache();

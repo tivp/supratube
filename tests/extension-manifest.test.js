@@ -403,7 +403,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
                 return { ok: true, json: async () => ({ sha: 'sha_old_109', commit: { message: 'v1.0.9' } }) };
             }
             if (url.includes('/modules/config.js')) {
-                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.81'", "version: '1.0.9'") };
+                return { ok: true, text: async () => modMap['config.js'].replace("version: '1.0.82'", "version: '1.0.9'") };
             }
             return { ok: false, status: 500 };
         }
@@ -451,7 +451,7 @@ test('actualizarScriptsDesdeGithub hot-reinitializes modern tabs, reloads legacy
     vm.runInNewContext(bg, rateLimitedSandbox, { filename: 'background.js' });
     const rlRes = await rateLimitedSandbox.actualizarScriptsDesdeGithub();
     assert.equal(rlRes.ok, true);
-    assert.equal(rlRes.cache?.shaCorto, 'v1.0.81');
+    assert.equal(rlRes.cache?.shaCorto, 'v1.0.82');
     assert.ok(Array.isArray(rlRes.cache?.notasActualizacion) && rlRes.cache.notasActualizacion.length > 0);
     assert.ok(rateLimitedUrls.some(u => u.includes('raw.githubusercontent.com/tivp/supratube/main/modules/config.js')));
 });

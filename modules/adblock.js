@@ -71,6 +71,8 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
             lastReloadAt: 0,
             reloadCountForVid: 0,
             stallDetected: false,
+            zeroBufVid: '',
+            zeroBufSince: 0,
             finalReloadedVids: new Set(),
             confirmKey: '',
             confirmCount: 0,
@@ -90,6 +92,8 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
             lastReloadAt: 0,
             reloadCountForVid: 0,
             stallDetected: false,
+            zeroBufVid: '',
+            zeroBufSince: 0,
             finalReloadedVids: new Set(),
             confirmKey: '',
             confirmCount: 0,
@@ -101,6 +105,8 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
                 rot.lastAdvanceAt = 0;
                 rot.lastReloadAt = 0;
                 rot.stallDetected = false;
+                rot.zeroBufVid = '';
+                rot.zeroBufSince = 0;
                 rot.confirmKey = '';
                 rot.confirmCount = 0;
                 rot.state = rot.stickyState || 'param_first';
@@ -110,16 +116,20 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
                 if (rot.state === 'none') return rot.state;
                 if (now - rot.lastAdvanceAt < 1400) return rot.state;
                 rot.lastAdvanceAt = now;
+                const prev = rot.state;
                 const idx = ROT_STATES.indexOf(rot.state);
                 const nextIdx = idx < 0 ? 0 : Math.min(ROT_STATES.length - 1, idx + 1);
                 rot.state = ROT_STATES[nextIdx];
+                if (rot.stickyState === prev) rot.stickyState = '';
                 if (rot.state === 'none') restoreVisibility(win);
                 return rot.state;
             },
             markPlayable(vid = '') {
                 if (vid && rot.lastVideoId && vid !== rot.lastVideoId) return;
                 rot.stallDetected = false;
-                if (rot.state && rot.state !== 'none') {
+                rot.zeroBufVid = '';
+                rot.zeroBufSince = 0;
+                if (rot.state && rot.state !== 'none' && rot.state !== 'ad_type') {
                     rot.stickyState = rot.state;
                 }
             },
@@ -139,6 +149,8 @@ export function getAntiAdblockRotator(win = typeof window !== 'undefined' ? wind
             rot.finalReloadedVids = new Set();
         }
         if (typeof rot.stallDetected !== 'boolean') rot.stallDetected = false;
+        if (typeof rot.zeroBufVid !== 'string') rot.zeroBufVid = '';
+        if (typeof rot.zeroBufSince !== 'number') rot.zeroBufSince = 0;
         if (typeof rot.confirmKey !== 'string') rot.confirmKey = '';
         if (typeof rot.confirmCount !== 'number') rot.confirmCount = 0;
         if (!rot.state || !ROT_STATES.includes(rot.state)) {
@@ -445,8 +457,12 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
     win.__supratubeLayer0Pruned = true;
 
     const rot = getAntiAdblockRotator(win);
-    const nativeParse = (typeof win.JSON?.parse === 'function' ? win.JSON.parse : JSON.parse).bind(win.JSON || JSON);
-    const nativeStringify = (typeof win.JSON?.stringify === 'function' ? win.JSON.stringify : JSON.stringify).bind(win.JSON || JSON);
+    const nativeParse = typeof win.__supratubeNativeJsonParse === 'function'
+        ? win.__supratubeNativeJsonParse
+        : (typeof win.JSON?.parse === 'function' ? win.JSON.parse : JSON.parse).bind(win.JSON || JSON);
+    const nativeStringify = typeof win.__supratubeNativeJsonStringify === 'function'
+        ? win.__supratubeNativeJsonStringify
+        : (typeof win.JSON?.stringify === 'function' ? win.JSON.stringify : JSON.stringify).bind(win.JSON || JSON);
     const isActive = () => isAdBlockActive(win, nativeParse);
     let inWrappedParse = false;
     let inWrappedStringify = false;
@@ -569,13 +585,27 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
                     const hasPlayerShape = Boolean(pr.responseContext || ps);
                     const hasEnforceHint = text.length > 150 && ENFORCE_JSON_FAST_RE.test(text);
                     if ((hasPlayerShape || hasEnforceHint) && isActive()) {
-                        if (hasPlayerShape && !isRotationExcludedPath(win)) {
+                        if (hasPlayerShape && !isRotationExcludedPath(win) && !win.__supratubeInternalApiDepth) {
                             const vid = pr.videoDetails?.videoId || '';
-                            if (vid) rot.trackVideo(vid);
-                            if (ps?.status === 'OK') {
-                                rot.markPlayable(vid);
-                            } else if (ps && isRecoverablePlayabilityBlock(ps, origJsonStringifySafe(ps.errorScreen, nativeStringify))) {
-                                rot.advanceState();
+                            const curUrlVid = (() => {
+                                try {
+                                    const m = String(win?.location?.search || '').match(/[?&]v=([^&#]+)/);
+                                    return m ? decodeURIComponent(m[1]) : '';
+                                } catch {
+                                    return '';
+                                }
+                            })();
+                            if (!vid || !curUrlVid || vid === curUrlVid) {
+                                if (vid) rot.trackVideo(vid);
+                                if (ps?.status === 'OK') {
+                                    rot.markPlayable(vid);
+                                } else if (ps && isRecoverablePlayabilityBlock(ps, origJsonStringifySafe(ps.errorScreen, nativeStringify))) {
+                                    const activeVidEl = win?.document?.querySelector?.('#movie_player video, video.html5-main-video');
+                                    const healthyPlaying = Boolean(activeVidEl && !activeVidEl.paused && activeVidEl.readyState >= 3 && activeVidEl.currentTime > 0.5);
+                                    if (!healthyPlaying) {
+                                        rot.advanceState();
+                                    }
+                                }
                             }
                             const curState = rot.state;
                             if (curState === 'param_first') {
@@ -666,6 +696,9 @@ export function installLayer0AdPrune(win = typeof window !== 'undefined' ? windo
         const origFetch = win.fetch;
         if (typeof origFetch === 'function') {
             win.fetch = function (input, init) {
+                if (init && init.__stInternalProbe === true) {
+                    return origFetch.call(this == null ? win : this, input, init);
+                }
                 let url = '';
                 try { url = typeof input === 'string' ? input : (input?.url || ''); } catch {}
                 try {
@@ -843,15 +876,23 @@ export function injectAdStyles(doc = typeof document !== 'undefined' ? document 
     if (doc.documentElement?.dataset) doc.documentElement.dataset.supratubeAdCss = '1';
 }
 
+function isAdElementVisible(el) {
+    if (!el) return false;
+    if (el.hidden) return false;
+    if (el.style?.display === 'none' || el.style?.visibility === 'hidden') return false;
+    if ('offsetParent' in el && el.offsetParent === null) return false;
+    return true;
+}
+
 export function isAdPlaying(player) {
     if (!player) return false;
     if (player.classList?.contains('ad-showing') || player.classList?.contains('ad-interrupting')) {
         return true;
     }
     return Boolean(
-        player.querySelector?.('.ytp-ad-countdown') ||
-        player.querySelector?.('.ytp-ad-simple-ad-badge') ||
-        player.querySelector?.('.ytp-ad-persistent-progress-bar-container')
+        isAdElementVisible(player.querySelector?.('.ytp-ad-countdown')) ||
+        isAdElementVisible(player.querySelector?.('.ytp-ad-simple-ad-badge')) ||
+        isAdElementVisible(player.querySelector?.('.ytp-ad-persistent-progress-bar-container'))
     );
 }
 
@@ -1071,14 +1112,48 @@ export function dismissEnforcement(
         if (!needsPlayerRecovery && activePlayer?.getStatsForNerds && activePlayer?.getPlayerStateObject) {
             const stObj = activePlayer.getPlayerStateObject();
             const stats = activePlayer.getStatsForNerds();
-            if (stObj?.isBuffering && stats?.buffer_health_seconds === '0.00 s' && stats?.resolution === '0x0') {
-                needsPlayerRecovery = true;
+            const stallNow = Date.now();
+            const curStallVid = String(videoId || activePlayer.getVideoData?.()?.video_id || '').trim();
+            const isZeroBufStall = Boolean(
+                stObj?.isBuffering &&
+                stats?.buffer_health_seconds === '0.00 s' &&
+                stats?.resolution === '0x0' &&
+                (!activeVideo || (Number(activeVideo.readyState) || 0) < 2)
+            );
+            if (isZeroBufStall && curStallVid) {
+                if (rot.zeroBufVid !== curStallVid || !rot.zeroBufSince) {
+                    rot.zeroBufVid = curStallVid;
+                    rot.zeroBufSince = stallNow;
+                } else if (stallNow - rot.zeroBufSince >= 4500) {
+                    needsPlayerRecovery = true;
+                }
+            } else {
+                rot.zeroBufVid = '';
+                rot.zeroBufSince = 0;
             }
         }
         if (!needsPlayerRecovery && rot.stallDetected) {
             needsPlayerRecovery = true;
         }
     } catch {}
+
+    const reloadActivePlayer = (vid, startSec) => {
+        let listId = '';
+        try {
+            const search = String(win?.location?.search || '');
+            const m = search.match(/[?&]list=([^&#]+)/);
+            if (m) listId = decodeURIComponent(m[1]);
+        } catch {}
+        try {
+            if (listId) {
+                activePlayer.loadVideoById({ videoId: vid, startSeconds: startSec, list: listId, listType: 'playlist' });
+            } else {
+                activePlayer.loadVideoById(vid, startSec);
+            }
+        } catch {
+            try { activePlayer.loadVideoById(vid, startSec); } catch {}
+        }
+    };
 
     if (needsPlayerRecovery && activePlayer && win) {
         if (doc) {
@@ -1101,6 +1176,17 @@ export function dismissEnforcement(
             try { watchUnavailableEl.removeAttribute('player-unavailable'); } catch {}
         }
         const vid = String(videoId || activePlayer.getVideoData?.()?.video_id || '').trim();
+        const urlVid = (() => {
+            try {
+                const m = String(win?.location?.search || '').match(/[?&]v=([^&#]+)/);
+                return m ? decodeURIComponent(m[1]) : '';
+            } catch {
+                return '';
+            }
+        })();
+        if (vid && urlVid && vid !== urlVid) {
+            return Boolean(killedPopup || killedPlayerBlock);
+        }
         if (vid) {
             rot.trackVideo(vid);
             const now = Date.now();
@@ -1114,9 +1200,9 @@ export function dismissEnforcement(
                     rot.finalReloadedVids?.add(vid);
                     rot.lastReloadAt = now;
                     rot.stallDetected = false;
-                    try {
-                        activePlayer.loadVideoById(vid, startSec);
-                    } catch {}
+                    rot.zeroBufSince = 0;
+                    rot.zeroBufVid = '';
+                    reloadActivePlayer(vid, startSec);
                     return true;
                 }
                 return Boolean(killedPopup || killedPlayerBlock);
@@ -1138,9 +1224,9 @@ export function dismissEnforcement(
                 rot.reloadCountForVid++;
                 rot.lastReloadAt = now;
                 rot.stallDetected = false;
-                try {
-                    activePlayer.loadVideoById(vid, startSec);
-                } catch {}
+                rot.zeroBufSince = 0;
+                rot.zeroBufVid = '';
+                reloadActivePlayer(vid, startSec);
             }
             return true;
         }
@@ -1149,7 +1235,7 @@ export function dismissEnforcement(
     return Boolean(killedPopup || killedPlayerBlock);
 }
 
-export function trySkipAd({ enabled, player, video, state, doc, win }) {
+export function trySkipAd({ enabled, player, video, state, doc, win, videoId = '' }) {
     if (!enabled) return false;
     const btn = getSkipBtn(player);
     if (btn) {
@@ -1189,6 +1275,6 @@ export function trySkipAd({ enabled, player, video, state, doc, win }) {
             try { b.click(); } catch {}
         });
     }
-    dismissEnforcement(doc, win, { player, video });
+    dismissEnforcement(doc, win, { player, video, videoId });
     return adActive;
 }

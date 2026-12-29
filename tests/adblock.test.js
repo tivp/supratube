@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     isAdItem,
+    isAdPlaying,
     pruneAdObject,
     stripEnforcementPayload,
     isAntiAdblockText,
@@ -813,4 +814,130 @@ test('installLayer0AdPrune wrapped JSON.parse never recurses when dataset.suprat
     });
     assert.equal(typeof serialized, 'string');
     assert.ok(serialized.includes('eAFgAQ'));
+});
+
+test('dismissEnforcement debounces 0.00 s startup buffering, preserves list on playlist reload, and skips stale videoId mismatch', () => {
+    const loads = [];
+    const video = { paused: false, ended: false, currentTime: 0, readyState: 0, play: () => Promise.resolve() };
+    const player = {
+        getVideoData: () => ({ video_id: 'plTrack0001' }),
+        getPlayerResponse: () => ({ playabilityStatus: { status: 'OK' } }),
+        getPlayerStateObject: () => ({ isBuffering: true }),
+        getStatsForNerds: () => ({ buffer_health_seconds: '0.00 s', resolution: '0x0' }),
+        loadVideoById(arg, sec) { loads.push({ arg, sec }); },
+        querySelector: sel => (sel === 'video' ? video : null)
+    };
+    const doc = {
+        documentElement: { style: {} },
+        body: { style: {} },
+        getElementById: () => player,
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    const win = {
+        location: { search: '?v=plTrack0001&list=RDplTrack0001' },
+        setTimeout: () => 0
+    };
+
+    // Transient startup buffering must NOT reload:
+    assert.equal(dismissEnforcement(doc, win, { player, video, videoId: 'plTrack0001' }), false);
+    assert.equal(loads.length, 0);
+
+    // Mismatched videoId during track transition must NOT reload previous track:
+    const rot = getAntiAdblockRotator(win);
+    rot.zeroBufVid = 'plOld000000';
+    rot.zeroBufSince = Date.now() - 6000;
+    assert.equal(dismissEnforcement(doc, win, { player, video, videoId: 'plOld000000' }), false);
+    assert.equal(loads.length, 0);
+
+    // Sustained >= 4500ms stall on matching videoId reloads WITH playlist context:
+    rot.zeroBufVid = 'plTrack0001';
+    rot.zeroBufSince = Date.now() - 5000;
+    assert.equal(dismissEnforcement(doc, win, { player, video, videoId: 'plTrack0001' }), true);
+    assert.equal(loads.length, 1);
+    assert.deepEqual(loads[0].arg, {
+        videoId: 'plTrack0001',
+        startSeconds: 0,
+        list: 'RDplTrack0001',
+        listType: 'playlist'
+    });
+});
+
+test('rot clears failing stickyState, never sticks ad_type, and installLayer0AdPrune bypasses __stInternalProbe fetch', async () => {
+    const sentBodies = [];
+    const fakeWin = {
+        location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=4qwKCQ4M2Nw&list=RD4qwKCQ4M2Nw', search: '?v=4qwKCQ4M2Nw&list=RD4qwKCQ4M2Nw' },
+        document: {
+            documentElement: { dataset: { supratubeSettings: JSON.stringify({ adSkip: true }) } },
+            querySelector: () => null
+        },
+        JSON: { parse: JSON.parse, stringify: JSON.stringify },
+        Promise,
+        setTimeout: () => 1,
+        fetch: async (_url, init) => {
+            sentBodies.push(init?.body || '');
+            return {
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                headers: new Headers({ 'content-type': 'application/json' }),
+                clone() {
+                    return {
+                        text: async () => JSON.stringify({
+                            adPlacements: [{ keepProbe: true }],
+                            playabilityStatus: { status: 'UNPLAYABLE' }
+                        })
+                    };
+                }
+            };
+        }
+    };
+
+    const { installLayer0AdPrune: installFresh, getAntiAdblockRotator: getRot } = await import('../modules/adblock.js?probe=1');
+    installFresh(fakeWin);
+    const rot = getRot(fakeWin);
+
+    rot.state = 'param_second';
+    rot.markPlayable('4qwKCQ4M2Nw');
+    assert.equal(rot.stickyState, 'param_second');
+    rot.lastAdvanceAt = 0;
+    rot.advanceState(Date.now());
+    assert.equal(rot.state, 'pyv');
+    assert.equal(rot.stickyState, '');
+
+    rot.state = 'ad_type';
+    rot.markPlayable('4qwKCQ4M2Nw');
+    assert.equal(rot.stickyState, '');
+
+    rot.state = 'param_first';
+    const body = JSON.stringify({
+        context: { client: { clientName: 'MWEB' } },
+        playbackContext: { contentPlaybackContext: { referer: 'https://www.youtube.com/watch?v=4qwKCQ4M2Nw' } }
+    });
+    const probeResp = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/player', {
+        method: 'POST',
+        body,
+        __stInternalProbe: true
+    });
+    assert.equal(sentBodies[0], body);
+    const probeJson = await probeResp.clone().text();
+    assert.ok(probeJson.includes('keepProbe'));
+    assert.equal(rot.state, 'param_first');
+});
+
+test('isAdPlaying ignores hidden residual ad DOM containers', () => {
+    const hiddenBar = { hidden: false, style: { display: '' }, offsetParent: null };
+    const displayNoneBadge = { hidden: false, style: { display: 'none' }, offsetParent: {} };
+    const playerHidden = {
+        classList: { contains: () => false },
+        querySelector: sel => (sel === '.ytp-ad-persistent-progress-bar-container' ? hiddenBar : (sel === '.ytp-ad-simple-ad-badge' ? displayNoneBadge : null))
+    };
+    assert.equal(isAdPlaying(playerHidden), false);
+
+    const visibleBadge = { hidden: false, style: { display: '' }, offsetParent: {} };
+    const playerVisible = {
+        classList: { contains: () => false },
+        querySelector: sel => (sel === '.ytp-ad-simple-ad-badge' ? visibleBadge : null)
+    };
+    assert.equal(isAdPlaying(playerVisible), true);
 });

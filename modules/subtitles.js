@@ -7979,7 +7979,9 @@ export const __supratubeTdExports = (() => {
         const cfg = tdGetYtCfg(win);
         const keyPart = cfg.apiKey ? `&key=${encodeURIComponent(cfg.apiKey)}` : '';
         const url = `${origin}/youtubei/v1/${endpoint}?prettyPrint=false${keyPart}`;
-        const bodyStr = JSON.stringify(payload);
+        const rawParse = typeof win?.__supratubeNativeJsonParse === 'function' ? win.__supratubeNativeJsonParse : JSON.parse;
+        const rawStringify = typeof win?.__supratubeNativeJsonStringify === 'function' ? win.__supratubeNativeJsonStringify : JSON.stringify;
+        const bodyStr = rawStringify(payload);
         const reqHeaders = { 'Content-Type': 'application/json', ...headers };
 
         if (typeof win?.fetch === 'function') {
@@ -7988,11 +7990,12 @@ export const __supratubeTdExports = (() => {
                     method: 'POST',
                     credentials: anonymous ? 'omit' : 'include',
                     headers: reqHeaders,
-                    body: bodyStr
+                    body: bodyStr,
+                    __stInternalProbe: true
                 });
                 if (resp?.ok) {
-                    const txt = typeof resp.text === 'function' ? await resp.text() : JSON.stringify(await resp.json());
-                    return { status: resp.status || 200, data: JSON.parse(txt) };
+                    const txt = typeof resp.text === 'function' ? await resp.text() : rawStringify(await resp.json());
+                    return { status: resp.status || 200, data: rawParse(txt) };
                 }
                 if (resp?.status === 400 || resp?.status === 403 || resp?.status === 429) {
                     return { status: resp.status, data: null };
@@ -8010,7 +8013,7 @@ export const __supratubeTdExports = (() => {
                     timeout
                 });
                 if (res?.status === 200 && res.text) {
-                    return { status: 200, data: JSON.parse(res.text) };
+                    return { status: 200, data: rawParse(res.text) };
                 }
                 return { status: res?.status || 0, data: null };
             } catch {}

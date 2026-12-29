@@ -951,7 +951,8 @@ export function ensureWatchPlayerReady({
         };
 
         if (stageMs <= 1400) {
-            if (!guard.kickedVids.has(vid) && (isStalePlayer || isEmptyBlackPlayer || isUnmountedShell)) {
+            const allowEarlyStale = !getListId();
+            if (!guard.kickedVids.has(vid) && ((allowEarlyStale && isStalePlayer) || isEmptyBlackPlayer || isUnmountedShell)) {
                 guard.kickedVids.add(vid);
                 kickPlayer();
             }
